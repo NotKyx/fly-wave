@@ -461,6 +461,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn covers_open_in_every_format_spotify_sends() {
+        use image::ImageFormat::{Jpeg, Png, WebP};
+        let cover = image::RgbImage::from_pixel(300, 300, image::Rgb([200, 40, 40]));
+        for format in [Jpeg, Png, WebP] {
+            let mut file = std::io::Cursor::new(Vec::new());
+            cover.write_to(&mut file, format).unwrap();
+            let (w, h, ..) = decode_art(file.into_inner()).unwrap_or_else(|| panic!("{format:?}"));
+            assert_eq!((w, h), (300, 300));
+        }
+    }
+
+    #[test]
     fn favorites_are_who_the_listener_likes_and_plays() {
         let by = |names: &[&str]| Track {
             artists: names

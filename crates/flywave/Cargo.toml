@@ -17,7 +17,7 @@ tokio = { workspace = true, features = ["time"] }
 rust_h264 = "0.6.1"
 serde.workspace = true
 serde_json.workspace = true
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 reqwest = { workspace = true, features = ["blocking"] }
 ring = "0.17"
 protobuf = "3.7"
