@@ -1,7 +1,7 @@
-# Fly Wave 0.2.1
+# Fly Wave 0.2.2
 
 ## What’s new
 
-- El DJ elige según lo que escuchas y varía más la música.
-- El ecualizador también funciona con la música de Spotify.
-- Gasta mucho menos procesador y saluda según tu hora.
+- Nueva apariencia oscura y tamaño de la interfaz a tu gusto, de 70 % a 130 %.
+- Aguanta mejor los cortes de internet y se recupera sola.
+- El DJ se abre desde Guardados y se ven portadas y dueños de listas que faltaban.
