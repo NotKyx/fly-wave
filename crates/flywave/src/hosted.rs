@@ -640,6 +640,10 @@ impl Desk {
             ) {
                 let message = self.soloist_message();
                 ctx.toast(Some(Icon::Info), message);
+            } else if self.v.soloist.state == S::Offline {
+                self.v.starting = None;
+                let message = self.soloist_message();
+                ctx.toast(Some(Icon::Wifi), message);
             } else {
                 self.v.starting = None;
                 self.open_guide();
@@ -738,6 +742,7 @@ impl Desk {
             S::Ready if !self.v.connect.connected => tr("Connecting to Spotify…"),
             S::Ready => tr("Ready to play on this computer"),
             S::NoDownload => tr("Couldn’t download Spotify’s player. Check your connection and try again."),
+            S::Offline => tr("No internet connection. Fly Wave will try again on its own."),
             S::Failed => tr("Spotify’s player stopped working. Try again in Settings."),
         }
     }

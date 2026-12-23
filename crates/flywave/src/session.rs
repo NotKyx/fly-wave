@@ -565,6 +565,34 @@ impl Desk {
         self.loading.insert(r.clone(), self.serial);
         self.jobs.load(r, self.serial)
     }
+    /// After a page failed for want of a network, waits for it. A page that
+    /// fails again with the network there is left to the listener.
+    fn await_net(&mut self, r: &Route) {
+        let lost = self.errors.get(r).is_some_and(|e| may_be_offline(e));
+        if lost && !self.v.awaiting_net {
+            self.v.awaiting_net = true;
+            self.jobs.await_online()
+        }
+    }
+    fn net_back(&mut self, was_out: bool) {
+        self.v.awaiting_net = false;
+        if was_out {
+            self.v.net_retried.clear();
+            self.jobs.dj_access();
+            self.jobs.tastes();
+        }
+        for r in self.lost_pages() {
+            self.v.net_retried.insert(r.clone());
+            self.reload(r)
+        }
+    }
+    fn lost_pages(&self) -> Vec<Route> {
+        self.errors
+            .iter()
+            .filter(|(r, e)| may_be_offline(e) && !self.v.net_retried.contains(*r))
+            .map(|(r, _)| r.clone())
+            .collect()
+    }
     pub fn ensure(&mut self, r: &Route) {
         if *r != Route::Settings
             && !self.pages.contains_key(r)
@@ -1595,6 +1623,10 @@ impl Desk {
                     }
                     ctx.request_repaint();
                 }
+                Event::Online(was_out) => {
+                    self.net_back(was_out);
+                    ctx.request_repaint();
+                }
                 Event::Page(r, id, result) => {
                     if self.loading.get(&r) != Some(&id) {
                         continue;
@@ -1602,6 +1634,7 @@ impl Desk {
                     self.loading.remove(&r);
                     match result {
                         Ok(p) => {
+                            self.v.net_retried.remove(&r);
                             if r == self.route
                                 && self.pages.contains_key(&r)
                                 && matches!(r, Route::Home(_))
@@ -1714,7 +1747,8 @@ impl Desk {
                                 self.v.loading_done = Some(ctx.time);
                                 self.v.loading_out_from = out;
                             }
-                            self.errors.insert(r, e);
+                            self.errors.insert(r.clone(), e);
+                            self.await_net(&r);
                         }
                     }
                 }

@@ -76,7 +76,7 @@ impl Guide {
             State::Off | State::Downloading | State::NeedsKey | State::Starting => Step::Preparing,
             State::BadKey => Step::Key,
             State::Pairing => Step::Pair,
-            State::NoDownload | State::Failed => Step::Broken,
+            State::NoDownload | State::Offline | State::Failed => Step::Broken,
             State::Ready => Step::Done,
         }
     }
@@ -575,6 +575,8 @@ mod tests {
         assert_eq!(g.step(true, State::BadKey), Step::Key);
         assert_eq!(g.step(true, State::Pairing), Step::Pair);
         assert_eq!(g.step(true, State::NoDownload), Step::Broken);
+        // Without a network nobody is sent to create another key.
+        assert_eq!(g.step(true, State::Offline), Step::Broken);
         assert_eq!(g.step(true, State::Ready), Step::Done);
     }
 

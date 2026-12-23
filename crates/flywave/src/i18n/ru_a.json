@@ -155,6 +155,7 @@
  "Couldn’t load this item. Check your connection and try again.": "Не удалось загрузить этот элемент. Проверьте соединение и повторите попытку.",
  "Couldn’t open Setup.": "Не удалось открыть Setup.",
  "Couldn’t open this page": "Не удалось открыть эту страницу",
+ "No internet connection. Fly Wave will try again on its own.": "Нет подключения к интернету. Fly Wave повторит попытку автоматически.",
  "Couldn’t reach Spotify. Check your connection and try again.": "Не удалось связаться со Spotify. Проверьте соединение и попробуйте снова.",
  "Couldn’t reach Spotify DJ. Try again.": "Не удалось связаться со Spotify DJ. Повторите попытку.",
  "Couldn’t refresh. Showing the previous result.": "Не удалось обновить. Показан предыдущий результат.",

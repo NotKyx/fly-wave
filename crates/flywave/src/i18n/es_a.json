@@ -155,6 +155,7 @@
  "Couldn’t load this item. Check your connection and try again.": "No se pudo cargar este elemento. Comprueba tu conexión e inténtalo de nuevo.",
  "Couldn’t open Setup.": "No se pudo abrir el instalador.",
  "Couldn’t open this page": "No se pudo abrir esta página",
+ "No internet connection. Fly Wave will try again on its own.": "Sin conexión a internet. Fly Wave volverá a intentarlo solo.",
  "Couldn’t reach Spotify. Check your connection and try again.": "No se pudo conectar con Spotify. Revisa tu conexión e inténtalo de nuevo.",
  "Couldn’t reach Spotify DJ. Try again.": "No se pudo conectar con Spotify DJ. Inténtalo de nuevo.",
  "Couldn’t refresh. Showing the previous result.": "No se pudo actualizar. Se muestra el resultado anterior.",

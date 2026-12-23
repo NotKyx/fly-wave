@@ -509,6 +509,10 @@ pub struct View {
     pub loading_done: Option<f64>,
     pub loading_out_from: f32,
     pub loading_since: Option<f64>,
+    /// Waiting to hear that Spotify can be reached again.
+    pub awaiting_net: bool,
+    /// Pages already asked for again since the network came back.
+    pub net_retried: HashSet<Route>,
     pub page_in_at: f64,
     pub cover_morph: Option<CoverMorph>,
     pub morph_back: Option<MorphBack>,
@@ -670,6 +674,10 @@ pub enum SleepTimer {
     },
 }
 
+/// Whether an error on a page may be a lost connection.
+pub fn may_be_offline(shown: &str) -> bool {
+    shown == friendly("") || shown == tr("Request timed out. Try again.")
+}
 pub fn friendly(e: &str) -> &'static str {
     if e.contains("audio key refused") {
         tr("Spotify won’t let this app play songs on your account. Turn on Spotify’s player (Soloist) in Settings.")

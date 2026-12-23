@@ -36,6 +36,8 @@ const EXPIRED: i32 = 10;
 const RETRIES: [u64; 3] = [2, 10, 30];
 /// How long a saved pairing gets to sign in before the app asks to pair.
 const RESTORE: Duration = Duration::from_secs(8);
+/// How often to look for the network while there is none.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// Soloist repeats a new level back; older ones may still be on their way.
 const ECHO: Duration = Duration::from_secs(1);
 
@@ -54,6 +56,8 @@ pub enum State {
     Pairing,
     Ready,
     NoDownload,
+    /// Spotify cannot be reached. It starts by itself once it can.
+    Offline,
     Failed,
 }
 
@@ -358,6 +362,7 @@ impl Soloist {
             config,
             update: None,
             waiting_key: None,
+            online: reachable,
         };
         let done = stopped.clone();
         std::thread::spawn(move || {
@@ -733,6 +738,16 @@ impl Drop for Process {
     }
 }
 
+/// Whether Spotify answers at all. Blocks for a few seconds at worst.
+pub fn reachable() -> bool {
+    use std::net::ToSocketAddrs;
+    ("accounts.spotify.com", 443)
+        .to_socket_addrs()
+        .is_ok_and(|mut all| {
+            all.any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(2)).is_ok())
+        })
+}
+
 /// The output can name the account, so it is only searched, never kept.
 fn watch(output: impl Read + Send + 'static, refused: Arc<AtomicBool>) {
     std::thread::spawn(move || {
@@ -779,6 +794,7 @@ enum End {
     Order(Order),
     Expired,
     Crashed { refused: bool },
+    Offline,
     Updated,
 }
 
@@ -796,6 +812,9 @@ struct Runner {
     update: Option<Receiver<Result<Build>>>,
     /// A key given before there was a player to save it.
     waiting_key: Option<String>,
+    /// Whether Spotify can be reached. Soloist reports a missing network as a
+    /// failed login too, which says nothing about the key.
+    online: fn() -> bool,
 }
 
 impl Runner {
@@ -869,11 +888,30 @@ impl Runner {
         }
     }
 
-    fn take_key(&self, key: &str) {
+    fn take_key(&mut self, key: &str) {
         self.set(State::Starting);
-        if !self.save_key(key) {
-            self.set(State::BadKey);
+        if self.save_key(key) {
+            return;
         }
+        if (self.online)() {
+            self.set(State::BadKey);
+        } else {
+            self.waiting_key = Some(key.to_owned());
+            self.set(State::Offline);
+        }
+    }
+
+    /// Waits for the network, or for an order; `false` ends the thread.
+    fn wait_online(&mut self) -> bool {
+        self.set(State::Offline);
+        while !(self.online)() {
+            match self.orders.recv_timeout(LOOK_AGAIN) {
+                Ok(order) => return self.apply(order),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        true
     }
 
     fn current(&self) -> Option<Build> {
@@ -939,6 +977,12 @@ impl Runner {
             if let Some(key) = self.waiting_key.take() {
                 self.take_key(&key);
             }
+            if self.waiting_key.is_some() {
+                if !self.wait_online() {
+                    break;
+                }
+                continue;
+            }
             if !has_key(&self.data()) {
                 let refused = self.status.lock().unwrap_or_else(|e| e.into_inner()).state
                     == State::BadKey;
@@ -974,6 +1018,18 @@ impl Runner {
                 End::Expired => {
                     // The clock here disagrees with the build; do not run it again.
                     self.set_aside(&build);
+                }
+                End::Offline => {
+                    crashes = 0;
+                    if !self.wait_online() {
+                        break;
+                    }
+                }
+                End::Crashed { .. } if !(self.online)() => {
+                    crashes = 0;
+                    if !self.wait_online() {
+                        break;
+                    }
                 }
                 End::Crashed { refused } => {
                     if let Some(wait) = RETRIES.get(crashes) {
@@ -1109,6 +1165,8 @@ impl Runner {
         let mut quick = false;
         let mut beacon: Option<Beacon> = None;
         let mut looked = Instant::now();
+        // The network is only checked when it would explain what went wrong.
+        let mut checked = false;
         loop {
             let refused = process.refused.load(Ordering::Relaxed);
             match process.child.try_wait() {
@@ -1125,7 +1183,20 @@ impl Runner {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => return End::Order(Order::Stop),
             }
-            if refused {
+            // While an account is signed in a song may play from what is loaded.
+            let blamed = refused && login != Some(true);
+            let unpaired = login == Some(false)
+                && !restore.is_zero()
+                && signed_out.elapsed() >= restore;
+            if !blamed && !unpaired {
+                checked = false;
+            } else if !checked {
+                if !(self.online)() {
+                    return End::Offline;
+                }
+                checked = true;
+            }
+            if blamed {
                 self.set(State::BadKey);
             }
             let Some(link) = &mut socket else {
@@ -1496,6 +1567,7 @@ mod tests {
             config: Config::default(),
             update: None,
             waiting_key: None,
+            online: || true,
         };
         let refused = AtomicBool::new(false);
         let hear = |event: serde_json::Value| {
@@ -1574,6 +1646,7 @@ mod tests {
             config: Config::default(),
             update: None,
             waiting_key: None,
+            online: || true,
             port: Default::default(),
         };
         runner.set(State::Downloading);
@@ -1581,6 +1654,47 @@ mod tests {
         assert_eq!(runner.waiting_key.as_deref(), Some("test"));
         assert_eq!(runner.status.lock().unwrap().state, State::Downloading);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn no_network_is_not_a_bad_key() {
+        let runner = |online| {
+            let (orders, inbox) = mpsc::channel();
+            let runner = Runner {
+                root: std::env::temp_dir().join("flywave-no-soloist-here"),
+                account: String::new(),
+                port: Default::default(),
+                status: Default::default(),
+                level: Default::default(),
+                wake: Default::default(),
+                rest: Default::default(),
+                orders: inbox,
+                config: Config::default(),
+                update: None,
+                waiting_key: None,
+                online,
+            };
+            (runner, orders)
+        };
+        let state = |r: &Runner| r.status.lock().unwrap().state;
+        // The key could not be saved, and without a network that is no refusal.
+        let (mut offline, orders) = runner(|| false);
+        offline.take_key("test");
+        assert_eq!(state(&offline), State::Offline);
+        assert_eq!(offline.waiting_key.as_deref(), Some("test"));
+        // An order is heard while it waits, and a closed app ends it.
+        orders.send(Order::Retry).unwrap();
+        assert!(offline.wait_online());
+        orders.send(Order::Stop).unwrap();
+        assert!(!offline.wait_online());
+        drop(orders);
+        assert!(!offline.wait_online());
+
+        let (mut online, _orders) = runner(|| true);
+        online.take_key("test");
+        assert_eq!(state(&online), State::BadKey);
+        assert!(online.waiting_key.is_none());
+        assert!(online.wait_online());
     }
 
     #[test]
@@ -1598,6 +1712,7 @@ mod tests {
             config: Config::default(),
             update: None,
             waiting_key: None,
+            online: || true,
         };
         runner("one").claim();
         let key = root.join("data").join("credentials").join("api_key");

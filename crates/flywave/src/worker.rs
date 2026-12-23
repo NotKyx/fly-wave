@@ -8,6 +8,8 @@ pub enum Event {
     Account(String, String),
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
+    /// Spotify can be reached. Says whether it could not be before.
+    Online(bool),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
@@ -94,6 +96,18 @@ fn folder_size(dir: &std::path::Path) -> u64 {
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
+    }
+    /// Answers once Spotify can be reached.
+    pub fn await_online(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut was_out = false;
+            while !tokio::task::spawn_blocking(soloist::reachable).await.unwrap_or(false) {
+                was_out = true;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            j.send(Event::Online(was_out))
+        });
     }
     pub fn dj_access(&self) {
         let j = self.clone();
