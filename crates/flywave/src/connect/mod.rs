@@ -294,6 +294,15 @@ pub struct RemotePlayerView {
 }
 
 impl RemotePlayerView {
+    pub fn repeat(&self) -> RepeatMode {
+        if self.repeat_track {
+            RepeatMode::Track
+        } else if self.repeat_context {
+            RepeatMode::Context
+        } else {
+            RepeatMode::Off
+        }
+    }
     pub fn is_active_playing(&self) -> bool {
         self.is_playing && !self.is_paused
     }

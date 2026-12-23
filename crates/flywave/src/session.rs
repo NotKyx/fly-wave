@@ -974,6 +974,9 @@ impl Desk {
     }
     pub fn toggle_shuffle_active(&mut self) {
         let on = !self.audio.shuffle;
+        if self.set_modes_hosted(on, self.audio.repeat) {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.set_shuffle(&id, on);
         } else {
@@ -981,6 +984,9 @@ impl Desk {
         }
     }
     pub fn set_repeat_active(&mut self, mode: RepeatMode) {
+        if self.set_modes_hosted(self.audio.shuffle, mode) {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect
                 .set_repeat(&id, mode == RepeatMode::Track, mode == RepeatMode::Context);
@@ -1140,13 +1146,10 @@ impl Desk {
         state.context_revision = cluster.changed_timestamp_ms.max(0) as u64;
         state.context_index = remote.index_track as usize;
         state.shuffle = remote.shuffle;
-        state.repeat = if remote.repeat_track {
-            RepeatMode::Track
-        } else if remote.repeat_context {
-            RepeatMode::Context
-        } else {
-            RepeatMode::Off
-        };
+        state.repeat = remote.repeat();
+        if let Some(modes) = self.v.modes.filter(|_| here) {
+            (state.shuffle, state.repeat) = (modes.shuffle, modes.repeat);
+        }
         state.auto_advance = local.auto_advance;
         // Its own word is newer than the servers'.
         state.audio_loading =

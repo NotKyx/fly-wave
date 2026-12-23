@@ -594,6 +594,7 @@ pub struct View {
     pub soloist_warned: bool,
     pub sent: hosted::Sent,
     pub sent_serial: u64,
+    pub modes: Option<hosted::Modes>,
     pub starting: Option<hosted::Starting>,
 }
 /// An endless list on the search page.

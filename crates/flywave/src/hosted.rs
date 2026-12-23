@@ -11,9 +11,12 @@ const LIST: &str = "spotify:flywave:list";
 /// Names what the DJ says here itself. Not the DJ's own address: this computer
 /// would tell Spotify that it plays, and Soloist would stop.
 pub const VOICE: &str = "rustify:dj-voice";
-/// Spotify takes long lists slowly; this many songs around the chosen one go.
+/// Spotify takes long lists slowly; this many songs go: the ones around the
+/// chosen one or, in shuffle, some from the whole list. Of those, some follow
+/// the chosen one, for when shuffle is turned off.
 const LIST_LIMIT: usize = 400;
 const LIST_BEFORE: usize = 50;
+const LIST_AFTER: usize = 100;
 /// Soloist takes about this long to start something else.
 const REQUEST_END_MS: u64 = 350;
 
@@ -25,6 +28,41 @@ pub struct Sent {
     pub label: String,
     /// The names of the songs in a list of the app's own, in order.
     pub songs: Vec<String>,
+}
+
+/// Shuffle and repeat as the listener wants them in Soloist, until the servers
+/// say the same: shown at once, and asked for again if a new song lost them.
+#[derive(Clone, Copy, Debug)]
+pub struct Modes {
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    since: Instant,
+    asked: Option<Instant>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Ask,
+    Done,
+}
+
+impl Modes {
+    fn new(shuffle: bool, repeat: RepeatMode) -> Self {
+        Self { shuffle, repeat, since: Instant::now(), asked: None }
+    }
+    fn step(&self, seen: (bool, RepeatMode), now: Instant) -> Step {
+        let past = |t: Instant, ms| now.saturating_duration_since(t) >= Duration::from_millis(ms);
+        let same = seen == (self.shuffle, self.repeat);
+        // The servers' word can be older than the last press.
+        if past(self.since, if same { 1500 } else { 5000 }) {
+            Step::Done
+        } else if !same && self.asked.is_none_or(|t| past(t, 1000)) {
+            Step::Ask
+        } else {
+            Step::Wait
+        }
+    }
 }
 
 /// Where a request to the DJ is, to tell when its last song is over.
@@ -83,16 +121,26 @@ pub struct Selection<'a> {
     pub position_ms: u64,
 }
 
-fn options(shuffle: bool, repeat: RepeatMode, position_ms: u64) -> Value {
+/// Leaves shuffle and repeat to `Modes`. Forced on a song from here, Soloist
+/// may say yes to changing them later and do nothing.
+fn options(position_ms: u64) -> Value {
     json!({
         "initially_paused": false,
         "seek_to": position_ms,
-        "player_options_override": {
-            "shuffling_context": shuffle,
-            "repeating_context": repeat == RepeatMode::Context,
-            "repeating_track": repeat == RepeatMode::Track,
-        }
+        "player_options_override": {},
     })
+}
+
+/// The DJ's songs come in its order and once, as in its own programme. There
+/// is nothing to press there that would change it.
+fn dj_options(position_ms: u64) -> Value {
+    let mut options = options(position_ms);
+    options["player_options_override"] = json!({
+        "shuffling_context": false,
+        "repeating_context": false,
+        "repeating_track": false,
+    });
+    options
 }
 
 /// Plays a playlist, album or show as Spotify has it, from one of its songs.
@@ -108,17 +156,36 @@ fn context_command(context: &str, from: Option<&str>, mut options: Value) -> Val
     })
 }
 
-/// Plays exactly these songs, in this order.
-fn list_command(context: &str, tracks: &[Track], index: usize, mut options: Value) -> Value {
-    let first = index.saturating_sub(LIST_BEFORE);
+/// The places of the songs to send from a list, in order and with `index`.
+fn list_part(tracks: &[Track], index: usize, shuffle: bool) -> Vec<usize> {
+    let ours = |i: &usize| tracks[*i].uri.starts_with("spotify:");
+    if !shuffle {
+        let first = index.saturating_sub(LIST_BEFORE);
+        return (first..tracks.len()).take(LIST_LIMIT).filter(ours).collect();
+    }
+    // Soloist only shuffles what it gets. Its keys are new every time.
+    use std::hash::BuildHasher;
+    let chance = std::collections::hash_map::RandomState::new();
+    let mut part: Vec<usize> = (0..tracks.len()).filter(ours).collect();
+    let follows = |i| (index..index + LIST_AFTER).contains(&i);
+    part.sort_by_cached_key(|&i| (!follows(i), chance.hash_one(i)));
+    part.truncate(LIST_LIMIT);
+    part.sort_unstable();
+    part
+}
+
+/// Plays exactly these songs, in this order. `shuffle` only chooses them.
+fn list_command(
+    context: &str,
+    tracks: &[Track],
+    index: usize,
+    shuffle: bool,
+    mut options: Value,
+) -> Value {
     let uid = |i: usize| format!("fw{i}");
-    let songs: Vec<Value> = tracks
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(LIST_LIMIT)
-        .filter(|(_, t)| t.uri.starts_with("spotify:"))
-        .map(|(i, t)| json!({ "uri": t.uri, "uid": uid(i) }))
+    let songs: Vec<Value> = list_part(tracks, index, shuffle)
+        .into_iter()
+        .map(|i| json!({ "uri": tracks[i].uri, "uid": uid(i) }))
         .collect();
     // Files on this computer were left out, so the place in the list moved.
     let place = songs
@@ -279,11 +346,11 @@ impl Desk {
         if !self.hosted() || !track.uri.starts_with("spotify:") {
             return None;
         }
-        // The DJ's songs come in its order and once, as in its own programme.
-        let options = if s.uri == dj::URI {
-            options(false, RepeatMode::Off, s.position_ms)
-        } else {
-            options(self.audio.shuffle, self.audio.repeat, s.position_ms)
+        let (shuffle, repeat) = (self.audio.shuffle, self.audio.repeat);
+        let modes = (s.uri != dj::URI).then(|| Modes::new(shuffle, repeat));
+        let options = match modes {
+            Some(_) => options(s.position_ms),
+            None => dj_options(s.position_ms),
         };
         let mut songs = Vec::new();
         let (context, command) = if s.tracks.len() == 1 && s.uri == track.uri {
@@ -297,7 +364,7 @@ impl Desk {
         } else {
             self.v.sent_serial += 1;
             let context = format!("{LIST}{}", self.v.sent_serial);
-            let command = list_command(&context, s.tracks, s.index, options);
+            let command = list_command(&context, s.tracks, s.index, modes.is_some() && shuffle, options);
             songs = command["context"]["pages"][0]["tracks"]
                 .as_array()
                 .into_iter()
@@ -312,6 +379,7 @@ impl Desk {
             label: s.label.to_owned(),
             songs,
         };
+        self.v.modes = modes;
         Some((track.clone(), command))
     }
     fn send_hosted(&mut self, track: Track, command: Value) {
@@ -388,7 +456,7 @@ impl Desk {
                     let command = context_command(
                         &context,
                         Some(&one.uri),
-                        options(a.shuffle, a.repeat, position_ms),
+                        options(position_ms),
                     );
                     self.v.sent = Sent {
                         context,
@@ -396,6 +464,7 @@ impl Desk {
                         label: a.context_label.clone(),
                         songs: Vec::new(),
                     };
+                    self.v.modes = Some(Modes::new(a.shuffle, a.repeat));
                     return Some((one, command));
                 }
             }
@@ -421,6 +490,54 @@ impl Desk {
         true
     }
 
+    /// Shuffle and repeat in Soloist, also for a song on its way there.
+    /// `false` when the listener controls something else.
+    pub fn set_modes_hosted(&mut self, shuffle: bool, repeat: RepeatMode) -> bool {
+        if !self.hosted() || !(self.v.starting.is_some() || self.playing_here()) {
+            return false;
+        }
+        self.v.modes = Some(Modes::new(shuffle, repeat));
+        // What is on its way shows these.
+        let shown = Arc::make_mut(&mut self.audio);
+        (shown.shuffle, shown.repeat) = (shuffle, repeat);
+        self.modes_tick();
+        true
+    }
+    fn modes_tick(&mut self) {
+        let Some(modes) = self.v.modes.as_mut() else {
+            return;
+        };
+        if self.v.starting.is_some() {
+            modes.since = Instant::now();
+            return;
+        }
+        let modes = *modes;
+        let player = self.v.connect.cluster.as_ref().map(|c| &c.player);
+        let Some(player) = player.filter(|_| self.playing_here()) else {
+            if modes.since.elapsed() > Duration::from_secs(5) {
+                self.v.modes = None;
+            }
+            return;
+        };
+        let seen = (player.shuffle, player.repeat());
+        match modes.step(seen, Instant::now()) {
+            Step::Wait => {}
+            Step::Done => self.v.modes = None,
+            Step::Ask => {
+                self.v.modes = Some(Modes { asked: Some(Instant::now()), ..modes });
+                let id = &self.v.soloist.device_id;
+                if seen.0 != modes.shuffle {
+                    self.connect.set_shuffle(id, modes.shuffle);
+                }
+                if seen.1 != modes.repeat {
+                    let (track, context) = (RepeatMode::Track, RepeatMode::Context);
+                    self.connect
+                        .set_repeat(id, modes.repeat == track, modes.repeat == context);
+                }
+            }
+        }
+    }
+
     fn dj_command(&mut self) -> (Track, Value) {
         self.v.sent = Sent {
             context: dj::URI.into(),
@@ -428,7 +545,8 @@ impl Desk {
             label: tr("Spotify DJ").into(),
             songs: Vec::new(),
         };
-        let command = context_command(dj::URI, None, options(false, RepeatMode::Off, 0));
+        self.v.modes = None;
+        let command = context_command(dj::URI, None, dj_options(0));
         (self.dj_track(), command)
     }
     fn dj_track(&self) -> Track {
@@ -696,13 +814,17 @@ impl Desk {
             start.command.is_none()
                 && active
                 && cluster.active_device_id == self.v.soloist.device_id
+                // The same song can still be the one of the list before.
                 && (cluster.player.track.uri == start.track.uri
+                    && (!self.v.sent.context.starts_with(LIST)
+                        || cluster.player.context_uri == self.v.sent.context)
                     || cluster.player.context_uri == self.v.sent.context
                         && start.at.elapsed() > Duration::from_millis(1500))
         });
         if confirmed {
             self.v.starting = None;
         }
+        self.modes_tick();
         // After the DJ's words the app's own player has nothing more to play.
         let l = &self.local;
         if l.context_uri == VOICE
@@ -885,17 +1007,15 @@ mod tests {
         let c = context_command(
             "spotify:playlist:a",
             Some("spotify:track:b"),
-            options(true, RepeatMode::Context, 1200),
+            options(1200),
         );
         assert_eq!(c["context"]["uri"], "spotify:playlist:a");
         assert_eq!(c["options"]["skip_to"]["track_uri"], "spotify:track:b");
         assert_eq!(c["options"]["seek_to"], 1200);
-        let set = &c["options"]["player_options_override"];
-        assert!(
-            set["shuffling_context"] == true
-                && set["repeating_context"] == true
-                && set["repeating_track"] == false
-        );
+        // Forced here, the buttons would not change them later.
+        assert_eq!(c["options"]["player_options_override"], json!({}));
+        let dj = &dj_options(0)["player_options_override"];
+        assert!(dj["shuffling_context"] == false && dj["repeating_context"] == false);
     }
 
     #[test]
@@ -910,7 +1030,8 @@ mod tests {
             "spotify:flywave:list1",
             &tracks,
             2,
-            options(false, RepeatMode::Off, 0),
+            false,
+            options(0),
         );
         let sent = c["context"]["pages"][0]["tracks"].as_array().unwrap();
         assert_eq!(sent.len(), 3);
@@ -924,11 +1045,64 @@ mod tests {
         let tracks: Vec<Track> = (0..3000)
             .map(|i| song(&format!("spotify:track:{i}")))
             .collect();
-        let c = list_command("x", &tracks, 2000, options(false, RepeatMode::Off, 0));
+        let c = list_command("x", &tracks, 2000, false, options(0));
         let sent = c["context"]["pages"][0]["tracks"].as_array().unwrap();
         assert_eq!(sent.len(), LIST_LIMIT);
         let place = c["options"]["skip_to"]["track_index"].as_u64().unwrap() as usize;
         assert_eq!(sent[place]["uri"], "spotify:track:2000");
+    }
+
+    #[test]
+    fn a_pressed_button_waits_for_the_servers() {
+        let (on, off) = ((true, RepeatMode::Off), (false, RepeatMode::Off));
+        let mut m = Modes::new(true, RepeatMode::Off);
+        let at = |ms| m.since + Duration::from_millis(ms);
+        let (now, soon, later, end) = (at(0), at(900), at(1600), at(5000));
+        assert_eq!(m.step(off, now), Step::Ask);
+        assert_eq!(m.step(on, now), Step::Wait, "their word can be an old one");
+        assert_eq!(m.step(on, later), Step::Done);
+        m.asked = Some(now);
+        assert_eq!(m.step(off, soon), Step::Wait);
+        assert_eq!(m.step(off, later), Step::Ask, "a new song lost it");
+        assert_eq!(m.step(off, end), Step::Done, "it cannot be");
+        assert_eq!(m.step((true, RepeatMode::Track), later), Step::Ask);
+    }
+
+    #[test]
+    fn shuffle_takes_songs_from_the_whole_list() {
+        let mut tracks: Vec<Track> = (0..3000)
+            .map(|i| song(&format!("spotify:track:{i}")))
+            .collect();
+        tracks[7] = song("rustify:local:x");
+        let send = |index| {
+            let c = list_command("x", &tracks, index, true, options(0));
+            let sent = c["context"]["pages"][0]["tracks"].as_array().unwrap().clone();
+            let place = c["options"]["skip_to"]["track_index"].as_u64().unwrap() as usize;
+            assert_eq!(sent[place]["uri"], format!("spotify:track:{index}"));
+            assert_eq!(c["options"]["skip_to"]["track_uid"], sent[place]["uid"]);
+            sent.iter()
+                .map(|s| s["uri"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for index in [0, 1500, 2999] {
+            let sent = send(index);
+            let place = |s: &String| s.rsplit(':').next().unwrap().parse::<usize>().unwrap();
+            let different: std::collections::HashSet<_> = sent.iter().collect();
+            assert_eq!(different.len(), LIST_LIMIT, "no song twice");
+            // Without shuffle the next ones are those on screen.
+            for next in (index..3000).take(LIST_AFTER).filter(|&i| i != 7) {
+                assert!(different.contains(&format!("spotify:track:{next}")));
+            }
+            assert!(sent.iter().all(|s| s.starts_with("spotify:")));
+            for third in 0..3 {
+                let n = sent.iter().filter(|s| place(s) / 1000 == third).count();
+                assert!(n > 60, "{n} songs from part {third} of the list");
+            }
+        }
+        assert_ne!(send(0), send(0), "other songs each time");
+        // A list that fits goes whole, also from its last song.
+        let all = list_part(&tracks[100..500], 399, true);
+        assert_eq!(all, (0..400).collect::<Vec<_>>());
     }
 
     #[test]
