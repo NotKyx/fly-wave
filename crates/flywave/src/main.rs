@@ -89,6 +89,14 @@ struct FlyWave {
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
+/// Why the app opens without an account.
+fn no_session(err: &SpotifyError) -> &'static str {
+    if login::is_transient(err) {
+        "Couldn’t reach Spotify. Check your connection and try again."
+    } else {
+        "Connect your Spotify account to get started."
+    }
+}
 impl FlyWave {
     fn sync_tray_visibility(&self) {
         if let Some(w) = &self.window {
@@ -222,9 +230,7 @@ impl FlyWave {
                     match AuthSession::from_default().await {
                         Ok(s) => break Auth::Ready(s),
                         Err(_) if tries > 0 => tokio::time::sleep(Duration::from_secs(5)).await,
-                        Err(_) => {
-                            break Auth::Start(tr("Connect your Spotify account to get started."))
-                        }
+                        Err(e) => break Auth::Start(tr(no_session(&e))),
                     }
                 }
             } else {
@@ -248,13 +254,14 @@ impl FlyWave {
             base: d.verification_uri,
             end,
         });
+        let mut wait = Duration::from_secs(d.interval.clamp(1, 60));
         loop {
-            tokio::time::sleep(Duration::from_secs(d.interval.clamp(1, 60))).await;
+            tokio::time::sleep(wait).await;
             if Instant::now() >= end {
                 break;
             }
-            match login::poll_device_token(&d.device_code).await {
-                Ok(login::DevicePoll::Pending) => (),
+            match login::pace(login::poll_device_token(&d.device_code).await, &mut wait) {
+                Ok(login::DevicePoll::Pending | login::DevicePoll::SlowDown) => (),
                 Ok(login::DevicePoll::Denied) => {
                     return Auth::Start(tr("Request declined. You can try again."))
                 }
@@ -655,4 +662,21 @@ struct Desk {
     updater: updater::Updater,
     news: Option<updater::News>,
     v: View,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_network_is_not_shown_as_no_account() {
+        let status = |status| SpotifyError::Status { status, body: String::new() };
+        let offline = no_session(&status(503));
+        for err in [SpotifyError::MissingToken, status(400), status(401)] {
+            assert_ne!(no_session(&err), offline);
+        }
+        for language in i18n::Language::ALL.into_iter().skip(1) {
+            assert!(i18n::lookup(language, offline).is_some(), "{language:?}");
+        }
+    }
 }

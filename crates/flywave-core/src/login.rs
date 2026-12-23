@@ -279,15 +279,45 @@ pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError>
 #[derive(Debug)]
 pub enum DevicePoll {
     Pending,
+    /// Spotify asked for fewer requests.
+    SlowDown,
     Approved(StoredSession),
     Expired,
     Denied,
+}
+
+/// What a poll means for a pairing loop. Both loops go through here.
+pub fn pace(
+    poll: Result<DevicePoll, SpotifyError>,
+    wait: &mut Duration,
+) -> Result<DevicePoll, SpotifyError> {
+    match poll {
+        Ok(DevicePoll::SlowDown) => {
+            // RFC 8628, section 3.5: five more seconds from now on.
+            *wait += Duration::from_secs(5);
+            Ok(DevicePoll::SlowDown)
+        }
+        // The code is still valid, so a lost request must not throw it away.
+        Err(e) if is_transient(&e) => Ok(DevicePoll::Pending),
+        other => other,
+    }
+}
+
+/// Whether a request failed on the way, which says nothing about the account.
+pub fn is_transient(err: &SpotifyError) -> bool {
+    match err {
+        SpotifyError::Http(_) => true,
+        SpotifyError::Status { status, .. } => matches!(status, 408 | 429 | 500..=599),
+        _ => false,
+    }
 }
 
 /// Polls the token endpoint for a pending device code.
 pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyError> {
     let client = reqwest::Client::builder()
         .user_agent(SPOTIFY_USER_AGENT)
+        // A connection that went silent must not outlive the code.
+        .timeout(Duration::from_secs(20))
         .build()?;
     let body = format!(
         "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={}&client_id={}",
@@ -302,16 +332,20 @@ pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyE
         .await?;
     let status = resp.status().as_u16();
     let bytes = resp.bytes().await?;
-    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    poll_reply(status, &bytes)
+}
+
+fn poll_reply(status: u16, bytes: &[u8]) -> Result<DevicePoll, SpotifyError> {
+    let v: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
     if status != 200 {
         match v.get("error").and_then(|e| e.as_str()) {
             Some("authorization_pending") => Ok(DevicePoll::Pending),
-            Some("slow_down") => Ok(DevicePoll::Pending),
+            Some("slow_down") => Ok(DevicePoll::SlowDown),
             Some("expired_token") => Ok(DevicePoll::Expired),
             Some("access_denied") => Ok(DevicePoll::Denied),
             _ => Err(SpotifyError::Status {
                 status,
-                body: String::from_utf8_lossy(&bytes).to_string(),
+                body: String::from_utf8_lossy(bytes).to_string(),
             }),
         }
     } else {
@@ -354,7 +388,7 @@ pub async fn await_device_login(
     notify(&code, "pending");
     let interval = code.interval.max(1).min(60);
     let deadline = now_ms().saturating_add(code.expires_in.saturating_mul(1000));
-    let wait = interval;
+    let mut wait = Duration::from_secs(interval);
     loop {
         if now_ms() >= deadline {
             return Err(SpotifyError::Status {
@@ -362,9 +396,9 @@ pub async fn await_device_login(
                 body: "device login expired".into(),
             });
         }
-        tokio::time::sleep(Duration::from_secs(wait)).await;
-        match poll_device_token(&code.device_code).await? {
-            DevicePoll::Pending => {
+        tokio::time::sleep(wait).await;
+        match pace(poll_device_token(&code.device_code).await, &mut wait)? {
+            DevicePoll::Pending | DevicePoll::SlowDown => {
                 notify(&code, "pending");
             }
             DevicePoll::Approved(mut session) => {
@@ -394,6 +428,68 @@ pub async fn await_device_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PENDING: &[u8] = br#"{"error":"authorization_pending"}"#;
+    const SLOW: &[u8] = br#"{"error":"slow_down"}"#;
+
+    #[test]
+    fn slow_down_lengthens_every_later_wait() {
+        let mut wait = Duration::from_secs(5);
+        let mut seen = Vec::new();
+        for reply in [PENDING, SLOW, PENDING, SLOW, PENDING] {
+            assert!(matches!(
+                pace(poll_reply(400, reply), &mut wait),
+                Ok(DevicePoll::Pending | DevicePoll::SlowDown)
+            ));
+            seen.push(wait.as_secs());
+        }
+        assert_eq!(seen, [5, 10, 10, 15, 15]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_poll_keeps_the_code() {
+        let mut wait = Duration::from_secs(5);
+        // A server that never answers: a real network failure.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let lost = client.get(url).send().await.unwrap_err();
+        assert!(matches!(
+            pace(Err(lost.into()), &mut wait),
+            Ok(DevicePoll::Pending)
+        ));
+        for status in [408, 429, 500, 502, 503] {
+            assert!(
+                matches!(
+                    pace(poll_reply(status, b"<html>"), &mut wait),
+                    Ok(DevicePoll::Pending)
+                ),
+                "{status}"
+            );
+        }
+        assert_eq!(wait.as_secs(), 5);
+    }
+
+    #[test]
+    fn a_refused_poll_still_ends_pairing() {
+        let mut wait = Duration::from_secs(5);
+        for status in [400, 401, 403] {
+            let reply = poll_reply(status, br#"{"error":"invalid_grant"}"#);
+            assert!(pace(reply, &mut wait).is_err(), "{status}");
+        }
+        for (error, denied) in [("access_denied", true), ("expired_token", false)] {
+            let reply = poll_reply(400, format!(r#"{{"error":"{error}"}}"#).as_bytes());
+            match pace(reply, &mut wait) {
+                Ok(DevicePoll::Denied) => assert!(denied),
+                Ok(DevicePoll::Expired) => assert!(!denied),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn form_encode_escapes_reserved_chars() {
