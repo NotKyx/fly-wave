@@ -207,6 +207,10 @@ impl Player {
     pub fn outputs() -> Vec<(String, String)> {
         AudioOutput::outputs()
     }
+    /// Whether the output with this ID is connected.
+    pub fn has_output(id: &str) -> bool {
+        AudioOutput::has_output(id)
+    }
     pub fn spawn(session: AuthSession) -> Self {
         Self::spawn_with(session, AudioCache::default_dir())
     }
@@ -955,6 +959,8 @@ struct Engine {
     pending_auto: bool,
     auto_skips: u8,
     dj_levels: Vec<f32>,
+    /// When outputs were lost lately.
+    losses: Vec<Instant>,
 }
 
 impl Engine {
@@ -1026,6 +1032,7 @@ impl Engine {
             pending_auto: false,
             auto_skips: 0,
             dj_levels: Vec::new(),
+            losses: Vec::new(),
         }
     }
 
@@ -1839,6 +1846,33 @@ impl Engine {
         self.start_output(output, track.duration_ms, format, audio.sample_rate);
     }
 
+    /// Goes on from the same place on the output there is now. Without any, or
+    /// with one that keeps vanishing, the song waits in pause.
+    fn reopen_output(&mut self, position_ms: u64) {
+        self.player = None;
+        self.pending_seek = Some(position_ms);
+        self.state.position_ms = position_ms;
+        if !self.state.playing {
+            // The next press of play opens it.
+            self.publish();
+            return;
+        }
+        // Windows takes a moment to name the next output.
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_millis(300));
+        while !AudioOutput::any_output() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if AudioOutput::any_output() && !keeps_vanishing(&mut self.losses, Instant::now()) {
+            self.pending = self.state.now_playing.clone();
+            self.pending_auto = false;
+        } else {
+            self.state.playing = false;
+            self.state.paused = true;
+            self.publish();
+        }
+    }
+
     fn run_active(&mut self, duration_ms: u64) {
         let mut warmed = false;
         loop {
@@ -1960,6 +1994,10 @@ impl Engine {
                 return;
             };
             let pos = player.position_ms();
+            if player.is_lost() {
+                self.reopen_output(pos);
+                return;
+            }
             let finished = player.is_finished();
             if finished {
                 if let Some(error) = player.stream_error() {
@@ -2107,10 +2145,28 @@ impl Engine {
     }
 }
 
+/// Notes one more lost output. Returns whether there were too many lately.
+fn keeps_vanishing(losses: &mut Vec<Instant>, now: Instant) -> bool {
+    losses.retain(|at| now.duration_since(*at) < Duration::from_secs(15));
+    losses.push(now);
+    losses.len() > 4
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use flywave_core::catalog::Track;
+
+    #[test]
+    fn an_output_that_keeps_vanishing_is_given_up() {
+        let (mut losses, start) = (Vec::new(), Instant::now());
+        let at = |s| start + Duration::from_secs(s);
+        for s in 0..4 {
+            assert!(!keeps_vanishing(&mut losses, at(s)));
+        }
+        assert!(keeps_vanishing(&mut losses, at(4)));
+        assert!(!keeps_vanishing(&mut losses, at(60)), "a later change is a new one");
+    }
 
     fn track(id: &str) -> Track {
         Track {

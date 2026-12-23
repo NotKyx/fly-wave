@@ -6,6 +6,7 @@
 //! thread here owns the process; the window only reads [`Status`].
 use crate::beacon::Beacon;
 use flywave_core::spclient::AudioQuality;
+use flywave_player::Player;
 use std::{
     io::{BufRead, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -87,6 +88,9 @@ pub struct Status {
     pub format: String,
     /// Where the song is, from the player itself.
     pub spot: Option<Spot>,
+    /// The chosen output came or went since this process started, which is
+    /// the only time Soloist looks for it.
+    pub astray: bool,
 }
 
 /// A place in a song and the moment it was there, to count on from.
@@ -239,6 +243,8 @@ enum Order {
     Configure(Config),
     Key(String),
     Retry,
+    /// Start again, on the output there is now.
+    Reopen,
     ClearCache,
     Forget,
     Stop,
@@ -433,6 +439,11 @@ impl Soloist {
     }
     pub fn retry(&self) {
         let _ = self.orders.send(Order::Retry);
+    }
+    pub fn reopen(&self) {
+        // Asked once: the process that is ending says no more about it.
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).astray = false;
+        let _ = self.orders.send(Order::Reopen);
     }
     /// Removes the songs it keeps. It starts again if it was running.
     pub fn clear_cache(&self) {
@@ -925,7 +936,7 @@ impl Runner {
             // Soloist itself saves the key, so it waits for the download.
             Order::Key(key) if self.current().is_none() => self.waiting_key = Some(key),
             Order::Key(key) => self.take_key(&key),
-            Order::Retry => {}
+            Order::Retry | Order::Reopen => {}
             Order::ClearCache => {
                 let _ = std::fs::remove_dir_all(self.root.join("cache"));
             }
@@ -1089,7 +1100,7 @@ impl Runner {
         }
     }
 
-    fn launch(&self, build: &Build) -> Option<Process> {
+    fn launch(&self, build: &Build, output: Option<&str>) -> Option<Process> {
         let data = self.data();
         for file in ["ws.port", "ws.addr"] {
             let _ = std::fs::remove_file(data.join(file));
@@ -1113,8 +1124,8 @@ impl Runner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(output) = &self.config.output {
-            let id = output.split_once(':').map_or(output.as_str(), |(_, id)| id);
+        if let Some(output) = output {
+            let id = output.split_once(':').map_or(output, |(_, id)| id);
             command.args(["--audio-device", id]);
         }
         if let Some(on) = self.config.normalize.filter(|_| normalizes(&build.version)) {
@@ -1138,7 +1149,12 @@ impl Runner {
 
     /// Runs one Soloist until it ends or an order needs it stopped.
     fn supervise(&mut self, build: &Build) -> End {
-        let Some(mut process) = self.launch(build) else {
+        // Without its output Soloist would be silent; without one named, it
+        // follows the system's.
+        let chosen = self.config.output.clone();
+        let there = chosen.as_deref().is_some_and(Player::has_output);
+        let (mut strays, mut listed) = (0, Instant::now());
+        let Some(mut process) = self.launch(build, chosen.as_deref().filter(|_| there)) else {
             return End::Crashed { refused: false };
         };
         {
@@ -1146,6 +1162,7 @@ impl Runner {
             status.active = false;
             status.sound = Sound::Idle;
             status.spot = None;
+            status.astray = false;
             status.pid = Some(process.child.id());
         }
         let data = self.data();
@@ -1182,6 +1199,13 @@ impl Runner {
                 Ok(order) => return End::Order(order),
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => return End::Order(Order::Stop),
+            }
+            if let Some(id) = &chosen {
+                if listed.elapsed() > Duration::from_secs(if idle { 5 } else { 1 }) {
+                    listed = Instant::now();
+                    let astray = strayed(there, Player::has_output(id), &mut strays);
+                    self.status.lock().unwrap_or_else(|e| e.into_inner()).astray = astray;
+                }
             }
             // While an account is signed in a song may play from what is loaded.
             let blamed = refused && login != Some(true);
@@ -1417,6 +1441,13 @@ impl Runner {
     }
 }
 
+/// Whether to move to another output. One that is gone is left at once; one
+/// that is back has to stay for a moment, as wireless ones come and go.
+fn strayed(started_with: bool, there: bool, looks: &mut u32) -> bool {
+    *looks = if there == started_with { 0 } else { *looks + 1 };
+    *looks >= if started_with { 1 } else { 3 }
+}
+
 fn update_due(built: u64, checked: u64, at: u64) -> bool {
     at.saturating_sub(built) >= LIFETIME - 30 * DAY && at.saturating_sub(checked) >= DAY
 }
@@ -1424,6 +1455,18 @@ fn update_due(built: u64, checked: u64, at: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unplugged_output_is_left_at_once_and_taken_back_when_it_stays() {
+        let looks = &mut 0;
+        assert!(!strayed(true, true, looks));
+        assert!(strayed(true, false, looks));
+        let looks = &mut 0;
+        assert!(!strayed(false, true, looks) && !strayed(false, true, looks));
+        assert!(!strayed(false, false, looks), "it was gone again");
+        assert!(!strayed(false, true, looks) && !strayed(false, true, looks));
+        assert!(strayed(false, true, looks));
+    }
 
     fn scratch() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("flywave-{}", uuid::Uuid::new_v4().simple()));

@@ -621,6 +621,13 @@ impl Desk {
             self.player.set_volume(volume);
         }
         self.flush_hosted();
+        if self.v.soloist.astray
+            && self.v.soloist.state == soloist::State::Ready
+            && self.v.starting.is_none()
+        {
+            self.v.soloist.astray = false;
+            self.restart_soloist(|s| s.reopen());
+        }
         // The phone brings its song along when it signs Soloist in. The app
         // opens quiet, so that the listener chooses.
         if self.v.soloist.active

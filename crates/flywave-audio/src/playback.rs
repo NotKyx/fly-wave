@@ -25,6 +25,7 @@ fn loudness(volume: f32) -> f32 {
 
 pub struct Player {
     inner: PlayerInner,
+    lost: Arc<AtomicBool>,
 }
 
 enum PlayerInner {
@@ -164,13 +165,32 @@ fn run_stream_producer(
     }
 }
 
+fn connected(id: &str) -> Option<cpal::Device> {
+    cpal::default_host().device_by_id(&id.parse().ok()?)
+}
+
+/// The chosen device or, while it is unplugged, the system's.
 fn output(id: Option<&str>) -> Result<cpal::Device, String> {
-    let host = cpal::default_host();
-    match id {
-        Some(raw) => raw.parse().ok().and_then(|id| host.device_by_id(&id)),
-        None => host.default_output_device(),
+    id.and_then(connected)
+        .or_else(|| cpal::default_host().default_output_device())
+        .ok_or_else(|| "audio output device unavailable".into())
+}
+
+/// Errors after which the callback never runs again. The others, such as a
+/// short underrun, leave the stream alive.
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    matches!(kind, DeviceNotAvailable | StreamInvalidated | HostUnavailable)
+}
+
+fn on_stream_error(lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let lost = lost.clone();
+    move |err| {
+        eprintln!("audio stream error: {err}");
+        if ends_stream(err.kind()) {
+            lost.store(true, Ordering::Relaxed);
+        }
     }
-    .ok_or_else(|| "audio output device unavailable".into())
 }
 
 impl Player {
@@ -188,6 +208,16 @@ impl Player {
                 ))
             })
             .collect()
+    }
+
+    /// Whether the device with this ID is connected.
+    pub fn has_output(id: &str) -> bool {
+        connected(id).is_some()
+    }
+
+    /// Whether there is anything to play on at all.
+    pub fn any_output() -> bool {
+        cpal::default_host().default_output_device().is_some()
     }
 
     pub fn play(samples: &[f32], sample_rate: u32, channels: u16) -> Result<Self, String> {
@@ -239,6 +269,7 @@ impl Player {
         let src_frames = (source.len() / src_channels) as u64;
         let source = Resampler::new(src_rate, out_rate).all(source, src_channels);
         let total_out_frames = (source.len() / src_channels) as u64;
+        let lost = Arc::new(AtomicBool::new(false));
         let position = Arc::new(AtomicU64::new(0));
         let playing = Arc::new(AtomicBool::new(true));
         let finished = Arc::new(AtomicBool::new(false));
@@ -308,7 +339,7 @@ impl Player {
                     pos.store(frame, Ordering::Relaxed);
                     gain_state.store(fade.to_bits(), Ordering::Relaxed);
                 },
-                |err| eprintln!("audio stream error: {err}"),
+                on_stream_error(&lost),
                 None,
             )
             .map_err(|e| format!("build output stream: {e}"))?;
@@ -327,6 +358,7 @@ impl Player {
                 gain,
                 eq,
             }),
+            lost,
         })
     }
 
@@ -386,6 +418,7 @@ impl Player {
             gain: AtomicU32::new(0.0f32.to_bits()),
             eq,
         });
+        let lost = Arc::new(AtomicBool::new(false));
         let sh = shared.clone();
         let out_ch = out_channels.max(1) as usize;
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
@@ -448,7 +481,7 @@ impl Player {
                     }
                     sh.gain.store(fade.to_bits(), Ordering::Relaxed);
                 },
-                |err| eprintln!("audio stream error: {err}"),
+                on_stream_error(&lost),
                 None,
             )
             .map_err(|e| format!("build output stream: {e}"))?;
@@ -463,6 +496,7 @@ impl Player {
                 out_rate,
                 duration_ms,
             }),
+            lost,
         })
     }
 
@@ -507,6 +541,12 @@ impl Player {
             PlayerInner::Full(f) => f.src_frames * 1000 / f.src_rate.max(1) as u64,
             PlayerInner::Stream(s) => s.duration_ms,
         }
+    }
+
+    /// Whether the output is gone: unplugged, or no longer the system's. It
+    /// stays silent; only a new player is heard.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 
     pub fn is_finished(&self) -> bool {
@@ -604,6 +644,27 @@ impl Player {
                 s.shared.wake.notify_one();
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_errors_that_end_the_stream_count_as_a_lost_output() {
+        for (kind, lost) in [
+            (cpal::ErrorKind::DeviceNotAvailable, true),
+            (cpal::ErrorKind::StreamInvalidated, true),
+            (cpal::ErrorKind::HostUnavailable, true),
+            (cpal::ErrorKind::DeviceChanged, false),
+            (cpal::ErrorKind::RealtimeDenied, false),
+            (cpal::ErrorKind::Xrun, false),
+        ] {
+            let flag = Arc::new(AtomicBool::new(false));
+            on_stream_error(&flag)(cpal::Error::new(kind));
+            assert_eq!(flag.load(Ordering::Relaxed), lost, "{kind:?}");
         }
     }
 }
