@@ -183,7 +183,7 @@ async fn stage(w: u32, h: u32, scale: f32, covers: &std::path::Path) -> (Headles
         })),
         (list.clone(), Page::List(PlaylistPage {
             uri: "spotify:playlist:demo".into(), title: "Para volar bajo".into(),
-            description: "Canciones para la tarde, sin apuro.".into(), owner: "Fly Labs".into(),
+            description: "Canciones para la tarde, sin apuro.".into(), owner: "Fly Labs".into(), owner_id: String::new(),
             art: art(0), color: Some(0x2b8a8c), total_tracks: tracks.len() as u64,
             total_ms: tracks.iter().map(|t| t.duration_ms).sum(), tracks, uids: Vec::new(),
         })),
