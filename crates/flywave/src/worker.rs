@@ -1,0 +1,360 @@
+//! Network and blocking work live outside the render loop. Each signed-in
+//! session owns a separate channel, so a late reply cannot reach a new account.
+use super::*;
+use native::decode_canvas;
+
+pub enum Event {
+    Outputs(Vec<(String, String)>),
+    Account(String, String),
+    Saved(String, u64, bool),
+    Page(Route, u64, Result<Arc<Page>, &'static str>),
+    SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
+    Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
+    Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
+    Movie(String, u64, Vec<Arc<Vec<u8>>>),
+    History(Option<Vec<RecentItem>>),
+    Changed(Result<Option<String>, &'static str>),
+    Picked(Option<String>),
+    Scanned(bool),
+    Cache(Option<u64>),
+    ArtistYear(String, Option<u32>),
+    DjAccess(Option<bool>),
+    Radio(String, String, Result<Vec<Track>, &'static str>),
+    LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
+    Credits(String, Result<TrackCredits, &'static str>),
+    ConnectTracks(Vec<String>, Vec<Track>),
+}
+#[derive(Clone)]
+pub struct Jobs {
+    pub api: ApiClient,
+    pub user: String,
+    pub tx: mpsc::Sender<Event>,
+    pub limit: Arc<tokio::sync::Semaphore>,
+    pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
+}
+impl Jobs {
+    pub fn send(&self, event: Event) {
+        let _ = self.tx.send(event);
+    }
+    pub fn dj_access(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let available = flywave_core::dj::available(&j.api).await;
+            j.send(Event::DjAccess(available))
+        });
+    }
+    pub fn artist_year(&self, uri: String, total: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let year = flywave_core::catalog::load_artist_first_year(&pf, &uri, total).await;
+            j.send(Event::ArtistYear(uri, year));
+        });
+    }
+    pub fn load(&self, r: Route, id: u64) {
+        let j = self.clone();
+        if r == Route::Profile {
+            let profile = self.clone();
+            tokio::spawn(async move {
+                if let Ok((plan, market)) = actions::account_summary(&profile.api).await {
+                    profile.send(Event::Account(plan, market))
+                }
+            });
+        }
+        tokio::spawn(async move {
+            let data = tokio::time::timeout(Duration::from_secs(40), j.fetch(&r))
+                .await
+                .map_err(|_| tr("Request timed out. Try again."))
+                .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
+            j.send(Event::Page(r, id, data));
+        });
+    }
+    pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let data = tokio::time::timeout(
+                Duration::from_secs(40),
+                load_search_page(&pf, &query, group, offset),
+            )
+            .await
+            .map_err(|_| tr("Request timed out. Try again."))
+            .and_then(|x| x.map_err(|e| friendly(&e.to_string())));
+            j.send(Event::SearchMore(r, group, offset, data));
+        });
+    }
+    pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
+        let api = &self.api;
+        let pf = Pathfinder::new(api.clone());
+        let sp = SpClient::new(api.clone());
+        let user = (!self.user.is_empty()).then_some(self.user.as_str());
+        Ok(match r {
+            Route::Home(f) => Page::Home(load_home(&pf, f).await?),
+            Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
+            Route::Search(q) => {
+                let (s, shows) = load_search_with_shows(&pf, q).await?;
+                Page::Search(s, shows)
+            }
+            Route::Library(f) => Page::Library(if f.is_empty() {
+                load_library_v3(&pf, user).await?
+            } else {
+                load_library_folder(&pf, user, Some(f)).await?
+            }),
+            Route::Item(u, offset) => match u.split(':').nth(1) {
+                Some("album") => Page::Album(load_album(&pf, u).await?),
+                Some("artist") => Page::Artist(load_artist(&pf, u).await?),
+                Some("show") => {
+                    let p = podcast::load_show(&pf, u, *offset, 40).await?;
+                    let tracks = p.episodes.iter().map(|e| e.as_track()).collect();
+                    Page::Show(p, tracks)
+                }
+                Some("episode") => Page::Episode(podcast::load_episode(&pf, u).await?),
+                Some("track") => Page::Track(load_track(&pf, u).await?),
+                Some("collection") if u == LIKED => {
+                    Page::List(load_liked_songs_for(&sp, api, user).await?)
+                }
+                _ => Page::List(load_playlist_for(&sp, api, u, user).await?),
+            },
+            Route::User(u) => {
+                let (profile, follow) = tokio::join!(
+                    load_user_profile(&sp, u),
+                    actions::is_following_users(api, std::slice::from_ref(u))
+                );
+                let mut profile = profile?;
+                if let Ok(f) = follow {
+                    if let Some((_, on)) = f.first() {
+                        profile.is_following = *on;
+                    }
+                }
+                Page::User(profile)
+            }
+            Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
+            Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
+            Route::Files => Page::Files(
+                tokio::task::spawn_blocking(local_files::all_tracks)
+                    .await
+                    .unwrap_or_default(),
+            ),
+            Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
+        })
+    }
+    pub fn image(&self, url: String, avatar: bool) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            // The profile photo has its own slot, even while Home is fetching covers.
+            let _slot = if avatar {
+                None
+            } else {
+                let Ok(slot) = j.limit.acquire().await else {
+                    return;
+                };
+                Some(slot)
+            };
+            let data = tokio::time::timeout(
+                Duration::from_secs(14),
+                j.api
+                    .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok);
+            let img = tokio::task::spawn_blocking(move || decode_art(data?))
+                .await
+                .ok()
+                .flatten();
+            j.send(Event::Art(url, img));
+        });
+    }
+    pub fn outputs(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Outputs(Player::outputs())));
+    }
+    pub fn scan(&self, dirs: Vec<String>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let paths: Vec<_> = dirs.into_iter().map(PathBuf::from).collect();
+            j.send(Event::Scanned(
+                local_files::scan_and_register(&paths).is_ok(),
+            ));
+        });
+    }
+    pub fn pick_folder(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
+    }
+    pub fn cache(&self, clear: bool) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let cache = AudioCache::default_dir();
+            let res = if clear {
+                cache.clear().map(|()| 0)
+            } else {
+                cache.size()
+            };
+            j.send(Event::Cache(res.ok()))
+        });
+    }
+    pub fn history(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let searches = load_recent_searches(&pf).await.ok();
+            j.send(Event::History(searches));
+        });
+    }
+    pub fn remove_recent_searches(&self, uris: Vec<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let _ = remove_recent_searches(&pf, &uris).await;
+        });
+    }
+    pub fn save_recent_search(&self, uri: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let _ = save_recent_searches(&pf, &[uri]).await;
+        });
+    }
+    pub fn radio(&self, label: String, context: String, seed: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let sp = SpClient::new(j.api.clone());
+            let pf = Pathfinder::new(j.api.clone());
+            let mut seed = seed;
+            if seed.is_empty() && context.starts_with("spotify:artist:") {
+                if let Ok(artist) = load_artist(&pf, &context).await {
+                    seed = artist
+                        .top_tracks
+                        .first()
+                        .map(|t| t.uri.clone())
+                        .unwrap_or_default();
+                }
+            }
+            if seed.is_empty() {
+                seed = context.clone();
+            }
+            let result = load_autoplay(&sp, &j.api, &context, &seed)
+                .await
+                .map_err(|_| tr("Couldn't start radio. Try again."));
+            j.send(Event::Radio(label, context, result));
+        });
+    }
+    pub fn library_folder(&self, folder: String, request: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let user = (!j.user.is_empty()).then_some(j.user.as_str());
+            let result = load_library_folder(&pf, user, Some(&folder))
+                .await
+                .map(|library| library.items)
+                .map_err(|_| tr("Couldn't load this folder."));
+            j.send(Event::LibraryFolder(folder, request, result));
+        });
+    }
+    pub fn credits(&self, uri: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let result = load_track_credits(&pf, &uri)
+                .await
+                .map_err(|_| tr("Couldn't load credits."));
+            j.send(Event::Credits(uri, result));
+        });
+    }
+    pub fn connect_tracks(&self, uris: Vec<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            let tracks: Vec<String> = uris
+                .iter()
+                .filter(|u| u.starts_with("spotify:track:"))
+                .cloned()
+                .collect();
+            if !tracks.is_empty() {
+                out.extend(
+                    load_tracks(&j.api, &tracks)
+                        .await
+                        .into_iter()
+                        .filter(|t| t.playable && t.title != "Unavailable track"),
+                );
+            }
+            let pf = Pathfinder::new(j.api.clone());
+            for uri in uris.iter().filter(|u| u.starts_with("spotify:episode:")) {
+                if let Ok(ep) = podcast::load_episode(&pf, uri).await {
+                    out.push(ep.as_track());
+                }
+            }
+            if let Ok(mut cache) = j.tracks.lock() {
+                for track in &out {
+                    cache.insert(track.uri.clone(), track.clone());
+                }
+            }
+            j.send(Event::ConnectTracks(uris, out));
+        });
+    }
+    pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let result = canvas::load_canvas(&pf, &u).await.map_err(|_| ());
+            j.send(Event::Canvas(u, token, result));
+        })
+    }
+    pub fn movie(
+        &self,
+        u: String,
+        info: canvas::CanvasInfo,
+        token: u64,
+    ) -> tokio::task::JoinHandle<()> {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let frames = async {
+                let bytes = canvas::download_canvas(&j.api, &info).await.ok()?;
+                if bytes.len() > 24 * 1024 * 1024 {
+                    return None;
+                }
+                tokio::task::spawn_blocking(move || decode_canvas(bytes))
+                    .await
+                    .ok()?
+            }
+            .await
+            .unwrap_or_default();
+            j.send(Event::Movie(u, token, frames));
+        })
+    }
+}
+
+// Only short public Canvas clips. No audio, network protocols or persistent files.
+// Native NV12 uploads reuse one GPU texture for the whole loop.
+pub const VW: u32 = 288;
+pub const VH: u32 = 512;
+pub const FPS: f64 = 20.;
+/// The cover, its average color and a small blurred copy for the background.
+pub fn decode_art(data: Vec<u8>) -> Option<(u32, u32, Vec<u8>, u32, Vec<u8>)> {
+    let img = image::load_from_memory(&data).ok()?;
+    drop(data);
+    let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
+    let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
+    // Lift dark covers and preserve the original hue under the contrast scrim.
+    for px in backdrop.chunks_exact_mut(4) {
+        let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
+        for c in &mut px[..3] {
+            *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
+        }
+    }
+    let (w, h, rgba) = if img.width().max(img.height()) > 600 {
+        let thumb = img.thumbnail(600, 600);
+        drop(img);
+        (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
+    } else {
+        (img.width(), img.height(), img.into_rgba8().into_raw())
+    };
+    Some((
+        w,
+        h,
+        rgba,
+        u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
+        backdrop,
+    ))
+}

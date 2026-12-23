@@ -1,0 +1,112 @@
+<div align="center">
+
+<img src="assets/flywave.png" width="104" height="104" alt="Logo de Fly Wave">
+
+# Fly Wave
+
+**Un reproductor de Spotify rápido y nativo para Windows, con el DJ incluido.**
+
+[![Descargar](https://img.shields.io/github/v/release/NotKyx/fly-wave?label=descargar&color=65ded5)](https://github.com/NotKyx/fly-wave/releases/latest)
+[![Pruebas](https://github.com/NotKyx/fly-wave/actions/workflows/test.yml/badge.svg)](https://github.com/NotKyx/fly-wave/actions/workflows/test.yml)
+![Windows 10 y 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
+![Estado: en pruebas](https://img.shields.io/badge/estado-en%20pruebas-f5a623)
+
+[**Descargar Fly Wave**](https://github.com/NotKyx/fly-wave/releases/latest) · [Instalación](#instalación) · [Preguntas frecuentes](#preguntas-frecuentes) · [Reportar un problema](CONTRIBUTING.md)
+
+<img src="docs/img/inicio.webp" width="880" alt="Inicio de Fly Wave, con mezclas, artistas, la biblioteca a la izquierda y los controles abajo">
+
+</div>
+
+> [!IMPORTANT]
+> **Fly Wave está en pruebas y mejora constante.** Necesita una cuenta **Spotify Premium**. Es independiente: no está afiliado a Spotify AB ni cuenta con su respaldo.
+
+## Qué puedes hacer
+
+- **Escuchar tu Spotify** sin tener la app oficial instalada ni abierta en segundo plano.
+- **Pedirle música al DJ** de Spotify, con la voz y el nombre que tenga en tu cuenta.
+- **Seguir la letra**, ver los créditos y ordenar tu biblioteca.
+- **Controlar otros dispositivos** con Spotify Connect.
+- **Escuchar los archivos de tu PC**, con ecualizador.
+- **Olvidarte de abrirlo:** puede iniciar con Windows y quedarse en la bandeja.
+
+## Así se ve
+
+| Letra en pantalla completa | Panel del DJ |
+|---|---|
+| <img src="docs/img/letra.webp" alt="Letra sincronizada en pantalla completa, con la línea actual destacada"> | <img src="docs/img/dj.webp" alt="Panel del DJ con un pedido escrito y su respuesta"> |
+
+| Listas | Cola |
+|---|---|
+| <img src="docs/img/lista.webp" alt="Una lista de reproducción con su portada y sus canciones"> | <img src="docs/img/cola.webp" alt="La cola de reproducción abierta sobre el inicio"> |
+
+| Portada en grande | Asistente para conectar tu Spotify |
+|---|---|
+| <img src="docs/img/completa.webp" alt="La portada de la canción en grande sobre un fondo con sus colores"> | <img src="docs/img/vincular.webp" alt="Los tres pasos, con dibujos, para conectar tu Spotify"> |
+
+<sub>Capturas de la app con canciones, artistas y portadas inventadas.</sub>
+
+## Instalación
+
+1. Descarga `FlyWave-<versión>-windows-x86_64-Setup.exe` desde la [última versión](https://github.com/NotKyx/fly-wave/releases/latest) y ejecútalo.
+2. Inicia sesión en la página de Spotify que se abre.
+3. Si tu cuenta lo necesita, un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, espera la descarga y elige «Fly Wave» una vez desde el Spotify de tu móvil. Después ya no hace falta el móvil.
+
+**Requisitos:** Windows 10 u 11 de 64 bits y Spotify Premium.
+
+> [!NOTE]
+> El instalador todavía no tiene firma digital de Windows, por lo que puede aparecer el aviso de SmartScreen. Descárgalo solo desde este repositorio; para continuar, elige **Más información** y luego **Ejecutar de todas formas**.
+
+### Actualizaciones
+
+- **Al encender el PC o abrir Fly Wave**, la versión nueva se instala sola. Tu sesión y tus ajustes se mantienen.
+- **Si ya está abierto**, aparece el botón **Actualización** junto a los botones de la ventana y tú eliges cuándo.
+- Si hay música sonando, nunca se reinicia solo.
+
+Puedes desactivar la instalación automática en **Ajustes → Actualizar automáticamente**. Solo admite actualizaciones firmadas por Fly Labs.
+
+## Preguntas frecuentes
+
+<details>
+<summary><b>¿Por qué necesito una clave y el móvil la primera vez?</b></summary>
+
+Spotify no deja que muchos reproductores independientes suenen por su cuenta. Fly Wave usa Soloist, su reproductor oficial sin ventana, que pide una clave por persona y aceptar el primer enlace desde una app de Spotify. Solo se hace una vez.
+</details>
+
+<details>
+<summary><b>En el móvil no aparece «Fly Wave»</b></summary>
+
+El móvil y el PC deben estar en la misma wifi. Si usas una VPN, desactívala mientras vinculas. Si aparece «No disponible», pon una canción normal en el móvil, no el DJ, y vuelve a intentarlo.
+</details>
+
+<details>
+<summary><b>¿Descarga o exporta canciones?</b></summary>
+
+No. Fly Wave solo reproduce, con tu propia cuenta Premium.
+</details>
+
+<details>
+<summary><b>¿Dónde se guardan mis datos?</b></summary>
+
+En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly Labs. Se conecta a Spotify para la música y a GitHub para buscar versiones nuevas.
+</details>
+
+## Cómo se hizo
+
+> [!NOTE]
+> Este programa fue trabajado a detalle, combinando conocimientos de programación y *vibe coding* (desarrollo con ayuda de inteligencia artificial).
+
+Fly Wave nació a partir del código de [Rustify](https://github.com/Davidonchik/rustify) y reproduce con [librespot](https://github.com/librespot-org/librespot), ambos con licencia MIT. Gracias a sus autores. La lista completa está en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Licencia
+
+Fly Wave es gratis. El código se puede leer, pero no es de código abierto: © 2026 Fly Labs, todos los derechos reservados. Los detalles están en [LICENSE](LICENSE).
+
+Rustify, librespot y los demás componentes incluidos conservan sus propias licencias, listadas en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Fly Wave no está afiliado a Spotify AB. Spotify es una marca de Spotify AB.
+
+<div align="center">
+
+Hecho por [Fly Labs](https://flylabs.cl)
+
+</div>

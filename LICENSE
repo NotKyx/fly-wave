@@ -1,0 +1,43 @@
+Fly Wave
+Copyright (c) 2026 Fly Labs. Todos los derechos reservados.
+
+Fly Wave, su código fuente propio, su diseño, sus imágenes y su documentación
+son propiedad de Fly Labs y están protegidos por las leyes de derecho de autor.
+
+1. Uso permitido
+   Puedes descargar, instalar y usar gratis las versiones oficiales de Fly Wave
+   publicadas por Fly Labs, en tantos equipos como quieras.
+
+2. Lo que no está permitido sin autorización escrita de Fly Labs
+   a) Copiar, modificar, traducir o crear obras derivadas del código fuente.
+   b) Redistribuir, vender, alquilar o sublicenciar Fly Wave o su código,
+      completo o en parte, incluidos instaladores modificados.
+   c) Descompilar, desensamblar o aplicar ingeniería inversa a Fly Wave, salvo
+      en la medida en que la ley aplicable lo permita expresamente pese a esta
+      limitación.
+   d) Quitar o alterar avisos de derecho de autor, marcas o esta licencia.
+
+3. Componentes de terceros
+   Fly Wave parte del código de Rustify e incluye librespot, rust-glass y otras
+   bibliotecas, que conservan sus propias licencias. Esta licencia no limita
+   los derechos que esas licencias te otorgan sobre esos componentes, incluidas
+   las partes de Rustify que siguen en este repositorio. El detalle está en
+   THIRD_PARTY_NOTICES.md y en la carpeta licenses/.
+
+4. Sin garantía
+   Fly Wave se entrega "tal cual", sin garantías de ningún tipo, expresas o
+   implícitas, incluidas las de comerciabilidad, idoneidad para un fin
+   determinado y no infracción. Depende de servicios de Spotify que pueden
+   cambiar o dejar de funcionar; úsalo bajo tu propia responsabilidad.
+
+5. Limitación de responsabilidad
+   En la máxima medida permitida por la ley, Fly Labs no será responsable de
+   ningún daño directo, indirecto, incidental o consecuente derivado del uso
+   o de la imposibilidad de usar Fly Wave, aunque se haya advertido de su
+   posibilidad.
+
+6. Terminación
+   Si incumples esta licencia, tu permiso para usar Fly Wave termina
+   automáticamente y debes desinstalarlo.
+
+Para solicitar permisos adicionales: https://github.com/NotKyx/fly-wave

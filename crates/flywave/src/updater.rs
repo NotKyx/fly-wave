@@ -1,0 +1,1529 @@
+//! GitHub Releases update checker, downloader and the update sheet.
+
+use super::*;
+use rust_glass::accessibility::Role;
+use flywave_core::{release, user_data};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES_API: &str = "https://api.github.com/repos/NotKyx/fly-wave/releases/latest";
+/// How often an open app looks for a new version.
+const EVERY: Duration = Duration::from_secs(30 * 60);
+const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct AssetJson {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct ReleaseJson {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<AssetJson>,
+}
+
+#[derive(Clone, Debug)]
+struct UpdateRelease {
+    version: String,
+    asset: String,
+    url: String,
+    size: u64,
+    signature: String,
+}
+
+fn parse_version(raw: &str) -> (u32, u32, u32) {
+    let raw = raw.trim().trim_start_matches(['v', 'V']);
+    let core = raw.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+pub(super) fn version_newer(latest: &str, current: &str) -> bool {
+    parse_version(latest) > parse_version(current)
+}
+
+#[cfg(target_os = "windows")]
+fn asset_name(version: &str) -> String {
+    format!("FlyWave-{version}-windows-x86_64.exe")
+}
+
+#[cfg(target_os = "linux")]
+fn asset_name(version: &str) -> String {
+    if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
+        format!("FlyWave-{version}-x86_64.AppImage")
+    } else {
+        format!("FlyWave-{version}-linux-x86_64")
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn asset_name(version: &str) -> String {
+    format!("FlyWave-{version}-macos-universal.zip")
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn asset_name(version: &str) -> String {
+    format!("FlyWave-{version}-linux-x86_64")
+}
+
+fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .user_agent(format!("FlyWave/{CURRENT_VERSION}"))
+        .https_only(!cfg!(debug_assertions))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .map_err(|e| format!("network client: {e}"))
+}
+
+fn releases_api() -> String {
+    // Debug builds can practise against a server on this computer.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("FLYWAVE_RELEASES_API") {
+        return url;
+    }
+    RELEASES_API.into()
+}
+
+fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
+    let client = http_client(18)?;
+    let release: ReleaseJson = client
+        .get(releases_api())
+        .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
+        .send()
+        .map_err(|e| format!("update check: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("update check: {e}"))?
+        .json()
+        .map_err(|e| format!("update check: {e}"))?;
+    if !version_newer(&release.tag_name, CURRENT_VERSION) {
+        return Ok(None);
+    }
+    let tag = release.tag_name.trim().to_string();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let wanted = asset_name(&version);
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == wanted)
+        .ok_or_else(|| format!("release {} has no asset {wanted}", release.tag_name))?;
+    if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
+        return Err(tr("release asset has an invalid size").into());
+    }
+    let wanted = format!("{wanted}.sig");
+    let signature = release
+        .assets
+        .iter()
+        .find(|a| a.name == wanted)
+        .ok_or_else(|| format!("release {} has no {wanted}", release.tag_name))?;
+    let signature = client
+        .get(&signature.browser_download_url)
+        .send()
+        .map_err(|e| format!("signature download: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("signature download: {e}"))?
+        .text()
+        .map_err(|e| format!("signature download: {e}"))?;
+    Ok(Some(UpdateRelease {
+        version,
+        asset: asset.name.clone(),
+        url: asset.browser_download_url.clone(),
+        size: asset.size,
+        signature,
+    }))
+}
+
+fn update_dir() -> PathBuf {
+    user_data::data_dir().join("updates")
+}
+
+fn unique_suffix() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+        ^ (std::process::id() as u128)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".flywave-write-{}", unique_suffix()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+struct DownloadProgress {
+    bytes: AtomicU64,
+    paused: AtomicBool,
+    cancel: AtomicBool,
+}
+
+#[allow(dead_code)]
+enum StagedInstall {
+    ReplaceExe {
+        stage: PathBuf,
+        target: PathBuf,
+        spawn: PathBuf,
+        user_desktop: bool,
+    },
+    MacApp {
+        new_app: PathBuf,
+        target_app: PathBuf,
+        script_dir: PathBuf,
+    },
+}
+
+struct StagedUpdate {
+    install: StagedInstall,
+    cleanup: bool,
+}
+
+impl Drop for StagedUpdate {
+    fn drop(&mut self) {
+        if !self.cleanup {
+            return;
+        }
+        match &self.install {
+            StagedInstall::ReplaceExe { stage, .. } => {
+                let _ = fs::remove_file(stage);
+            }
+            StagedInstall::MacApp {
+                new_app,
+                script_dir,
+                ..
+            } => {
+                let _ = fs::remove_dir_all(new_app);
+                let _ = fs::remove_dir_all(script_dir);
+            }
+        }
+    }
+}
+
+fn download_to_part(
+    release: &UpdateRelease,
+    part: &Path,
+    progress: &DownloadProgress,
+) -> Result<(), String> {
+    if let Some(parent) = part.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("updates folder: {e}"))?;
+    }
+    let client = http_client(1800)?;
+    let mut response = client
+        .get(&release.url)
+        .send()
+        .map_err(|e| format!("download: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("download: {e}"))?;
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(part)
+        .map_err(|e| format!("create update file: {e}"))?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        while progress.paused.load(Ordering::Relaxed) && !progress.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if progress.cancel.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(part);
+            return Err(tr("Canceled").into());
+        }
+        let n = match response.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(part);
+                return Err(format!("download: {e}"));
+            }
+        };
+        total = total.saturating_add(n as u64);
+        if total > release.size || total > MAX_UPDATE_BYTES {
+            drop(file);
+            let _ = fs::remove_file(part);
+            return Err(tr("Downloaded update has an unexpected size").into());
+        }
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = fs::remove_file(part);
+            return Err(format!("write update: {e}"));
+        }
+        hash.update(&buf[..n]);
+        progress.bytes.store(total, Ordering::Relaxed);
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(part);
+        return Err(format!("write update: {e}"));
+    }
+    drop(file);
+    if total != release.size {
+        let _ = fs::remove_file(part);
+        return Err(format!(
+            "Update size mismatch ({} vs {} bytes)",
+            total, release.size
+        ));
+    }
+    let sum = release::hex(hash.finish().as_ref());
+    if !release::verify(&release.version, &sum, &release.signature) {
+        let _ = fs::remove_file(part);
+        return Err(tr("This update is not signed by Fly Labs").into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn finalize_update(_r: &UpdateRelease, _part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
+    Err(tr("Automatic updates aren't supported on this platform").into())
+}
+
+#[cfg(target_os = "windows")]
+fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let stage = exe.with_file_name(format!(
+        "{}.{}.update",
+        exe.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("FlyWave.exe"),
+        unique_suffix()
+    ));
+    if fs::rename(part, &stage).is_err() {
+        fs::copy(part, &stage).map_err(|e| format!("stage update: {e}"))?;
+        let _ = fs::remove_file(part);
+    }
+    Ok((stage, exe, false))
+}
+
+#[cfg(target_os = "linux")]
+fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    let appimage = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let (target, user_desktop) = if let Some(app) = appimage {
+        (app, false)
+    } else if exe.parent().is_some_and(dir_writable)
+        && exe.parent().is_some_and(|p| p != Path::new("/usr/bin"))
+        && exe.parent().is_some_and(|p| p != Path::new("/usr/sbin"))
+    {
+        (exe.clone(), false)
+    } else {
+        (update_dir().join("FlyWave"), true)
+    };
+    let parent = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(update_dir);
+    fs::create_dir_all(&parent).map_err(|e| format!("updates folder: {e}"))?;
+    let stage = parent.join(format!(
+        ".{}.{}.update",
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("FlyWave"),
+        unique_suffix()
+    ));
+    if fs::rename(part, &stage).is_err() {
+        fs::copy(part, &stage).map_err(|e| format!("stage update: {e}"))?;
+        let _ = fs::remove_file(part);
+    }
+    let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o755));
+    Ok((stage, target, user_desktop))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_app_bundle() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+    for ancestor in exe.ancestors() {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+            return Ok(ancestor.to_path_buf());
+        }
+    }
+    Err("Fly Wave is not running from a .app bundle".into())
+}
+
+#[cfg(target_os = "macos")]
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(target_os = "macos")]
+fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, String> {
+    let work = update_dir();
+    fs::create_dir_all(&work).map_err(|e| format!("updates folder: {e}"))?;
+    let extract = work.join(format!("extract-{}", unique_suffix()));
+    fs::create_dir_all(&extract).map_err(|e| format!("updates folder: {e}"))?;
+    let status = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(part)
+        .arg(&extract)
+        .status()
+        .map_err(|e| format!("unzip update: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&extract);
+        let _ = fs::remove_file(part);
+        return Err(tr("Couldn't unpack the update").into());
+    }
+    let mut app = None;
+    if let Ok(entries) = fs::read_dir(&extract) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("app") {
+                app = Some(path);
+                break;
+            }
+        }
+    }
+    let Some(found) = app else {
+        let _ = fs::remove_dir_all(&extract);
+        let _ = fs::remove_file(part);
+        return Err(tr("Update archive has no FlyWave.app").into());
+    };
+    let new_app = work.join(format!("FlyWave-{}.app", r.version));
+    if new_app.exists() {
+        let _ = fs::remove_dir_all(&new_app);
+    }
+    fs::rename(&found, &new_app).map_err(|e| format!("stage app: {e}"))?;
+    let _ = fs::remove_dir_all(&extract);
+    let _ = fs::remove_file(part);
+
+    let current = mac_app_bundle()?;
+    let parent = current.parent().ok_or("invalid app location")?;
+    let target_app = if dir_writable(parent) {
+        current
+    } else {
+        let home = std::env::var("HOME").map_err(|_| "HOME is not set")?;
+        let fallback = PathBuf::from(home).join("Applications").join("FlyWave.app");
+        fs::create_dir_all(fallback.parent().unwrap_or(Path::new("/Applications")))
+            .map_err(|e| format!("Applications folder: {e}"))?;
+        fallback
+    };
+    let script_dir = work.join(format!("helper-{}", unique_suffix()));
+    fs::create_dir_all(&script_dir).map_err(|e| format!("updates folder: {e}"))?;
+    let script = script_dir.join("update.sh");
+    let content = format!(
+        "#!/bin/sh\nwhile kill -0 {} 2>/dev/null; do sleep 0.2; done\nrm -rf {}\nmkdir -p \"$(dirname {})\"\nmv {} {} || exit 1\nopen {}\nrm -rf {}\n",
+        std::process::id(),
+        sh_quote(&target_app.to_string_lossy()),
+        sh_quote(&target_app.to_string_lossy()),
+        sh_quote(&new_app.to_string_lossy()),
+        sh_quote(&target_app.to_string_lossy()),
+        sh_quote(&target_app.to_string_lossy()),
+        sh_quote(&script_dir.to_string_lossy()),
+    );
+    fs::write(&script, content).map_err(|e| format!("write updater helper: {e}"))?;
+    Ok(StagedInstall::MacApp {
+        new_app,
+        target_app,
+        script_dir,
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+fn stage_update(
+    r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
+    let (stage, target, desktop) = finalize_update(r, part)?;
+    Ok(StagedUpdate {
+        install: StagedInstall::ReplaceExe {
+            stage,
+            target,
+            spawn: target.clone(),
+            user_desktop: desktop,
+        },
+        cleanup: true,
+    })
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn stage_update(
+    _r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
+    let (stage, target, user_desktop) = finalize_update(_r, part)?;
+    let spawn = target.clone();
+    Ok(StagedUpdate {
+        install: StagedInstall::ReplaceExe {
+            stage,
+            target,
+            spawn,
+            user_desktop,
+        },
+        cleanup: true,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn stage_update(
+    r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
+    Ok(StagedUpdate {
+        install: finalize_update(r, part)?,
+        cleanup: true,
+    })
+}
+
+fn download_update(r: &UpdateRelease, progress: &DownloadProgress) -> Result<StagedUpdate, String> {
+    let part = update_dir().join(format!("{}.{}.part", r.asset, unique_suffix()));
+    download_to_part(r, &part, progress)?;
+    match stage_update(r, &part, progress) {
+        Ok(staged) => Ok(staged),
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_user_desktop(exe: &Path) {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        });
+    let Some(base) = base else { return };
+    let dir = base.join("applications");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let exec = exe.to_string_lossy().replace('"', "\\\"");
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=Fly Wave\nComment=Independent Spotify client\nExec=\"{exec}\"\nIcon=flywave\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
+    );
+    let _ = fs::write(dir.join("flywave.desktop"), text);
+}
+
+fn prune_previous() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else { return };
+    let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{name}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(name) = file.to_str() else { continue };
+        if name.starts_with(&prefix) && name.ends_with(".previous") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+impl StagedUpdate {
+    /// Swaps the program and starts the new one, in the tray if this one was.
+    fn install(&mut self, tray: bool) -> Result<(), String> {
+        match &self.install {
+            StagedInstall::ReplaceExe {
+                stage,
+                target,
+                spawn,
+                user_desktop,
+            } => {
+                let backup = target.with_file_name(format!(
+                    "{}.{}.previous",
+                    target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("FlyWave"),
+                    unique_suffix()
+                ));
+                if target.exists() {
+                    fs::rename(target, &backup).map_err(|e| format!("replace old version: {e}"))?;
+                }
+                if let Err(e) = fs::rename(stage, target) {
+                    if backup.exists() {
+                        let _ = fs::rename(&backup, target);
+                    }
+                    return Err(format!("install update: {e}"));
+                }
+                if let Err(e) = std::process::Command::new(spawn)
+                    .arg("--replace-instance")
+                    .args(tray.then_some(autostart::QUIET))
+                    .spawn()
+                {
+                    let _ = fs::remove_file(target);
+                    if backup.exists() {
+                        let _ = fs::rename(&backup, target);
+                    }
+                    return Err(format!("launch updated version: {e}"));
+                }
+                #[cfg(target_os = "linux")]
+                if *user_desktop {
+                    write_user_desktop(target);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = user_desktop;
+                self.cleanup = false;
+                Ok(())
+            }
+            StagedInstall::MacApp {
+                new_app,
+                target_app,
+                script_dir,
+            } => {
+                let script = script_dir.join("update.sh");
+                std::process::Command::new("/bin/sh")
+                    .arg(&script)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("launch updater helper: {e}"))?;
+                self.cleanup = false;
+                let _ = (new_app, target_app);
+                Ok(())
+            }
+        }
+    }
+}
+
+struct Transfer {
+    progress: Arc<DownloadProgress>,
+    rx: Receiver<Result<StagedUpdate, String>>,
+}
+
+/// What a finished download does.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// Waits for the listener.
+    Ask,
+    /// Installs itself unless music started meanwhile.
+    WhenIdle,
+    /// Installs itself: the listener asked for it.
+    Install,
+}
+
+/// What the app has to do after a tick.
+pub enum Tick {
+    Nothing,
+    Say(Icon, &'static str),
+    /// The new version is starting: close this one.
+    Restart,
+}
+
+pub struct Updater {
+    check_rx: Option<Receiver<Result<Option<UpdateRelease>, String>>>,
+    manual: bool,
+    offer: Option<UpdateRelease>,
+    /// Whether the sheet is on screen. An offer outlives it as a button.
+    sheet: bool,
+    transfer: Option<Transfer>,
+    then: Then,
+    ready: Option<StagedUpdate>,
+    failed: Option<String>,
+    status: String,
+    opened: f64,
+    closing_at: Option<f64>,
+    restarting: bool,
+    since: Instant,
+    /// The app has just opened: a new version may install itself.
+    startup: bool,
+    next: Instant,
+}
+
+impl Default for Updater {
+    fn default() -> Self {
+        Self {
+            check_rx: None,
+            manual: false,
+            offer: None,
+            sheet: false,
+            transfer: None,
+            then: Then::Ask,
+            ready: None,
+            failed: None,
+            status: String::new(),
+            opened: 0.,
+            closing_at: None,
+            restarting: false,
+            since: Instant::now(),
+            startup: true,
+            next: Instant::now(),
+        }
+    }
+}
+
+/// The version that last installed itself. One that did not take hold is not
+/// tried again without asking, so a bad release cannot restart the app forever.
+fn tried_path() -> PathBuf {
+    user_data::data_dir().join("last-auto-update")
+}
+
+impl Drop for Updater {
+    fn drop(&mut self) {
+        if let Some(t) = &self.transfer {
+            t.progress.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Updater {
+    pub fn check(&mut self, manual: bool) {
+        if cfg!(test) || self.check_rx.is_some() || self.transfer.is_some() || self.ready.is_some()
+        {
+            return;
+        }
+        self.failed = None;
+        self.status = tr("Checking for updates…").into();
+        self.manual = manual;
+        self.next = Instant::now() + EVERY;
+        let (tx, rx) = mpsc::channel();
+        self.check_rx = Some(rx);
+        std::thread::spawn(move || {
+            prune_previous();
+            let _ = tx.send(fetch_latest());
+        });
+    }
+
+    /// The version waiting to be installed.
+    pub fn offered(&self) -> Option<&str> {
+        self.offer.as_ref().map(|r| r.version.as_str())
+    }
+
+    /// Shows the sheet for the version found.
+    pub fn open(&mut self, now: f64) {
+        if self.offer.is_some() && (!self.sheet || self.closing_at.is_some()) {
+            self.sheet = true;
+            self.opened = now;
+            self.closing_at = None;
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.sheet && self.closing_at.is_none()
+    }
+
+    /// Moves checks and downloads along, also while the window is hidden:
+    /// `now` is the clock of a visible one. `idle` means nobody is listening.
+    pub fn tick(&mut self, now: Option<f64>, idle: bool, automatic: bool) -> Tick {
+        if self.restarting {
+            return Tick::Nothing;
+        }
+        // Windows opens the app before the network is up.
+        let grace = if now.is_some() { 60 } else { 600 };
+        self.startup &= self.since.elapsed() < Duration::from_secs(grace);
+        let mut tick = Tick::Nothing;
+        let checked = self.check_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(tr("update check stopped").to_string())),
+            Ok(result) => Some(result),
+        });
+        if let Some(result) = checked {
+            self.check_rx = None;
+            match result {
+                Ok(Some(release)) => {
+                    let fresh = fs::read_to_string(tried_path()).map_or(true, |v| v != release.version);
+                    self.found(release, now, idle && automatic && fresh);
+                }
+                Ok(None) => {
+                    self.startup = false;
+                    if !self.sheet {
+                        self.offer = None;
+                    }
+                    self.status = tr("Fly Wave is up to date").into();
+                    if self.manual {
+                        tick = Tick::Say(Icon::Check, tr("Fly Wave is up to date"));
+                    }
+                }
+                Err(_) => {
+                    let wait = if self.startup { 15 } else { 300 };
+                    self.next = Instant::now() + Duration::from_secs(wait);
+                    self.status = tr("Couldn’t check for updates").into();
+                    if self.manual {
+                        tick = Tick::Say(Icon::Warning, tr("Couldn’t check for updates"));
+                    }
+                }
+            }
+        }
+        let fetched = self.transfer.as_ref().and_then(|t| match t.rx.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(tr("update download stopped").to_string())),
+            Ok(result) => Some(result),
+        });
+        if let Some(result) = fetched {
+            self.transfer = None;
+            match result {
+                Ok(staged) => {
+                    self.ready = Some(staged);
+                    self.failed = None;
+                    self.status = tr("Update ready to install").into();
+                    let then = std::mem::replace(&mut self.then, Then::Ask);
+                    if then == Then::Install || (then == Then::WhenIdle && idle && automatic) {
+                        if then == Then::WhenIdle {
+                            if let Some(r) = &self.offer {
+                                let _ = fs::write(tried_path(), &r.version);
+                            }
+                        }
+                        if self.install(now.is_none()) {
+                            return Tick::Restart;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.then = Then::Ask;
+                    self.failed = Some(e);
+                    self.status = tr("Couldn’t download the update").into();
+                }
+            }
+        }
+        if !self.sheet && Instant::now() >= self.next {
+            self.check(false);
+        }
+        tick
+    }
+
+    /// Pretends that a version was found, for screenshots.
+    #[cfg(test)]
+    pub fn pretend(&mut self, version: &str) {
+        self.startup = false;
+        self.offer = Some(UpdateRelease {
+            version: version.into(),
+            asset: asset_name(version),
+            url: String::new(),
+            size: 27_500_000,
+            signature: String::new(),
+        });
+    }
+
+    fn found(&mut self, release: UpdateRelease, now: Option<f64>, may_install: bool) {
+        self.status = tf(
+            "Update available: Fly Wave {version}",
+            &[("version", &release.version)],
+        );
+        let alone = std::mem::take(&mut self.startup) && !self.manual && may_install;
+        self.failed = None;
+        self.offer = Some(release.clone());
+        if alone {
+            self.start_download(release, Then::WhenIdle);
+        }
+        if let Some(now) = now {
+            if self.manual || alone {
+                self.open(now);
+            }
+        }
+    }
+
+    fn install(&mut self, tray: bool) -> bool {
+        let Some(mut staged) = self.ready.take() else {
+            return false;
+        };
+        match staged.install(tray) {
+            Ok(()) => self.restarting = true,
+            Err(e) => {
+                self.failed = Some(e);
+                self.status = tr("Couldn’t install the update").into();
+            }
+        }
+        self.restarting
+    }
+
+    pub fn checking(&self) -> bool {
+        self.check_rx.is_some()
+    }
+
+    pub fn restarting(&self) -> bool {
+        self.restarting
+    }
+
+    pub fn summary(&self) -> String {
+        if self.checking() {
+            return tr("Checking for updates…").into();
+        }
+        if let Some(t) = &self.transfer {
+            let total = self.offer.as_ref().map_or(1, |r| r.size.max(1));
+            let pct = (t.progress.bytes.load(Ordering::Relaxed) as f32 / total as f32 * 100.)
+                .clamp(0., 100.);
+            return tf(
+                "Downloading update… {pct}%",
+                &[("pct", &format!("{pct:.0}"))],
+            );
+        }
+        if self.ready.is_some() {
+            return tr("Update ready to install").into();
+        }
+        if self.failed.is_some() {
+            return tr("Couldn’t update. Try again.").into();
+        }
+        if let Some(r) = &self.offer {
+            return tf(
+                "Update available: Fly Wave {version}",
+                &[("version", &r.version)],
+            );
+        }
+        if self.status.is_empty() {
+            tr("Updates arrive through GitHub Releases").into()
+        } else {
+            self.status.clone()
+        }
+    }
+
+    pub fn dismiss(&mut self, now: f64) {
+        if !self.visible() {
+            return;
+        }
+        if let Some(t) = self.transfer.take() {
+            t.progress.cancel.store(true, Ordering::Relaxed);
+        }
+        self.then = Then::Ask;
+        self.failed = None;
+        self.closing_at = Some(now);
+    }
+
+    fn start_download(&mut self, release: UpdateRelease, then: Then) {
+        if self.transfer.is_some() || self.ready.is_some() {
+            return;
+        }
+        self.failed = None;
+        self.then = then;
+        let progress = Arc::new(DownloadProgress {
+            bytes: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+        });
+        let (tx, rx) = mpsc::channel();
+        let p = progress.clone();
+        let r = release.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(download_update(&r, &p));
+        });
+        self.transfer = Some(Transfer { progress, rx });
+    }
+
+    pub fn show(&mut self, ctx: &mut Context, reduce: bool) -> bool {
+        let now = ctx.time;
+        if self.offer.is_none() || !self.sheet {
+            return false;
+        }
+        if self.transfer.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        let open = self.closing_at.is_none();
+        let t = if reduce {
+            if open {
+                1.
+            } else {
+                0.
+            }
+        } else if let Some(start) = self.closing_at {
+            (1. - stage::phase(now, start, 0.20)).clamp(0., 1.)
+        } else {
+            stage::phase(now, self.opened, 0.24)
+        };
+        if !open && t <= 0.001 {
+            self.sheet = false;
+            self.closing_at = None;
+            return false;
+        }
+        if t < 1. {
+            ctx.request_repaint();
+        }
+        let release = self.offer.clone().unwrap();
+        let screen = ctx.screen;
+        let area = Rect::from_center_size(screen.center(), vec2(446., 274.));
+        let layer = ctx.layer(Id::new("update-modal-scrim"), Order::Modal);
+        ctx.interact(
+            Id::new("update-modal-block"),
+            screen,
+            screen,
+            layer,
+            Sense::Click,
+        );
+        {
+            let mut p = ctx.painter(layer, screen);
+            if !reduce && t > 0.01 {
+                p.blur(screen, 0., 16. * t);
+            }
+            p.fill(screen, 0., Color::black(0.48 * t));
+        }
+        let panel_rect = area.scale_from_center(1. - 0.05 * (1. - t), 1. - 0.05 * (1. - t));
+        let mut clicked_primary = false;
+        let mut clicked_secondary = false;
+        let downloading = self.transfer.is_some();
+        let ready = self.ready.is_some();
+        let failed = self.failed.is_some();
+        let fraction = self
+            .offer
+            .as_ref()
+            .map(|r| {
+                self.transfer.as_ref().map_or(0., |t| {
+                    (t.progress.bytes.load(Ordering::Relaxed) as f32 / r.size.max(1) as f32)
+                        .clamp(0., 1.)
+                })
+            })
+            .unwrap_or(0.);
+        let paused = self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.progress.paused.load(Ordering::Relaxed));
+        Panel::new(("update-modal", self.opened.to_bits()), panel_rect)
+            .presence(t)
+            .order(Order::Popup)
+            .padding(0.)
+            .corner(wing(30.))
+            .show(ctx, |ui| {
+                ui.opacity = t;
+                let full = ui.available();
+                ui.painter().gradient(
+                    full,
+                    wing(30.),
+                    Color::hex(0x183b47).fade(0.76),
+                    Color::hex(0x06181e).fade(0.86),
+                    vec2(0.16, 1.),
+                );
+                ui.painter().stroke(full, wing(30.), 1., Color::white(0.17));
+                center(
+                    ui,
+                    sub(full, 16., 24., full.width() - 32., 40.),
+                    tr("Update Available"),
+                    27.,
+                    Weight::Bold,
+                    WHITE,
+                );
+                let detail = if downloading {
+                    format!(
+                        "{}  ·  {:.0}%",
+                        if paused {
+                            tr("Paused")
+                        } else {
+                            tr("Downloading update")
+                        },
+                        fraction * 100.
+                    )
+                } else if ready {
+                    tf(
+                        "Fly Wave {version}  ·  Download complete",
+                        &[("version", &release.version)],
+                    )
+                } else if failed {
+                    tr("Couldn’t download the update").to_string()
+                } else {
+                    tf(
+                        "Fly Wave {version}  ·  {size} MB",
+                        &[
+                            ("version", &release.version),
+                            ("size", &format!("{:.1}", release.size as f64 / 1_000_000.)),
+                        ],
+                    )
+                };
+                center(
+                    ui,
+                    sub(full, 16., 66., full.width() - 32., 24.),
+                    &detail,
+                    14.5,
+                    Weight::Medium,
+                    Color::white(0.64),
+                );
+                let primary_label = if downloading {
+                    if paused {
+                        tr("Resume")
+                    } else {
+                        tr("Pause")
+                    }
+                } else if ready {
+                    tr("Update & Restart")
+                } else if failed {
+                    tr("Try Again")
+                } else {
+                    tr("Update Now")
+                };
+                clicked_primary = update_primary(
+                    ui,
+                    sub(full, 26., 112., full.width() - 52., 58.),
+                    primary_label,
+                    downloading,
+                    fraction,
+                    paused,
+                );
+                let secondary = if downloading {
+                    tr("Cancel")
+                } else if ready {
+                    tr("Not Now")
+                } else {
+                    tr("Not Now")
+                };
+                clicked_secondary =
+                    update_secondary(ui, sub(full, 26., 188., full.width() - 52., 52.), secondary);
+            });
+        if clicked_primary && open {
+            if let Some(t) = &self.transfer {
+                let now_paused = !t.progress.paused.load(Ordering::Relaxed);
+                t.progress.paused.store(now_paused, Ordering::Relaxed);
+            } else if self.ready.is_some() {
+                if self.install(false) {
+                    ctx.host_commands
+                        .push(rust_glass::context::HostCommand::Close);
+                }
+            } else if let Some(release) = self.offer.clone() {
+                self.start_download(release, Then::Install);
+            }
+            ctx.request_repaint();
+        }
+        if clicked_secondary && open {
+            self.dismiss(now);
+            ctx.request_repaint();
+        }
+        true
+    }
+}
+
+pub(super) fn update_primary(
+    ui: &mut Ui,
+    slot: Rect,
+    label: &str,
+    downloading: bool,
+    progress: f32,
+    paused: bool,
+) -> bool {
+    let id = ui.make_id("update-primary");
+    let t = ui
+        .ctx
+        .animate_bool(id.with("collapse"), downloading, Tuning::new(0.32, 1.0))
+        .clamp(0., 1.);
+    let r = Rect::from_center_size(
+        slot.center(),
+        vec2(slot.width() + (58. - slot.width()) * t, 58. - 4. * t),
+    );
+    let response = ui.interact(id, r, Sense::Click);
+    ui.ctx.focusable(id);
+    if let Some(n) = ui.access(id, Role::Button, r) {
+        n.label(label);
+    }
+    if response.hovered {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+    }
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
+    let press = ui
+        .ctx
+        .animate_bool(id.with("down"), response.held, Tuning::PRESS);
+    let f = ui
+        .ctx
+        .animate(id.with("progress"), progress, Tuning::new(0.18, 1.0))
+        .clamp(0., 1.);
+    let a = slot.center();
+    let angle = if ui.ctx.theme.reduce_motion {
+        0.
+    } else {
+        ui.ctx.time as f32 * 5.
+    };
+    if downloading && !paused && progress == 0. && !ui.ctx.theme.reduce_motion {
+        ui.ctx.request_repaint();
+    }
+    let body = r.shrink(press * 1.5);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let fg = theme.button_active_color.unwrap_or(INK).fade(op);
+    {
+        let mut p = ui.painter();
+        if t < 0.98 {
+            let default_base = ACCENT.lerp(SKY, hover * 0.6);
+            let default_bottom = default_base;
+            let base = theme
+                .button_active_bg
+                .map(|c| c.lerp(Color::white(c.a), hover * 0.14))
+                .unwrap_or(default_base)
+                .fade(op);
+            let bottom = theme
+                .button_active_bg_bottom
+                .or(theme.button_active_bg)
+                .map(|c| c.lerp(Color::white(c.a), hover * 0.14))
+                .unwrap_or(default_bottom)
+                .fade(op);
+            let shade = Color::black(0.26 * (1. - t) * op);
+            let border = theme
+                .button_border
+                .unwrap_or_else(|| Color::white(0.18 * (1. - t)))
+                .fade(op);
+            p.shadow(body.translate(vec2(0., 3.)), blade(body), 9., shade);
+            p.gradient(body, blade(body), base, bottom, vec2(0.15, 1.));
+            p.stroke(body, blade(body), 1., border);
+        }
+        if t > 0.01 {
+            let c = Color::white(t);
+            let track = Color::white(0.20 * t);
+            p.arc(a, 18., 3.4, 0., std::f32::consts::TAU, track, track);
+            if downloading && progress == 0. && !paused {
+                p.arc(a, 18., 3.4, angle, 1.5, Color::TRANSPARENT, c);
+            } else {
+                p.arc(
+                    a,
+                    18.,
+                    3.4,
+                    -std::f32::consts::FRAC_PI_2,
+                    f * std::f32::consts::TAU,
+                    c,
+                    c,
+                );
+                let icon = if paused { Icon::Play } else { Icon::Pause };
+                p.icon(a, 16., icon, c);
+            }
+        }
+    }
+    if t < 0.6 {
+        let alpha = ((0.6 - t) / 0.6).clamp(0., 1.);
+        center(ui, body, label, 18., Weight::Bold, fg.fade(alpha));
+    }
+    ui.focus_ring(id, r, blade(r));
+    response.clicked()
+}
+
+pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
+    let id = ui.make_id("update-secondary");
+    let response = ui.interact(id, slot, Sense::Click);
+    ui.ctx.focusable(id);
+    if let Some(n) = ui.access(id, Role::Button, slot) {
+        n.label(label);
+    }
+    if response.hovered {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+    }
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
+    let press = ui
+        .ctx
+        .animate_bool(id.with("down"), response.held, Tuning::PRESS);
+    let body = slot.shrink(press * 1.5);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let base_top = theme
+        .button_bg
+        .unwrap_or_else(|| SKY.fade(0.12 + 0.08 * hover));
+    let base_bottom = theme
+        .button_bg_bottom
+        .or(theme.button_bg)
+        .unwrap_or_else(|| SKY.fade(0.12 + 0.08 * hover));
+    let (top, bottom) = if let Some(hov) = theme.button_hover_bg {
+        (base_top.lerp(hov, hover), base_bottom.lerp(hov, hover))
+    } else {
+        (base_top, base_bottom)
+    };
+    let border = theme
+        .button_border
+        .unwrap_or_else(|| Color::white(0.10 + 0.08 * hover))
+        .fade(op);
+    let fg = theme
+        .button_color
+        .unwrap_or_else(|| Color::WHITE.fade(0.94))
+        .fade(op);
+    let mut p = ui.painter();
+    p.gradient(
+        body,
+        blade(body),
+        top.fade(op),
+        bottom.fade(op),
+        vec2(0.15, 1.),
+    );
+    p.stroke(body, blade(body), 1., border);
+    drop(p);
+    center(ui, body, label, 17., Weight::Bold, fg);
+    ui.focus_ring(id, slot, blade(slot));
+    response.clicked()
+}
+
+// Keep the short in-app list available offline, including for manual upgrades.
+fn highlights() -> impl Iterator<Item = &'static str> {
+    include_str!("../../../RELEASE_NOTES.md")
+        .lines()
+        .skip_while(|line| *line != "## What’s new")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter(|line| cfg!(windows) || !line.starts_with("Windows:"))
+        .take(3)
+}
+
+fn pending_news(dir: &Path, current: &str) -> bool {
+    let path = dir.join("last-version");
+    match fs::read_to_string(&path) {
+        Ok(old) => version_newer(current, &old),
+        // Versions through 0.1.2 saved preferences but no version marker.
+        Err(_) if dir.join("interface.json").is_file() || dir.join("prefs.json").is_file() => true,
+        Err(_) => {
+            remember_version(dir, current);
+            false
+        }
+    }
+}
+
+fn remember_version(dir: &Path, current: &str) {
+    let tmp = dir.join(format!("last-version.{}.tmp", unique_suffix()));
+    if fs::create_dir_all(dir)
+        .and_then(|_| fs::write(&tmp, current))
+        .and_then(|_| fs::rename(&tmp, dir.join("last-version")))
+        .is_err()
+    {
+        let _ = fs::remove_file(tmp);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct News {
+    opened: Option<f64>,
+    closing: Option<f64>,
+    pending: Option<PathBuf>,
+}
+
+impl News {
+    pub fn startup() -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
+        let dir = user_data::data_dir();
+        pending_news(&dir, CURRENT_VERSION).then_some(Self {
+            pending: Some(dir),
+            ..Self::default()
+        })
+    }
+
+    pub fn visible(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    pub fn show(&mut self, ctx: &mut Context) -> bool {
+        let now = ctx.time;
+        let open = *self.opened.get_or_insert(now);
+        let t = if ctx.theme.reduce_motion {
+            if self.closing.is_some() {
+                return true;
+            }
+            1.
+        } else if let Some(start) = self.closing {
+            1. - stage::phase(now, start, 0.18)
+        } else {
+            stage::phase(now, open, 0.36)
+        };
+        if self.closing.is_some() && t <= 0.001 {
+            return true;
+        }
+        if t < 1. || self.closing.is_some() {
+            ctx.request_repaint();
+        }
+        let screen = ctx.screen;
+        let layer = ctx.layer(Id::new("news-scrim"), Order::Modal);
+        let top = if cfg!(windows) { 36. } else { 0. };
+        let body = sub(screen, 0., top, screen.width(), screen.height() - top);
+        ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
+        let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;
+        let mut p = ctx.painter(layer, screen);
+        if blur && t > 0.01 {
+            p.blur(body, 0., 6. * t);
+        }
+        p.fill(body, 0., Color::black(0.42 * t));
+        drop(p);
+        let mut done = ctx.input.take_key(Key::Escape)
+            || ctx.input.take_key(Key::Enter)
+            || ctx.input.take_key(Key::Space);
+        welcome_panel("updated", screen, vec2(534., 422.), t, 0.)
+            .order(Order::Popup)
+            .show(ctx, |ui| {
+                let a = ui.available();
+                welcome_header(
+                    ui,
+                    tr("Fly Wave updated"),
+                    &tf("What’s new in {version}", &[("version", CURRENT_VERSION)]),
+                    t,
+                    false,
+                );
+                let first = 201. - (highlights().count() as f32 - 1.) * 20.;
+                for (i, line) in highlights().enumerate() {
+                    let y = first + i as f32 * 40.;
+                    ui.painter()
+                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, ACCENT);
+                    text(
+                        ui,
+                        sub(a, 56., y, a.width() - 62., 32.),
+                        line,
+                        15.,
+                        Weight::Medium,
+                        WHITE,
+                    );
+                }
+                done |= update_primary(
+                    ui,
+                    sub(a, 0., 306., a.width(), 58.),
+                    tr("OK"),
+                    false,
+                    0.,
+                    false,
+                );
+            });
+        if t >= 0.95 || done {
+            if let Some(dir) = self.pending.take() {
+                remember_version(&dir, CURRENT_VERSION);
+            }
+        }
+        if done {
+            self.closing.get_or_insert(now);
+            ctx.request_repaint();
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_once_after_upgrade_only() {
+        let dir = std::env::temp_dir().join(format!("flywave-news-{}", unique_suffix()));
+        assert!(!pending_news(&dir, "0.1.2"));
+        assert!(pending_news(&dir, "0.1.3"));
+        assert_eq!(
+            fs::read_to_string(dir.join("last-version")).unwrap(),
+            "0.1.2"
+        );
+        remember_version(&dir, "0.1.3");
+        assert!(!pending_news(&dir, "0.1.3"));
+        assert!(!pending_news(&dir, "0.1.2"));
+        assert!(!pending_news(&dir, "0.1.3"));
+        fs::remove_file(dir.join("last-version")).unwrap();
+        fs::write(dir.join("interface.json"), "{}").unwrap();
+        assert!(pending_news(&dir, CURRENT_VERSION));
+        remember_version(&dir, CURRENT_VERSION);
+        assert!(!pending_news(&dir, CURRENT_VERSION));
+        fs::remove_dir_all(dir).unwrap();
+        assert!(include_str!("../../../RELEASE_NOTES.md")
+            .starts_with(&format!("# Fly Wave {CURRENT_VERSION}")));
+        assert!((1..=3).contains(&highlights().count()));
+    }
+
+    #[test]
+    fn compares_versions() {
+        assert!(version_newer("v0.2.0", "0.1.0"));
+        assert!(version_newer("0.2.10", "0.2.9"));
+        assert!(!version_newer("v0.2.0", "0.2.0"));
+        assert!(!version_newer("0.1.9", "0.2.0"));
+        assert_eq!(parse_version("v1.2.3-beta"), (1, 2, 3));
+    }
+
+    fn release(version: &str) -> UpdateRelease {
+        UpdateRelease {
+            version: version.into(),
+            asset: asset_name(version),
+            url: String::new(),
+            size: 1,
+            signature: String::new(),
+        }
+    }
+
+    fn staged() -> StagedUpdate {
+        StagedUpdate {
+            install: StagedInstall::ReplaceExe {
+                stage: PathBuf::from("missing.update"),
+                target: PathBuf::from("missing-folder/missing.exe"),
+                spawn: PathBuf::from("missing.exe"),
+                user_desktop: false,
+            },
+            cleanup: false,
+        }
+    }
+
+    /// An updater whose check has just found a version.
+    fn found(manual: bool) -> Updater {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(Some(release("99.0.0")))).unwrap();
+        let mut u = Updater::default();
+        u.check_rx = Some(rx);
+        u.manual = manual;
+        u
+    }
+
+    #[test]
+    fn while_the_app_is_open_a_version_waits_as_a_button() {
+        let mut u = found(false);
+        u.startup = false;
+        u.tick(Some(1.), true, true);
+        assert_eq!(u.offered(), Some("99.0.0"));
+        assert!(!u.visible() && u.transfer.is_none());
+        u.open(2.);
+        assert!(u.visible());
+        u.dismiss(3.);
+        assert!(!u.visible());
+        assert_eq!(u.offered(), Some("99.0.0"));
+        // Asking for it shows the sheet at once.
+        let mut u = found(true);
+        u.tick(Some(1.), true, true);
+        assert!(u.visible() && u.transfer.is_none());
+    }
+
+    #[test]
+    fn at_startup_it_installs_itself_only_when_nobody_listens() {
+        for (idle, automatic, alone) in [(true, true, true), (false, true, false), (true, false, false)] {
+            let mut u = found(false);
+            u.tick(None, idle, automatic);
+            assert_eq!(u.transfer.is_some(), alone);
+            assert!(!u.visible());
+        }
+        // Music that starts during the download keeps the app open.
+        let mut u = found(false);
+        u.tick(None, true, true);
+        let (tx, rx) = mpsc::channel();
+        u.transfer.as_mut().unwrap().rx = rx;
+        tx.send(Ok(staged())).unwrap();
+        assert!(matches!(u.tick(None, false, true), Tick::Nothing));
+        assert!(u.ready.is_some() && !u.restarting());
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_app_open() {
+        let mut u = Updater::default();
+        u.offer = Some(release("99.0.0"));
+        u.ready = Some(staged());
+        assert!(!u.install(true));
+        assert!(u.failed.is_some() && !u.restarting());
+    }
+
+    #[test]
+    fn asset_name_has_release_version() {
+        let n = asset_name("0.2.0");
+        assert!(n.contains("0.2.0"));
+    }
+}

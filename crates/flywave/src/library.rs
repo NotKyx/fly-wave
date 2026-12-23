@@ -1,0 +1,1119 @@
+use super::*;
+use menus::Menu;
+use rust_glass::animation::Spring;
+impl Desk {
+    pub fn library_page(&mut self, ui: &mut Ui, l: &LibraryV3) {
+        let route = self.route.clone();
+        let folder = route.uri();
+        let label = self
+            .library()
+            .iter()
+            .find(|x| x.uri == folder)
+            .map_or(tr("Your Library"), |x| x.name.as_str());
+        let a = row(ui, 54.);
+        text(
+            ui,
+            sub(a, 0., 0., a.width() - 150., 54.),
+            label,
+            33.,
+            Weight::Bold,
+            WHITE,
+        );
+        if pill(
+            ui,
+            "new",
+            sub(a, a.width() - 122., 7., 122., 40.),
+            tr("Create"),
+            Some(Icon::Plus),
+            true,
+        ) {
+            self.popup(ui.ctx, Menu::Create)
+        }
+        ui.add(
+            Segmented::new(
+                &mut self.v.filter,
+                &[
+                    tr("All"),
+                    tr("Playlists"),
+                    tr("Albums"),
+                    tr("Artists"),
+                    tr("Podcasts"),
+                    tr("Books"),
+                    tr("Folders"),
+                ],
+            )
+            .fit()
+            .width(650.),
+        );
+        ui.space(4.);
+        let filter = self.v.filter;
+        let w = ui.available_width();
+        let stride = 73.;
+        let mut next_slot = 0usize;
+        let mut max_h = 0f32;
+        let mut rows: Vec<(usize, f32, f32, bool)> = Vec::new();
+        for (i, item) in l.items.iter().enumerate() {
+            use LibraryKind::*;
+            let k = match item.kind {
+                Playlist | LikedSongs => 1,
+                Album => 2,
+                Artist => 3,
+                Show | YourEpisodes => 4,
+                Audiobook => 5,
+                Folder => 6,
+                _ => 0,
+            };
+            let visible = filter == 0 || filter == k;
+            let prev = self.v.lib_pos.get(&item.uri).copied();
+            if !visible && prev.is_none() {
+                continue;
+            }
+            let target_y = if visible {
+                let y = next_slot as f32 * stride;
+                next_slot += 1;
+                self.v.lib_pos.insert(item.uri.clone(), y);
+                y
+            } else {
+                prev.unwrap_or(0.)
+            };
+            let id = ui.make_id(("librow", &item.uri));
+            if visible && prev.is_none() {
+                ui.ctx.set(id.with("vis"), Spring::new(0.0));
+            }
+            let y = ui
+                .ctx
+                .animate(id.with("y"), target_y, Tuning::new(0.36, 0.9));
+            let vis = ui
+                .ctx
+                .animate_bool(id.with("vis"), visible, Tuning::new(0.24, 1.0));
+            if visible || vis > 0.01 {
+                max_h = max_h.max(y.max(target_y) + 69.);
+            }
+            if vis > 0.01 || visible {
+                rows.push((i, y, vis, visible));
+            }
+        }
+        ui.spacing = 0.;
+        let area = ui.allocate(vec2(w, max_h.max(if next_slot > 0 { 69. } else { 0. })));
+        let base_alpha = ui.opacity;
+        for &(i, y, vis, visible) in &rows {
+            let item = &l.items[i];
+            use LibraryKind::*;
+            let (label, ic) = match item.kind {
+                Playlist => (tr("Playlist"), Icon::Music),
+                Album => (tr("Album"), Icon::Music),
+                Artist => (tr("Artist"), Icon::User),
+                Show => (tr("Podcast"), Icon::Mic),
+                Audiobook => (tr("Audiobook"), Icon::Library),
+                Folder => (tr("Folder"), Icon::Folder),
+                LikedSongs => (tr("Collection"), Icon::Heart),
+                YourEpisodes => (tr("Episodes"), Icon::Mic),
+                _ => (tr("Saved"), Icon::Star),
+            };
+            let b = rect(area.left(), area.top() + y, w, 69.);
+            if !b.intersects(&ui.clip) || vis <= 0.01 {
+                continue;
+            }
+            ui.opacity = base_alpha * vis.clamp(0., 1.);
+            let interactive = visible && vis > 0.04;
+            let (clicked, secondary, h) = if interactive {
+                let (r, h) = hit(ui, ("lib", &item.uri), b, item_title(&item.uri, &item.name));
+                (r.clicked(), r.secondary_clicked, h)
+            } else {
+                (false, false, 0.)
+            };
+            if interactive {
+                let menu = Menu::library_item(item);
+                self.v.right_targets.push((b, menu));
+            }
+            ui.painter().fill(b, wing(14.), SKY.fade(0.035 + h * 0.075));
+            self.cover(
+                ui,
+                sub(b, 9., 8., 53., 53.),
+                &item.art,
+                item.kind == Artist,
+                ic,
+            );
+            text(
+                ui,
+                sub(b, 78., 8., w - 232., 27.),
+                item_title(&item.uri, &item.name),
+                16.,
+                Weight::Semibold,
+                WHITE,
+            );
+            let subtitle = if item.subtitle.is_empty() {
+                label.into()
+            } else {
+                format!("{label}   ·   {}", i18n::label(&item.subtitle))
+            };
+            text(
+                ui,
+                sub(b, 78., 35., w - 232., 24.),
+                &subtitle,
+                14.,
+                Weight::Regular,
+                MUTED,
+            );
+            if item.pinned {
+                ui.painter()
+                    .icon(vec2(b.right() - 134., b.center().y), 18., Icon::Pin, ACCENT)
+            }
+            let u = match item.kind {
+                LikedSongs => LIKED,
+                YourEpisodes => "spotify:playlist:37i9dQZF1FgnTBfUlzkeKt",
+                _ => &item.uri,
+            };
+            if item.kind != Folder {
+                let pb = sub(b, w - 100., 16., 37., 37.);
+                if interactive {
+                    if play(ui, ("libplay", &item.uri), pb, self.playing(u), false) {
+                        self.play_route(ui.ctx, Route::item(u))
+                    }
+                } else {
+                    ui.painter().fill(pb, Corner::Capsule, Color::white(0.13));
+                    ui.painter().icon(pb.center(), 18., Icon::Play, INK);
+                }
+            }
+            if interactive {
+                if secondary
+                    || icon(
+                        ui,
+                        ("libmore", &item.uri),
+                        sub(b, w - 53., 14., 41., 41.),
+                        Icon::Ellipsis,
+                        tr("Options"),
+                        false,
+                    )
+                {
+                    self.popup(ui.ctx, Menu::library_item(item))
+                }
+                if clicked {
+                    if item.kind == Folder {
+                        self.go(Route::Library(u.into()))
+                    } else {
+                        self.open(ui.ctx, u)
+                    }
+                }
+            } else {
+                ui.painter().icon(
+                    sub(b, w - 53., 14., 41., 41.).center(),
+                    20.,
+                    Icon::Ellipsis,
+                    MUTED,
+                );
+            }
+            ui.opacity = base_alpha;
+        }
+        let any_visible = next_slot > 0 || rows.iter().any(|(_, _, vis, _)| *vis > 0.01);
+        if !any_visible {
+            empty(
+                ui,
+                Icon::Library,
+                tr("Nothing saved here yet"),
+                tr("Find something you like in Search."),
+            )
+        }
+    }
+    pub fn current(&self, u: &str) -> bool {
+        self.audio.now_playing.as_ref().is_some_and(|t| t.uri == u)
+    }
+    pub fn playing(&self, u: &str) -> bool {
+        self.audio.is_playing() && (self.current(u) || self.audio.is_context_active(u))
+    }
+    pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize) {
+        if ts.get(idx).is_some_and(|t| self.track_blocked(t)) {
+            return;
+        }
+        if self.current(&ts[idx].uri)
+            && self.audio.context_uri == u
+            && self.audio.context_index == idx
+        {
+            self.toggle()
+        } else {
+            self.start(name, u, ts, idx)
+        }
+    }
+    pub fn tracks(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        u: &str,
+        ts: &[Track],
+        editable: Option<&PlaylistPage>,
+        order: Option<&[usize]>,
+        limit: Option<usize>,
+    ) {
+        if ts.is_empty() {
+            empty(
+                ui,
+                Icon::Music,
+                tr("No tracks yet"),
+                tr("Open a song’s menu to add it to a playlist."),
+            );
+            return;
+        }
+        let w = ui.available_width();
+        let album = w > 680.
+            && !u.starts_with("spotify:album:")
+            && ts
+                .iter()
+                .take(30)
+                .any(|t| t.album.as_ref().is_some_and(|al| !al.name.is_empty()));
+        let has_plays = ts.iter().any(|t| t.playcount.is_some());
+        let plays = has_plays && if album { w >= 900. } else { w >= 700. };
+        let liked_page = u == LIKED || u == LIKED_SONGS_URI;
+        let added = liked_page && w > 820.;
+        const DATE_W: f32 = 150.;
+        let date_x = w - 164. - 12. - DATE_W;
+        let title_w = if album {
+            (w * if added { 0.38 } else { 0.43 } - 36.).max(120.)
+        } else {
+            w - 267. - if plays { 151. } else { 0. }
+        };
+        let head = row(ui, 28.);
+        text(
+            ui,
+            sub(head, 14., 0., 20., 28.),
+            "#",
+            14.,
+            Weight::Medium,
+            FAINT,
+        );
+        text(
+            ui,
+            sub(head, 46., 0., 160., 28.),
+            tr("Title"),
+            14.,
+            Weight::Medium,
+            FAINT,
+        );
+        if album {
+            text(
+                ui,
+                sub(head, title_w + 119., 0., 120., 28.),
+                tr("Album"),
+                14.,
+                Weight::Medium,
+                FAINT,
+            )
+        }
+        if added {
+            text(
+                ui,
+                sub(head, date_x, 0., DATE_W, 28.),
+                tr("Date added"),
+                14.,
+                Weight::Medium,
+                FAINT,
+            );
+        }
+        if plays {
+            center(
+                ui,
+                sub(head, w - 302., 0., 126., 28.),
+                tr("Plays"),
+                14.,
+                Weight::Medium,
+                FAINT,
+            );
+        }
+        ui.painter().icon(
+            vec2(head.right() - 84., head.center().y),
+            16.,
+            Icon::Clock,
+            FAINT,
+        );
+        ui.painter().fill(
+            rect(head.left(), head.bottom(), w, 1.),
+            0.,
+            Color::white(0.1),
+        );
+        let len = order.map_or(ts.len(), |o| o.len().min(ts.len()));
+        let n = limit.unwrap_or(len).min(len);
+        let area = row(ui, 60. * n as f32);
+        let first = ((ui.clip.top() - area.top()) / 60.).floor().max(0.) as usize;
+        let last = (((ui.clip.bottom() - area.top()) / 60.).ceil().max(0.) as usize).min(n);
+        for i in first..last {
+            let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+            let t = &ts[src];
+            let b = sub(area, 0., 60. * i as f32, w, 58.);
+            let id = ui.make_id(("track", limit, i, &t.uri));
+            let source = editable.and_then(|l| {
+                l.uids
+                    .get(src)
+                    .filter(|x| !x.is_empty())
+                    .map(|x| (u.to_owned(), x.clone()))
+            });
+            self.v
+                .right_targets
+                .push((b, Menu::track(t.clone(), source.clone())));
+            let (r, _) = hit(ui, id, b, &t.title);
+            let on = self.current(&t.uri);
+            let inside = r.hovered
+                || ui
+                    .ctx
+                    .input
+                    .pointer
+                    .is_some_and(|p| b.contains(p) && ui.clip.contains(p));
+            let hover = ui
+                .ctx
+                .animate_bool(id.with("row-hover"), inside, Tuning::new(0.26, 1.0));
+            let active = ui
+                .ctx
+                .animate_bool(id.with("row-active"), on, Tuning::new(0.34, 1.0));
+            ui.painter().fill(
+                b,
+                wing(13.),
+                Color::white(0.075 * hover).lerp(ACCENT.fade(0.115), active),
+            );
+            let index = sub(b, 0., 0., 39., 58.);
+            let vis = hover.max(active).clamp(0., 1.);
+            if vis > 0.01 {
+                ui.painter().icon(
+                    index.center(),
+                    18.,
+                    if on && self.audio.is_playing() {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    },
+                    ACCENT.fade(vis),
+                );
+            }
+            if vis < 0.99 {
+                center(
+                    ui,
+                    index,
+                    &(i + 1).to_string(),
+                    15.,
+                    Weight::Regular,
+                    MUTED.fade(1. - vis),
+                );
+            }
+            self.cover(ui, sub(b, 44., 7., 44., 44.), &t.art, false, Icon::Music);
+            text(
+                ui,
+                sub(b, 102., 4., title_w, 26.),
+                item_title(&t.uri, &t.title),
+                15.5,
+                Weight::Semibold,
+                WHITE.lerp(ACCENT, active),
+            );
+            let artist_x = if t.explicit {
+                102. + explicit_badge(ui, sub(b, 102., 29., 17., 22.))
+            } else {
+                102.
+            };
+            let artists = sub(b, artist_x, 29., (title_w - (artist_x - 102.)).max(20.), 22.);
+            let mut artist_targets = Vec::new();
+            let artist_hit = artist_links(
+                ui,
+                id.with("artists"),
+                artists,
+                &t.artists,
+                &t.artist_names,
+                14.5,
+                Weight::Regular,
+                MUTED,
+                &mut artist_targets,
+            );
+            for (rect, artist) in artist_targets {
+                self.v.right_targets.push((rect, Menu::artist(artist)));
+            }
+            let mut artist_menu = false;
+            if let Some(hit) = artist_hit {
+                if hit.secondary {
+                    self.popup(ui.ctx, Menu::artist(hit.artist));
+                    artist_menu = true;
+                } else {
+                    self.open(ui.ctx, &hit.artist.uri);
+                }
+            }
+            if let Some(al) = t.album.as_ref().filter(|_| album) {
+                let album_w = (w
+                    - title_w
+                    - 295.
+                    - if plays { 140. } else { 0. }
+                    - if added { DATE_W + 24. } else { 0. })
+                .max(60.);
+                let a = sub(b, title_w + 119., 0., album_w, 58.);
+                let (link, h) = hit(ui, id.with("album"), a, &al.name);
+                text(ui, a, &al.name, 14.5, Weight::Regular, MUTED.lerp(WHITE, h));
+                if link.clicked() && !al.uri.is_empty() {
+                    self.open(ui.ctx, &al.uri)
+                }
+            }
+            if added {
+                text(
+                    ui,
+                    sub(b, date_x, 0., DATE_W, 58.),
+                    &format_added_at(&t.added_at),
+                    14.5,
+                    Weight::Regular,
+                    MUTED,
+                );
+            }
+            if plays {
+                if let Some(n) = t.playcount {
+                    center(
+                        ui,
+                        sub(b, w - 302., 0., 126., 58.),
+                        &format_count(n),
+                        13.,
+                        Weight::Regular,
+                        MUTED,
+                    );
+                }
+            }
+            if !local_files::is_local_uri(&t.uri)
+                && icon(
+                    ui,
+                    id.with("like"),
+                    sub(b, w - 164., 11., 36., 36.),
+                    Icon::Heart,
+                    tr("Save"),
+                    self.saved(&t.uri),
+                )
+            {
+                self.like(ui.ctx, t)
+            }
+            center(
+                ui,
+                sub(b, w - 123., 0., 75., 58.),
+                &format_ms(t.duration_ms),
+                14.5,
+                Weight::Regular,
+                MUTED,
+            );
+            let menu_open = matches!(
+                &self.v.menu,
+                Some(menus::Menu::Song(song, _)) if song.uri == t.uri
+            );
+            let dots_vis = ui
+                .ctx
+                .animate_bool(
+                    id.with("dots-vis"),
+                    inside || menu_open,
+                    Tuning::new(0.22, 1.0),
+                )
+                .clamp(0., 1.);
+            let old_opacity = ui.opacity;
+            ui.opacity = old_opacity * dots_vis;
+            let dots_clicked = icon(
+                ui,
+                id.with("dots"),
+                sub(b, w - 42., 11., 36., 36.),
+                Icon::Ellipsis,
+                tr("Song options"),
+                false,
+            );
+            ui.opacity = old_opacity;
+            if dots_clicked || (r.secondary_clicked && !artist_menu) {
+                self.popup(ui.ctx, Menu::track(t.clone(), source))
+            }
+            if r.clicked() {
+                if let Route::Search(q) = &self.route {
+                    let q = q.clone();
+                    self.extra.remember(&q);
+                    self.remember_history(recent_item_from_track(t));
+                }
+                if self.track_blocked(t) {
+                    ui.ctx
+                        .toast(Some(Icon::Warning), tr("This artist is blocked."));
+                } else if let Some(order) = order {
+                    let ordered: Vec<Track> = order
+                        .iter()
+                        .filter_map(|&j| ts.get(j))
+                        .cloned()
+                        .collect();
+                    self.play_index(name, u, &ordered, i)
+                } else {
+                    self.play_index(name, u, ts, i)
+                }
+            }
+        }
+    }
+    pub fn files(&mut self, ui: &mut Ui, ts: &[Track]) {
+        title(ui, tr("Local Files"));
+        para(
+            ui,
+            tr("MP3, M4A, AAC, FLAC, Ogg and WAV. Drop a folder here or choose one below."),
+        );
+        ui.horizontal(|ui| {
+            if action(ui, tr("Add folder"), Icon::Plus, true) {
+                self.jobs.pick_folder()
+            }
+            if action(
+                ui,
+                if self.v.scanning {
+                    tr("Scanning…")
+                } else {
+                    tr("Rescan")
+                },
+                Icon::Repeat,
+                false,
+            ) {
+                self.scan()
+            }
+        });
+        for (i, path) in self.prefs.local_folders.clone().iter().enumerate() {
+            let a = row(ui, 36.);
+            text(
+                ui,
+                sub(a, 0., 0., a.width() - 47., 36.),
+                path,
+                14.,
+                Weight::Medium,
+                MUTED,
+            );
+            if !self.v.scanning
+                && icon(
+                    ui,
+                    ("remove", i),
+                    sub(a, a.width() - 34., 1., 34., 34.),
+                    Icon::Close,
+                    tr("Remove folder from library"),
+                    false,
+                )
+            {
+                self.prefs.local_folders.retain(|p| p != path);
+                self.save();
+                let root = PathBuf::from(path);
+                let jobs = self.jobs.clone();
+                self.v.scanning = true;
+                let keep: Vec<_> = self.prefs.local_folders.iter().map(PathBuf::from).collect();
+                tokio::task::spawn_blocking(move || {
+                    let mut files = local_files::load_registry();
+                    files.retain(|f| {
+                        !f.path.starts_with(&root) || keep.iter().any(|k| f.path.starts_with(k))
+                    });
+                    jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
+                });
+            }
+        }
+        self.v.editing |= ui
+            .search_field(&mut self.v.local_filter, tr("Filter local files"))
+            .focused;
+        let q = self.v.local_filter.trim().to_lowercase();
+        let filter: Vec<Track> = if q.is_empty() {
+            vec![]
+        } else {
+            ts.iter()
+                .filter(|t| {
+                    t.title.to_lowercase().contains(&q)
+                        || t.artist_names.to_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect()
+        };
+        let songs = if q.is_empty() { ts } else { &filter };
+        if songs.is_empty() {
+            empty(
+                ui,
+                Icon::Folder,
+                tr("No matching files"),
+                tr("Add a music folder or adjust your search."),
+            )
+        } else {
+            self.tracks(ui, tr("Local Files"), LOCAL, songs, None, None, None)
+        }
+    }
+    pub fn settings(&mut self, ui: &mut Ui) {
+        title(ui, tr("Settings"));
+        let b = self.setting(ui, tr("Language"));
+        let current = self.extra.language.unwrap_or_else(i18n::current);
+        let mut selected = current.index();
+        let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
+        let picked = ui.in_rect("language", b, |ui| {
+            ComboBox::new(&mut selected, &names)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            let next = Language::from_index(selected);
+            if next != current {
+                self.extra.language = Some(next);
+                i18n::set(next);
+                self.v.lang_at = ui.ctx.time.max(0.001);
+                self.save();
+                crate::tray::refresh_language();
+                ui.ctx.request_repaint();
+            }
+        }
+        let a = row(ui, 94.);
+        surface(ui, a, 23., 0.);
+        if let Some(p) = self.pages.get(&Route::Profile).cloned() {
+            if let Page::Profile(user) = p.as_ref() {
+                self.cover(
+                    ui,
+                    sub(a, 15., 14., 66., 66.),
+                    &user.avatar,
+                    true,
+                    Icon::User,
+                );
+                text(
+                    ui,
+                    sub(a, 98., 14., a.width() - 255., 36.),
+                    &user.display_name,
+                    22.,
+                    Weight::Bold,
+                    WHITE,
+                );
+                let status = if self.v.plan.is_empty() {
+                    tr("Signed in with Spotify").into()
+                } else {
+                    format!(
+                        "Spotify   ·   {}   ·   {}",
+                        self.v.plan.to_uppercase(),
+                        self.v.market
+                    )
+                };
+                text(
+                    ui,
+                    sub(a, 98., 49., a.width() - 255., 25.),
+                    &status,
+                    14.,
+                    Weight::Regular,
+                    MUTED,
+                )
+            }
+        } else {
+            text(
+                ui,
+                a.shrink(18.),
+                tr("Spotify account"),
+                19.,
+                Weight::Semibold,
+                WHITE,
+            )
+        }
+        if pill(
+            ui,
+            "exit",
+            sub(a, a.width() - 137., 28., 118., 38.),
+            tr("Sign out"),
+            None,
+            false,
+        ) {
+            self.popup(ui.ctx, Menu::Logout)
+        }
+        heading(ui, tr("Playback"));
+        let a = self.setting(ui, tr("Volume"));
+        self.volume(ui, a);
+        let b = self.setting(ui, tr("Audio output"));
+        if pill(
+            ui,
+            "output",
+            b,
+            tr("Choose device"),
+            Some(Icon::Devices),
+            false,
+        ) {
+            self.v.pane = Pane::AudioOutput;
+            self.jobs.outputs()
+        }
+        let b = self.setting(ui, tr("Streaming quality"));
+        let mut quality = self.extra.audio_quality.index();
+        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
+        let picked = ui.in_rect("streaming-quality", b, |ui| {
+            ComboBox::new(&mut quality, &labels)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            self.extra.audio_quality = AudioQuality::from_index(quality);
+            flywave_core::spclient::set_audio_quality(self.extra.audio_quality);
+            self.refresh_soloist();
+            self.save();
+        }
+        let format = &self.audio.format_label;
+        let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
+        let a = row(ui, 28.);
+        if let Some(badge) = badge {
+            let line = tf("Currently playing: {format}", &[("format", format)]);
+            let text_w = ui.ctx.measure(&line, 14., Weight::Regular).x;
+            text(
+                ui,
+                rect(a.left(), a.top(), (text_w + 2.).min(a.width()), a.height()),
+                &line,
+                14.,
+                Weight::Regular,
+                MUTED,
+            );
+            let badge_w = ui.ctx.measure(badge, 11.5, Weight::Semibold).x + 22.;
+            let bx = (a.left() + text_w + 10.).min((a.right() - badge_w).max(a.left()));
+            let b = rect(bx, a.center().y - 11., badge_w, 22.);
+            ui.painter().fill(b, Corner::Capsule, Color::hex(0x1b7f86));
+            center(ui, b, badge, 11.5, Weight::Semibold, WHITE);
+        } else {
+            text(
+                ui,
+                a,
+                tr("Auto picks the best quality available, up to 320 kbps. Playback requires Spotify Premium."),
+                14.,
+                Weight::Regular,
+                MUTED,
+            );
+        }
+        self.soloist_settings(ui);
+        if self.hosted() {
+            para(ui, tr("Spotify’s player makes the sound itself, so the equalizer only changes files on this computer."));
+        }
+        self.equalizer(ui);
+        let enabled = ui.enabled;
+        if self.audio.context_uri == flywave_core::dj::URI {
+            para(ui, tr("DJ controls the order of this set. Your playback settings return when you play something else."));
+            ui.enabled = false;
+        }
+        let mut mode = match self.audio.repeat {
+            RepeatMode::Off => 0,
+            RepeatMode::Context => 1,
+            RepeatMode::Track => 2,
+        };
+        let b = self.setting(ui, tr("Repeat"));
+        if ui
+            .in_rect("rep", b, |ui| {
+                ui.add(
+                    Segmented::new(&mut mode, &[tr("Off"), tr("All"), tr("One")]).width(b.width()),
+                )
+            })
+            .changed()
+        {
+            self.set_repeat_active([RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode])
+        }
+        if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
+            self.toggle_shuffle_active()
+        }
+        if self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
+            self.player.set_auto_advance(!self.audio.auto_advance)
+        }
+        ui.enabled = enabled;
+        if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
+            self.extra.canvas ^= true
+        }
+        if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
+            self.extra.no_keys ^= true
+        }
+        if !self.extra.no_keys {
+            para(
+                ui,
+                if self.media.is_some() && !self.v.media_error {
+                    tr("Media session ready")
+                } else {
+                    tr("Media session unavailable. Toggle to retry.")
+                },
+            )
+        }
+        // Soloist is controlled through Connect, so with it there is no choice.
+        if !self.hosted()
+            && self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect)
+        {
+            self.extra.no_connect ^= true;
+            self.connect.enable(!self.extra.no_connect);
+            self.save();
+        }
+        if !self.extra.no_connect {
+            para(ui, tr(&self.connect.status()));
+            para(
+                ui,
+                tr("Connect uses a private Spotify session, so Discord shows only Fly Wave."),
+            );
+        }
+        heading(ui, tr("Appearance"));
+        if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
+            self.extra.plain ^= true
+        }
+        let b = self.setting(ui, tr("Frame rate limit"));
+        let mut limit = match self.extra.fps_limit {
+            FpsLimit::Fps60 => 0,
+            FpsLimit::Fps90 => 1,
+            FpsLimit::Adaptive => 2,
+        };
+        if ui
+            .in_rect("fps-limit", b, |ui| {
+                ui.add(
+                    Segmented::new(&mut limit, &[tr("60 fps"), tr("90 fps"), tr("Adaptive")])
+                        .width(b.width()),
+                )
+            })
+            .changed()
+        {
+            self.extra.fps_limit = match limit {
+                0 => FpsLimit::Fps60,
+                1 => FpsLimit::Fps90,
+                _ => FpsLimit::Adaptive,
+            };
+            self.save();
+        }
+        para(ui, tr("Adaptive follows the display refresh rate."));
+        if self.setting_switch(ui, tr("Energy saver · 30 fps"), self.extra.eco) {
+            self.extra.eco ^= true
+        }
+        #[cfg(windows)]
+        {
+            // Read once a second: Task Manager can change it too.
+            let id = ui.make_id("autostart");
+            let (at, mut on) = ui.ctx.try_get::<(f64, bool)>(id).unwrap_or((f64::MIN, false));
+            if ui.ctx.time - at > 1. {
+                on = autostart::enabled();
+                ui.ctx.set(id, (ui.ctx.time, on));
+            }
+            if self.setting_switch(ui, tr("Start with Windows"), on) {
+                if autostart::set(!on).is_err() {
+                    ui.ctx.toast(Some(Icon::Warning), tr("Windows didn’t allow the change."));
+                }
+                ui.ctx.set(id, (ui.ctx.time, autostart::enabled()));
+            }
+            para(ui, tr("Opens in the tray when you turn on the computer."));
+        }
+        // Closing always quits where the window cannot be hidden (Wayland).
+        if tray::can_hide() {
+            let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+            if self.setting_switch(ui, tr("Close to tray"), close_to_tray) {
+                self.extra.close_behavior = if close_to_tray {
+                    CloseBehavior::Quit
+                } else {
+                    CloseBehavior::MinimizeToTray
+                };
+                self.save();
+            }
+            para(
+                ui,
+                tr("Keep Fly Wave in the tray when the window is closed. Turn off to quit immediately."),
+            );
+        }
+        if self.setting_switch(ui, tr("Reduce motion"), self.extra.reduce) {
+            self.extra.reduce ^= true
+        }
+        if self.setting_switch(ui, tr("Compact sidebar"), self.extra.compact) {
+            self.extra.compact ^= true
+        }
+        heading(ui, tr("Lyrics"));
+        let b = self.setting(ui, tr("Text size"));
+        ui.in_rect("text-size", b, |ui| {
+            ui.add(
+                Segmented::new(
+                    &mut self.extra.lyric_size,
+                    &[tr("Small"), tr("Normal"), tr("Large")],
+                )
+                .width(b.width()),
+            )
+        });
+        if self.setting_switch(ui, tr("Progressive highlight"), !self.extra.no_sweep) {
+            self.extra.no_sweep ^= true
+        }
+        let b = self.setting(ui, tr("Timing adjustment"));
+        if icon(
+            ui,
+            "earlier",
+            sub(b, 0., 0., 34., 34.),
+            Icon::Minus,
+            tr("Delay by 100 ms"),
+            false,
+        ) {
+            self.extra.offset = (self.extra.offset - 100).max(-5000)
+        }
+        if icon(
+            ui,
+            "later",
+            sub(b, b.width() - 34., 0., 34., 34.),
+            Icon::Plus,
+            tr("Advance by 100 ms"),
+            false,
+        ) {
+            self.extra.offset = (self.extra.offset + 100).min(5000)
+        }
+        if pill(
+            ui,
+            "offset-reset",
+            b.shrink2(vec2(42., 0.)),
+            &format!("{:+} ms", self.extra.offset),
+            None,
+            false,
+        ) {
+            self.extra.offset = 0
+        }
+        if discord::configured_client_id().is_some() {
+            heading(ui, tr("Discord Rich Presence"));
+            if self.setting_switch(ui, tr("Share listening activity"), self.extra.discord) {
+                self.extra.discord ^= true;
+                if self.extra.discord {
+                    self.presence = discord::spawn()
+                } else if let Some(p) = self.presence.take() {
+                    p.clear()
+                }
+                self.v.last_presence = None;
+                self.save();
+            }
+            para(
+                ui,
+                if let Some(p) = &self.presence {
+                    if self.v.last_presence.is_none() {
+                        tr("Ready to share when you play music.")
+                    } else if p.connected() {
+                        tr("Discord accepted your listening activity.")
+                    } else {
+                        tr("Waiting for the Discord desktop app.")
+                    }
+                } else if self.extra.discord {
+                    tr("Waiting for the Discord desktop app.")
+                } else {
+                    tr("Sharing is off.")
+                },
+            );
+            para(
+                ui,
+                tr("Uses the Fly Wave Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
+            );
+        }
+        heading(ui, tr("Storage"));
+        let a = self.setting(ui, tr("Cache limit after restart"));
+        let limits = [128, 256, 512, 1024, 2048];
+        let mut i = limits
+            .iter()
+            .position(|v| *v == self.prefs.audio_cache_limit_mb)
+            .unwrap_or(2);
+        if ui
+            .in_rect("limit", a, |ui| {
+                ui.add(Segmented::new(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
+            })
+            .changed()
+        {
+            self.prefs.audio_cache_limit_mb = limits[i]
+        }
+        ui.horizontal(|ui| {
+            if action(
+                ui,
+                &tf(
+                    "Clear cache  ·  {size} MB",
+                    &[(
+                        "size",
+                        &(self.v.cache_bytes.unwrap_or(0) / 1048576).to_string(),
+                    )],
+                ),
+                Icon::Trash,
+                false,
+            ) {
+                self.popup(ui.ctx, Menu::Clear)
+            }
+            if action(ui, tr("Local Files"), Icon::Folder, false) {
+                self.go(Route::Files)
+            }
+        });
+        heading(ui, tr("About Fly Wave"));
+        let status = row(ui, 26.);
+        let checking = self.updater.checking();
+        let spinning = checking && !self.extra.reduce;
+        if spinning {
+            sized_spinner(ui, status.min + vec2(10., 13.), 0.9, 8.);
+        }
+        let x = if spinning { 28. } else { 0. };
+        let summary = tf(
+            "Version {version}  ·  {status}",
+            &[
+                ("version", updater::CURRENT_VERSION),
+                ("status", &self.updater.summary()),
+            ],
+        );
+        text(
+            ui,
+            sub(status, x, 0., status.width() - x, 26.),
+            &summary,
+            14.,
+            Weight::Medium,
+            MUTED,
+        );
+        let actions = |ui: &mut Ui| {
+            let label = match self.updater.offered() {
+                Some(version) => tf("Update to {version}", &[("version", version)]),
+                None => tr("Check for updates").to_owned(),
+            };
+            let offered = self.updater.offered().is_some();
+            let icon = if offered { Icon::Download } else { Icon::Repeat };
+            if action(ui, &label, icon, offered) && !checking {
+                let now = ui.ctx.time;
+                match offered {
+                    true => self.updater.open(now),
+                    false => self.updater.check(true),
+                }
+            }
+            #[cfg(windows)]
+            crate::setup::portable_action(ui, &mut self.setup_child);
+        };
+        if ui.available_width() >= 440. {
+            ui.horizontal(actions);
+        } else {
+            ui.vertical(ui.available_width(), actions);
+        }
+        if self.setting_switch(ui, tr("Update automatically"), !self.extra.manual_updates) {
+            self.extra.manual_updates ^= true;
+            self.save();
+        }
+        para(ui, tr("New versions install when Fly Wave starts, unless music is playing. You stay signed in."));
+        ui.space(4.);
+        para(ui, tr("Fly Wave is independent of Spotify AB."));
+        ui.hyperlink(
+            tr("Licenses"),
+            "https://github.com/NotKyx/fly-wave/blob/main/THIRD_PARTY_NOTICES.md",
+        );
+        heading(ui, tr("Keyboard shortcuts"));
+        shortcuts(ui);
+    }
+    fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
+        let a = row(ui, 48.);
+        let w = a.width();
+        let size = (w * 0.47).min(266.);
+        let theme = css::active();
+        let op = theme.surface_opacity.unwrap_or(1.0);
+        let fill = theme
+            .surface_bg
+            .map(|c| c.fade(0.45 * op))
+            .unwrap_or_else(|| Color::white(0.044 * op));
+        ui.painter().fill(a, wing(13.), fill);
+        text(
+            ui,
+            sub(a, 15., 0., w - size - 35., 48.),
+            label,
+            15.,
+            Weight::Medium,
+            text_color(),
+        );
+        sub(a, w - size - 14., 7., size, 34.)
+    }
+    pub fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
+        let a = self.setting(ui, label);
+        ui.in_rect(label, sub(a, a.width() - 56., 1., 56., 32.), |ui| {
+            ui.add(Toggle::new(&mut value).tint(accent_color()).scale(0.86))
+        })
+        .changed()
+    }
+}
+
+fn shortcuts(ui: &mut Ui) {
+    let items = [
+        (tr("Space"), tr("Play / pause")),
+        ("Ctrl + ← / →", tr("Previous / next")),
+        (tr("Ctrl + F"), tr("Search")),
+        ("L", tr("Lyrics")),
+        ("Q", tr("Queue")),
+        (tr("F11"), tr("Full screen")),
+        (tr("Esc"), tr("Close")),
+    ];
+    let columns = (ui.available_width() / 220.).floor().clamp(1., 4.) as usize;
+    for group in items.chunks(columns) {
+        let line = row(ui, 28.);
+        let width = line.width() / columns as f32;
+        for (i, &(key, label)) in group.iter().enumerate() {
+            let x = i as f32 * width;
+            let w = (ui.ctx.measure(key, 13., Weight::Semibold).x + 16.).max(28.);
+            let cap = sub(line, x, 1., w, 26.);
+            ui.painter().fill(cap, wing(7.), SKY.fade(0.09));
+            center(ui, cap, key, 13., Weight::Semibold, text_color());
+            let desc = sub(line, x + w + 9., 0., width - w - 14., 28.);
+            text(ui, desc, label, 14., Weight::Regular, MUTED);
+        }
+    }
+}

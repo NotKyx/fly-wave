@@ -1,0 +1,19 @@
+[package]
+name = "flywave-player"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+flywave-core = { path = "../flywave-core" }
+flywave-audio = { path = "../flywave-audio" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Our librespot: Spotifast's fork plus DJ. TLS matches what it ships with.
+librespot-core = { path = "../../vendor/librespot/core", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-audio = { path = "../../vendor/librespot/audio", default-features = false, features = ["rustls-tls-native-roots"] }
+librespot-metadata = { path = "../../vendor/librespot/metadata", default-features = false, features = ["rustls-tls-native-roots"] }
+
+[dev-dependencies]
+env_logger = { version = "0.11", default-features = false }

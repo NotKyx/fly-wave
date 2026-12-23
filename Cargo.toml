@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/flywave-proto",
+    "crates/flywave-core",
+    "crates/flywave-audio",
+    "crates/flywave-player",
+    "crates/flywave",
+]
+# Its crates inherit from their own workspace.
+exclude = ["vendor/librespot"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license-file = "LICENSE"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

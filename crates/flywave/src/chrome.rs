@@ -1,0 +1,228 @@
+use super::*;
+
+#[cfg(windows)]
+/// The width of a window button, and of the three together.
+#[cfg(windows)]
+const BUTTON: f32 = 34.;
+#[cfg(windows)]
+const CONTROLS: f32 = 3. * BUTTON + 4.;
+#[cfg(windows)]
+const UPDATE: f32 = 128.;
+/// The update button takes its place from the strip that drags the window.
+#[cfg(windows)]
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+    UI::{
+        HiDpi::GetDpiForWindow,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::*,
+    },
+};
+
+#[cfg(windows)]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: isize,
+        attr: u32,
+        value: *const core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+}
+
+// Native non-client hit tests run before press/move events can be batched
+// by the frame limiter. No Rust pointers are retained by the window.
+#[cfg(windows)]
+pub fn native_frame(w: &Window, enabled: bool) {
+    if let Ok(handle) = w.window_handle() {
+        if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+            let hwnd = HWND(raw.hwnd.get() as _);
+            unsafe {
+                if enabled {
+                    let _ = SetWindowSubclass(hwnd, Some(test_frame), 1, 0);
+                    // Windows 11 DWM rounds the borderless window corners.
+                    let corner: i32 = 2; // DWMWCP_ROUND
+                    let _ = DwmSetWindowAttribute(
+                        hwnd.0 as isize,
+                        33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                        (&corner as *const i32).cast(),
+                        std::mem::size_of::<i32>() as u32,
+                    );
+                } else {
+                    let _ = RemoveWindowSubclass(hwnd, Some(test_frame), 1);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn native_frame(_w: &Window, _enabled: bool) {}
+
+#[cfg(windows)]
+unsafe extern "system" fn test_frame(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(test_frame), id);
+    }
+    if msg == WM_NCHITTEST {
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_ok() {
+            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.;
+            let x = (lp.0 as i16 as i32 - r.left) as f32 / scale;
+            let y = ((lp.0 >> 16) as i16 as i32 - r.top) as f32 / scale;
+            let w = (r.right - r.left) as f32 / scale;
+            let h = (r.bottom - r.top) as f32 / scale;
+            if !IsZoomed(hwnd).as_bool() {
+                let edge = match (x < 7., x > w - 7., y < 7., y > h - 7.) {
+                    (true, _, true, _) => Some(HTTOPLEFT),
+                    (true, _, _, true) => Some(HTBOTTOMLEFT),
+                    (_, true, true, _) => Some(HTTOPRIGHT),
+                    (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                    (true, _, _, _) => Some(HTLEFT),
+                    (_, true, _, _) => Some(HTRIGHT),
+                    (_, _, true, _) => Some(HTTOP),
+                    (_, _, _, true) => Some(HTBOTTOM),
+                    _ => None,
+                };
+                if let Some(code) = edge {
+                    return LRESULT(code as isize);
+                }
+            }
+            let update = match UPDATING.load(std::sync::atomic::Ordering::Relaxed) {
+                true => UPDATE + 8.,
+                false => 0.,
+            };
+            if y < 38. && x < w - CONTROLS - 12. - update {
+                return LRESULT(HTCAPTION as isize);
+            }
+        }
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
+}
+
+#[cfg(windows)]
+/// Returns whether the update button was clicked.
+pub fn controls(ctx: &mut Context, w: &Window, update: bool) -> bool {
+    UPDATING.store(update, std::sync::atomic::Ordering::Relaxed);
+    if w.fullscreen().is_some() {
+        return false;
+    }
+    let whole = w.is_maximized();
+    match draw_controls(ctx, whole, update) {
+        Some(0) => w.set_minimized(true),
+        Some(1) => w.set_maximized(!whole),
+        Some(3) => return true,
+        Some(_) => ctx
+            .host_commands
+            .push(rust_glass::context::HostCommand::Close),
+        None => {}
+    }
+    false
+}
+
+/// Draws the title strip. Returns the button that was clicked.
+#[cfg(windows)]
+pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool) -> Option<usize> {
+    let a = ctx.screen;
+    let id = Id::new("chrome");
+    let layer = ctx.layer(id, Order::Bar);
+    let top = sub(a, 6., 6., a.width() - 12., 29.);
+    let mut ui = Ui::new(ctx, layer, id, top);
+    text(
+        &mut ui,
+        rect(24., 7., 100., 26.),
+        "Fly Wave",
+        13.,
+        Weight::Bold,
+        WHITE,
+    );
+    // One petrol pill with the brand's own marks: minimizing leaves a wave.
+    let pill = rect(a.right() - CONTROLS - 10., 7., CONTROLS, 28.);
+    let mut p = ui.painter();
+    p.fill(pill, blade(pill), PETROL.fade(0.82));
+    p.stroke(pill, blade(pill), 1., SKY.fade(0.16));
+    let mut clicked = None;
+    for (n, (label, i)) in [
+        ("Minimize window", Icon::Wave),
+        (
+            "Maximize window",
+            if whole { Icon::Restore } else { Icon::Maximize },
+        ),
+        ("Close window", Icon::Close),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = sub(pill, 2. + n as f32 * BUTTON, 2., BUTTON, 24.);
+        if window_button(&mut ui, label, b, i, n == 2) {
+            clicked = Some(n);
+        }
+    }
+    if update {
+        let b = rect(pill.left() - UPDATE - 8., 7., UPDATE, 28.);
+        let label = tr("Update");
+        let (r, t) = hit(&mut ui, "update", b, label);
+        let d = press(&mut ui, &r);
+        let b = b.shrink(d);
+        let mut p = ui.painter();
+        p.fill(b, blade(b), SKY.lerp(accent_color(), t.clamp(0., 1.)));
+        p.icon(vec2(b.left() + 17., b.center().y), 14., Icon::Download, INK);
+        center(
+            &mut ui,
+            sub(b, 26., 0., b.width() - 34., b.height()),
+            label,
+            13.,
+            Weight::Bold,
+            INK,
+        );
+        if r.clicked() {
+            clicked = Some(3);
+        }
+    }
+    clicked
+}
+
+/// A mark in light blue that lights up in the brand's turquoise, or in violet
+/// when it closes something.
+pub fn window_button(ui: &mut Ui, label: &str, b: Rect, icon: Icon, closes: bool) -> bool {
+    let (r, t) = hit(ui, label, b, tr(label));
+    let d = press(ui, &r);
+    let t = t.clamp(0., 1.);
+    let lit = Color::hex(if closes { 0xd4c6ff } else { 0x65ded5 });
+    let mut p = ui.painter();
+    if t > 0.01 {
+        p.fill(b.shrink(d), blade(b), lit.fade(t));
+    }
+    p.icon(b.center(), 14. - d, icon, SKY.lerp(INK, t));
+    r.clicked()
+}
+
+#[cfg(not(windows))]
+pub fn controls(_ctx: &mut Context, _w: &Window, _update: bool) -> bool {
+    false
+}
+
+/// The app icon, also used by the tray.
+pub fn app_icon() -> rust_glass::WindowIcon {
+    let rgba = image::load_from_memory(include_bytes!("../../../assets/flywave-64.png"))
+        .expect("bundled icon")
+        .into_rgba8()
+        .into_raw();
+    rust_glass::WindowIcon {
+        width: 64,
+        height: 64,
+        rgba,
+    }
+}
