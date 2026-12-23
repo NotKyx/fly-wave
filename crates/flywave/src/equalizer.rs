@@ -845,7 +845,7 @@ impl Desk {
         p.gradient(
             a,
             wing(17.),
-            Color::hex(0x06181e).fade(0.54),
+            if css::dark() { petrol() } else { INK }.fade(0.54),
             Color::black(0.22),
             vec2(0., 1.),
         );
@@ -1052,7 +1052,7 @@ impl Desk {
                 LABELS[i],
                 size,
                 Weight::Medium,
-                MUTED.lerp(WHITE, hot),
+                muted_color().lerp(WHITE, hot),
             );
         }
         curve(ui, &points[..count], &hover, dim, dx);
@@ -1064,7 +1064,7 @@ fn undo_button(ui: &mut Ui, a: Rect, redo: bool) -> bool {
     let (r, hot) = hit(ui, "eq-undo", a, label);
     let scale = (1. - 0.1 * press(ui, &r)) * if redo { -1. } else { 1. };
     let point = |x: f32, y: f32| a.center() + vec2(x * scale, y);
-    let c = MUTED.lerp(WHITE, hot);
+    let c = muted_color().lerp(WHITE, hot);
     let mut p = ui.painter();
     p.fill(a, Corner::Capsule, Color::white(0.1 * hot));
     for (x, y) in [(-3., -8.), (-3., 0.), (2., -4.)] {

@@ -655,7 +655,7 @@ impl Desk {
                     };
                     self.v.right_targets.push((a, menu.clone()));
                     let (r, h) = hit(ui, ("recent", n), a, item_title(&item.uri, &item.title));
-                    ui.painter().fill(a, wing(14.), SKY.fade(0.08 * h));
+                    ui.painter().fill(a, wing(14.), sky().fade(0.08 * h));
                     self.cover(
                         ui,
                         sub(a, 6., 6., 51., 51.),

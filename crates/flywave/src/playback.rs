@@ -222,8 +222,8 @@ impl Desk {
                     .scale(0.52)
                     .width(b.width())
                     .tint(accent_color())
-                    .thumb_color(SKY)
-                    .track_color(SKY.fade(0.2)),
+                    .thumb_color(sky())
+                    .track_color(sky().fade(0.2)),
             )
         });
         if r.held {
@@ -309,9 +309,9 @@ impl Desk {
                         Slider::new(&mut v, 0.0..=1.0)
                             .scale(0.59)
                             .width(b.width())
-                            .tint(SKY)
-                            .thumb_color(SKY)
-                            .track_color(SKY.fade(0.2)),
+                            .tint(sky())
+                            .thumb_color(sky())
+                            .track_color(sky().fade(0.2)),
                     )
                 })
                 .changed();
@@ -722,7 +722,7 @@ impl Desk {
                 let b = row(ui, row_h);
                 let (r, hover) = hit(ui, ("player-more-item", i), b, label);
                 ui.painter()
-                    .fill(b, wing(13.), SKY.fade(if on { 0.13 } else { 0.08 * hover }));
+                    .fill(b, wing(13.), sky().fade(if on { 0.13 } else { 0.08 * hover }));
                 let color = if on { ACCENT } else { text_color() };
                 ui.painter().icon(
                     rect(b.left() + 14., b.center().y - 10., 20., 20.).center(),
@@ -817,7 +817,7 @@ impl Desk {
             let h = ui
                 .ctx
                 .animate_bool(ui.make_id((id, &entry.key, "hover")), hovered, Tuning::SNAP);
-            ui.painter().fill(b, wing(12.), SKY.fade(0.085 * h));
+            ui.painter().fill(b, wing(12.), sky().fade(0.085 * h));
             self.cover(ui, sub(b, 5., 6., 32., 32.), &t.art, false, Icon::Music);
             text(
                 ui,

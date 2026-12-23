@@ -23,6 +23,18 @@ pub const UV: Rect = rect(0., 0., 1., 1.);
 pub fn accent_color() -> Color {
     css::active().accent.unwrap_or(ACCENT)
 }
+/// What cards and glass are tinted with.
+pub fn petrol() -> Color {
+    if css::dark() { Color::hex(0x161618) } else { PETROL }
+}
+/// Light blue for buttons and edges, or a light gray.
+pub fn sky() -> Color {
+    if css::dark() { Color::hex(0xd8dadc) } else { SKY }
+}
+/// Marks what is chosen, without color in the dark look.
+pub fn selection(strength: f32) -> Color {
+    if css::dark() { Color::white(strength * 0.6) } else { accent_color().fade(strength) }
+}
 pub fn text_color() -> Color {
     css::active().text.unwrap_or(WHITE)
 }
@@ -564,8 +576,8 @@ pub fn heading(ui: &mut Ui, s: &str) {
 /// A choice between a few options, in the app's own colors.
 pub fn segments<'a>(selected: &'a mut usize, labels: &'a [&'a str]) -> Segmented<'a> {
     Segmented::new(selected, labels)
-        .thumb_color(Color::hex(0x2f6270))
-        .track_color(INK.fade(0.38))
+        .thumb_color(Color::hex(if css::dark() { 0x3a3c3e } else { 0x2f6270 }))
+        .track_color(if css::dark() { Color::white(0.05) } else { INK.fade(0.38) })
 }
 pub fn para(ui: &mut Ui, s: &str) {
     if !s.is_empty() {
@@ -601,16 +613,16 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     let op = theme.surface_opacity.unwrap_or(1.0);
     let top = theme
         .surface_bg
-        .unwrap_or_else(|| SKY.fade(0.085 + t * 0.085))
+        .unwrap_or_else(|| sky().fade(0.085 + t * 0.085))
         .fade(op);
     let bottom = theme
         .surface_bg_bottom
         .or(theme.surface_bg)
-        .unwrap_or_else(|| SKY.fade(0.085 + t * 0.085))
+        .unwrap_or_else(|| sky().fade(0.085 + t * 0.085))
         .fade(op);
     let border = theme
         .surface_border
-        .unwrap_or_else(|| SKY.fade(0.12 + t * 0.16))
+        .unwrap_or_else(|| sky().fade(0.12 + t * 0.16))
         .fade(op);
     let mut p = ui.painter();
     p.gradient(a, wing(r), top, bottom, vec2(0.4, 1.));
@@ -619,7 +631,7 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
 /// A card dark enough for its words to be read over any artwork.
 pub fn panel(ui: &mut Ui, a: Rect, r: f32) {
     if css::active().surface_bg.is_none() {
-        ui.painter().fill(a, wing(r), PETROL.fade(0.46));
+        ui.painter().fill(a, wing(r), petrol().fade(0.46));
     }
     surface(ui, a, r, 0.);
 }
@@ -641,7 +653,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     } else if let Some(hbg) = theme.icon_hover_bg {
         p.fill(b, blade(b), hbg.fade((h * 0.6 + t * 0.55).min(1.0)));
     } else {
-        p.fill(b, blade(b), SKY.fade(h * 0.14 + t * 0.08));
+        p.fill(b, blade(b), sky().fade(h * 0.14 + t * 0.08));
     }
     let side = a.width().min(a.height());
     let size = match i {
@@ -677,14 +689,14 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
     let top = theme
         .play_bg
         .or(theme.button_active_bg)
-        .unwrap_or_else(|| SKY.lerp(accent_color(), h))
+        .unwrap_or_else(|| sky().lerp(accent_color(), h))
         .fade(op);
     let bottom = theme
         .play_bg_bottom
         .or(theme.play_bg)
         .or(theme.button_active_bg_bottom)
         .or(theme.button_active_bg)
-        .unwrap_or_else(|| SKY.lerp(accent_color(), h))
+        .unwrap_or_else(|| sky().lerp(accent_color(), h))
         .fade(op);
     let fg = theme
         .play_color
@@ -724,11 +736,11 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     let c = fg_normal.lerp(fg_active, t).fade(op);
     let base_top = theme
         .button_bg
-        .unwrap_or_else(|| SKY.fade(0.11 + h * 0.1));
+        .unwrap_or_else(|| sky().fade(0.11 + h * 0.1));
     let base_bottom = theme
         .button_bg_bottom
         .or(theme.button_bg)
-        .unwrap_or_else(|| SKY.fade(0.11 + h * 0.1));
+        .unwrap_or_else(|| sky().fade(0.11 + h * 0.1));
     let (norm_top, norm_bottom) = if let Some(hov) = theme.button_hover_bg {
         (base_top.lerp(hov, h), base_bottom.lerp(hov, h))
     } else if theme.button_bg.is_some() {
@@ -739,14 +751,14 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     } else {
         (base_top, base_bottom)
     };
-    let act_top = theme.button_active_bg.unwrap_or(SKY);
+    let act_top = theme.button_active_bg.unwrap_or(sky());
     let act_bottom = theme
         .button_active_bg_bottom
         .or(theme.button_active_bg)
-        .unwrap_or(SKY);
+        .unwrap_or(sky());
     let border = theme
         .button_border
-        .unwrap_or_else(|| SKY.fade(0.14 + h * 0.12))
+        .unwrap_or_else(|| sky().fade(0.14 + h * 0.12))
         .fade(op);
     let mut p = ui.painter();
     p.gradient(
@@ -995,11 +1007,16 @@ impl Art {
             }
             if self.wall.is_some() || self.previous.is_some() {
                 let ov = theme.bg_overlay_opacity.unwrap_or(1.);
+                let (veil, top, bottom) = if css::dark() {
+                    (Color::hex(0x0d0d0e), 0.79, 0.9)
+                } else {
+                    (INK, 0.62, 0.8)
+                };
                 p.gradient(
                     s,
                     0.,
-                    INK.fade(0.62 * wall_alpha * ov),
-                    INK.fade(0.8 * wall_alpha * ov),
+                    veil.fade(top * wall_alpha * ov),
+                    veil.fade(bottom * wall_alpha * ov),
                     vec2(-0.14, 1.),
                 )
             }
@@ -1146,6 +1163,8 @@ impl Desk {
         if loaded.is_none() || (!instant && alpha < 1.) {
             let (hi, lo) = if fallback == Icon::Heart {
                 (0x0f6f78, 0x65ded5)
+            } else if css::dark() {
+                (0x3a3c3e, 0x1a1b1c)
             } else {
                 (0x31505a, 0x102b35)
             };
@@ -1254,6 +1273,8 @@ impl Desk {
         } else {
             let (hi, lo) = if fallback == Icon::Heart {
                 (0x0f6f78, 0x65ded5)
+            } else if css::dark() {
+                (0x3a3c3e, 0x1a1b1c)
             } else {
                 (0x31505a, 0x102b35)
             };

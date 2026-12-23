@@ -126,7 +126,7 @@ impl Desk {
                 let menu = Menu::library_item(item);
                 self.v.right_targets.push((b, menu));
             }
-            ui.painter().fill(b, wing(14.), SKY.fade(0.035 + h * 0.075));
+            ui.painter().fill(b, wing(14.), sky().fade(0.035 + h * 0.075));
             self.cover(
                 ui,
                 sub(b, 9., 8., 53., 53.),
@@ -367,7 +367,7 @@ impl Desk {
             ui.painter().fill(
                 b,
                 wing(13.),
-                Color::white(0.075 * hover).lerp(ACCENT.fade(0.115), active),
+                Color::white(0.075 * hover).lerp(selection(0.115), active),
             );
             let index = sub(b, 0., 0., 39., 58.);
             let vis = hover.max(active).clamp(0., 1.);
@@ -390,7 +390,7 @@ impl Desk {
                     &(i + 1).to_string(),
                     15.,
                     Weight::Regular,
-                    MUTED.fade(1. - vis),
+                    muted_color().fade(1. - vis),
                 );
             }
             self.cover(ui, sub(b, 44., 7., 44., 44.), &t.art, false, Icon::Music);
@@ -441,7 +441,7 @@ impl Desk {
                 .max(60.);
                 let a = sub(b, title_w + 119., 0., album_w, 58.);
                 let (link, h) = hit(ui, id.with("album"), a, &al.name);
-                text(ui, a, &al.name, 14.5, Weight::Regular, MUTED.lerp(WHITE, h));
+                text(ui, a, &al.name, 14.5, Weight::Regular, muted_color().lerp(WHITE, h));
                 if link.clicked() && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
@@ -826,6 +826,13 @@ impl Desk {
             );
         }
         section(ui, tr("Appearance"));
+        let b = self.setting(ui, tr("Colors"));
+        let mut look = self.extra.dark as usize;
+        ui.in_rect("colors", b, |ui| {
+            ui.add(segments(&mut look, &[tr("Original"), tr("Dark")]).width(b.width()))
+        });
+        self.extra.dark = look == 1;
+        self.size_setting(ui);
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true
         }
@@ -861,7 +868,7 @@ impl Desk {
             self.extra.eco ^= true
         }
         section(ui, tr("Lyrics"));
-        let b = self.setting(ui, tr("Text size"));
+        let b = self.setting(ui, tr("Lyrics size"));
         ui.in_rect("text-size", b, |ui| {
             ui.add(
                 segments(
@@ -1107,7 +1114,7 @@ impl Desk {
         let fill = theme
             .surface_bg
             .map(|c| c.fade(0.45 * op))
-            .unwrap_or_else(|| PETROL.fade(0.5 * op));
+            .unwrap_or_else(|| petrol().fade(0.5 * op));
         ui.painter().fill(a, wing(13.), fill);
         let top = if note.is_empty() { (h - 24.) * 0.5 } else { 11. };
         text(ui, sub(a, 15., top, words, 24.), label, 15., Weight::Medium, text_color());
@@ -1117,6 +1124,24 @@ impl Desk {
             });
         }
         sub(a, w - size - 14., ((h - 34.) * 0.5).round(), size, 34.)
+    }
+    /// Seven sizes need the whole width, below the name and the note.
+    fn size_setting(&mut self, ui: &mut Ui) {
+        let note = tr("Smaller shows more at once. In a small window, the large sizes grow only as far as everything fits.");
+        let words = ui.available_width() - 30.;
+        let style = TextStyle::new(13.).wrap(words);
+        let below = ui.layout_text(note, &style).size.y.ceil();
+        let a = row(ui, below + 96.);
+        ui.painter().fill(a, wing(13.), petrol().fade(0.5));
+        text(ui, sub(a, 15., 11., words, 24.), tr("Interface size"), 15., Weight::Medium, text_color());
+        ui.in_rect("size-note", sub(a, 15., 36., words, below), |ui| {
+            ui.styled_text(note, style, muted_color())
+        });
+        let mut size = self.extra.size_index();
+        ui.in_rect("size", sub(a, 15., below + 48., words, 34.), |ui| {
+            ui.add(segments(&mut size, &SIZES).width(words))
+        });
+        self.extra.size_step = size as i8 - 3;
     }
     pub fn setting_switch(&self, ui: &mut Ui, label: &str, value: bool) -> bool {
         self.switch_note(ui, label, "", value)
@@ -1157,7 +1182,7 @@ fn shortcuts(ui: &mut Ui) {
             let x = i as f32 * width;
             let w = (ui.ctx.measure(key, 13., Weight::Semibold).x + 16.).max(28.);
             let cap = sub(line, x, 1., w, 26.);
-            ui.painter().fill(cap, wing(7.), SKY.fade(0.09));
+            ui.painter().fill(cap, wing(7.), sky().fade(0.09));
             center(ui, cap, key, 13., Weight::Semibold, text_color());
             let desc = sub(line, x + w + 9., 0., width - w - 14., 28.);
             text(ui, desc, label, 14., Weight::Regular, MUTED);

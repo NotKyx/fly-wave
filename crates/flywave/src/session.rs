@@ -2,12 +2,19 @@ use super::*;
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
+fn saved_extras() -> Option<Extras> {
+    let bytes = std::fs::read(extras_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 /// What the settings say about updates before anyone signs in.
 pub fn manual_updates() -> bool {
-    std::fs::read(extras_path())
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Extras>(&b).ok())
-        .is_some_and(|e| e.manual_updates)
+    saved_extras().is_some_and(|e| e.manual_updates)
+}
+/// The chosen size and colors, for the first frame.
+pub fn saved_look(ctx: &mut Context) {
+    if let Some(extra) = saved_extras() {
+        extra.apply_look(ctx)
+    }
 }
 
 /// How many songs the player on this computer is ahead of what the servers
@@ -686,7 +693,8 @@ impl Desk {
     /// Switching from the sidebar moves the page vertically in the direction
     /// of the sidebar item (`1.0` from below, `-1.0` from above).
     pub fn navigate_side(&mut self, r: Route, index: usize) {
-        if r == self.route {
+        // The DJ opens over the page, which stays where it is.
+        if r == self.route || r.uri() == flywave_core::dj::URI {
             self.v.next_transition = None;
             self.go(r);
             return;
@@ -1580,6 +1588,7 @@ impl Desk {
             Quality::Reduced
         };
         ctx.theme.reduce_motion = self.extra.reduce;
+        self.extra.apply_look(ctx);
         for _ in 0..10 {
             let Ok(evt) = self.rx.try_recv() else { break };
             match evt {

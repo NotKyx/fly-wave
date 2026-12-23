@@ -314,6 +314,10 @@ pub struct Extras {
     pub canvas: bool,
     pub reduce: bool,
     pub compact: bool,
+    /// Black and grays instead of petrol.
+    pub dark: bool,
+    /// Size of the interface: tens of percent above or below 100%.
+    pub size_step: i8,
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
@@ -415,7 +419,22 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Treble Reducer", [0.0, 0.0, 0.0, -2.0, -3.0, -3.0]),
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
+/// Interface sizes offered, in percent.
+pub const SIZES: [&str; 7] = ["70%", "80%", "90%", "100%", "110%", "120%", "130%"];
 impl Extras {
+    pub fn size_index(&self) -> usize {
+        (self.size_step.clamp(-3, 3) + 3) as usize
+    }
+    /// The next frame is drawn with the chosen size and colors.
+    pub fn apply_look(&self, ctx: &mut Context) {
+        let zoom = (self.size_index() + 7) as f32 / 10.;
+        if ctx.zoom != zoom || css::dark() != self.dark {
+            ctx.zoom = zoom;
+            css::set_dark(self.dark);
+            css::apply_to_context(ctx, ACCENT);
+            ctx.request_repaint();
+        }
+    }
     /// Rich Presence is on by default now that Fly Wave ships a built-in Discord
     /// application. Existing configs predate the marker and migrate once;
     /// turning the toggle off afterwards is preserved.
@@ -965,6 +984,15 @@ mod tests {
             Some(std::time::Duration::from_micros(11_111))
         );
         assert_eq!(FpsLimit::Adaptive.interval(), None);
+    }
+    #[test]
+    fn older_settings_keep_the_size_and_colors_they_had() {
+        let mut x: Extras = serde_json::from_str("{}").unwrap();
+        assert_eq!((SIZES[x.size_index()], x.dark), ("100%", false));
+        for (step, label) in [(-3, "70%"), (3, "130%"), (-128, "70%"), (127, "130%")] {
+            x.size_step = step;
+            assert_eq!(SIZES[x.size_index()], label);
+        }
     }
     #[test]
     fn history() {

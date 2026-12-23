@@ -980,12 +980,12 @@ impl Desk {
                                 let icon_color = if danger || entry.icon == Icon::Heart {
                                     PINK
                                 } else {
-                                    MUTED.lerp(WHITE, hv)
+                                    muted_color().lerp(WHITE, hv)
                                 };
                                 let text_color = if danger {
                                     PINK
                                 } else {
-                                    WHITE.lerp(MUTED, 0.08 * (1. - hv))
+                                    WHITE.lerp(muted_color(), 0.08 * (1. - hv))
                                 };
                                 let mut p = ui.painter();
                                 p.fill(item, wing(12.), Color::white(0.105 * hv));
@@ -1003,7 +1003,7 @@ impl Desk {
                                         vec2(item.right() - 17., item.center().y),
                                         15.,
                                         Icon::ChevronRight,
-                                        MUTED.lerp(WHITE, hv),
+                                        muted_color().lerp(WHITE, hv),
                                     );
                                     label_right -= 22.;
                                 }
@@ -1020,7 +1020,7 @@ impl Desk {
                                         hint,
                                         12.5,
                                         Weight::Medium,
-                                        FAINT.lerp(MUTED, hv),
+                                        faint_color().lerp(muted_color(), hv),
                                     );
                                     label_right -= tw + 10.;
                                 }
@@ -1373,7 +1373,7 @@ impl Desk {
                         vec2(b.left() + 14., b.center().y),
                         16.,
                         Icon::ChevronLeft,
-                        MUTED.lerp(WHITE, h),
+                        muted_color().lerp(WHITE, h),
                     );
                     text(
                         ui,
@@ -1381,7 +1381,7 @@ impl Desk {
                         &tf("Back to playlists  ·  {name}", &[("name", &folder.name)]),
                         13.5,
                         Weight::Medium,
-                        MUTED.lerp(WHITE, h),
+                        muted_color().lerp(WHITE, h),
                     );
                     if r.clicked() {
                         return Some(SubAction::Pick(PickAction::Back));
@@ -1463,10 +1463,10 @@ impl Desk {
                             } else {
                                 Icon::Music
                             };
-                            let ic = if is_liked { PINK } else { MUTED.lerp(WHITE, h) };
+                            let ic = if is_liked { PINK } else { muted_color().lerp(WHITE, h) };
                             ui.painter()
                                 .icon(vec2(b.left() + 19., b.center().y), 17., icon, ic);
-                            let c = MUTED.lerp(WHITE, h);
+                            let c = muted_color().lerp(WHITE, h);
                             text(
                                 ui,
                                 sub(b, 40., 0., b.width() - 72., ROW_H),
@@ -1514,7 +1514,7 @@ fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> Su
     let (r, h) = hit(ui, ("submenu-row", label), b, label);
     let down = press(ui, &r);
     let item = b.shrink(down * 1.5);
-    let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
+    let color = if danger { PINK } else { muted_color().lerp(WHITE, h) };
     let mut p = ui.painter();
     p.fill(item, wing(12.), Color::white(0.105 * h));
     p.stroke(item, wing(12.), 1., Color::white(0.075 * h));

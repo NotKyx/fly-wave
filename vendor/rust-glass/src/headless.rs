@@ -69,7 +69,7 @@ impl Headless {
     }
 
     fn size_points(&self) -> Vec2 {
-        vec2(self.size.0 as f32, self.size.1 as f32) / self.ppp
+        vec2(self.size.0 as f32, self.size.1 as f32) / (self.ppp * self.ctx.zoom)
     }
 
     /// Advances time by `dt` seconds, runs one frame of `app` with `events` and
@@ -78,7 +78,8 @@ impl Headless {
         self.time += dt;
         let size = self.size_points();
         let t0 = std::time::Instant::now();
-        run_ui(&mut self.ctx, app, &self.info, size, self.ppp, self.time, events);
+        let ppp = self.ppp * self.ctx.zoom;
+        run_ui(&mut self.ctx, app, &self.info, size, ppp, self.time, events);
         self.info.ui_ms = t0.elapsed().as_secs_f32() * 1000.0;
         for u in self.ctx.uploads.drain(..) {
             self.renderer.upload_image(u);

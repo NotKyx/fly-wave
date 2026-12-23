@@ -274,6 +274,9 @@ pub struct Context {
     pub screen: Rect,
     /// Physical pixels per point, from the display scale.
     pub pixels_per_point: f32,
+    /// Enlarges everything, on top of the display scale. The window host keeps
+    /// it small enough for the minimum window size to fit.
+    pub zoom: f32,
     /// Color behind everything.
     pub clear_color: Color,
     /// How far glass may be simplified to keep up with the display. Windows
@@ -368,6 +371,7 @@ impl Context {
             frame: 0,
             screen: Rect::default(),
             pixels_per_point: 1.0,
+            zoom: 1.0,
             clear_color: Color::gray(0.85),
             quality: crate::Quality::Auto,
             cursor: Cursor::Default,

@@ -185,7 +185,7 @@ impl Desk {
                                 let (r, h) = hit(ui, key, b, &person.name);
                                 ui.painter().fill(b, 11., Color::white(0.075 * h));
                                 let name_color = if clickable {
-                                    MUTED.lerp(WHITE, h).lerp(ACCENT, h * 0.45)
+                                    muted_color().lerp(WHITE, h).lerp(ACCENT, h * 0.45)
                                 } else {
                                     WHITE
                                 };

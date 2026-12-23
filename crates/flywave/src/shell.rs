@@ -610,7 +610,7 @@ impl Desk {
                         vec2(f.left() + 15., f.center().y),
                         16.,
                         Icon::Trash,
-                        MUTED.lerp(WHITE, fh),
+                        muted_color().lerp(WHITE, fh),
                     );
                     text(
                         ui,
@@ -618,7 +618,7 @@ impl Desk {
                         tr("Clear search history"),
                         13.5,
                         Weight::Semibold,
-                        MUTED.lerp(WHITE, fh),
+                        muted_color().lerp(WHITE, fh),
                     );
                     if open && fr.clicked() {
                         clear = true;
@@ -864,7 +864,7 @@ impl Desk {
             let opacity = ui.opacity;
             ui.opacity *= pill;
             surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, wing(16.), accent_color().fade(0.11));
+            ui.painter().fill(b, wing(16.), selection(0.11));
             ui.opacity = opacity;
         }
         for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
@@ -886,7 +886,7 @@ impl Desk {
             let opacity = ui.opacity;
             ui.opacity *= settings_pill;
             surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, wing(16.), accent_color().fade(0.11));
+            ui.painter().fill(b, wing(16.), selection(0.11));
             ui.opacity = opacity;
         }
         if nav(ui, b, tr("Settings"), Icon::Gear, settings_on, narrow) {
@@ -1011,7 +1011,7 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
     let hov_bg = css::active()
         .button_hover_bg
         .map(|bg| bg.fade(h * 0.6))
-        .unwrap_or_else(|| SKY.fade(h * 0.1));
+        .unwrap_or_else(|| sky().fade(h * 0.1));
     let mut p = ui.painter();
     p.fill(b.shrink(d * 2.), wing(15.), hov_bg);
     p.icon(

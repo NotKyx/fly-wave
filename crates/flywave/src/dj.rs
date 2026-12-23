@@ -172,6 +172,8 @@ enum Feed {
 
 pub struct PanelState {
     pub open: bool,
+    /// Opened by the click of this frame, which must not close it again.
+    just_opened: bool,
     pub editing: bool,
     pub anchor: Rect,
     pub bounds: Rect,
@@ -215,6 +217,7 @@ impl Default for PanelState {
     fn default() -> Self {
         Self {
             open: false,
+            just_opened: false,
             editing: false,
             anchor: Rect::default(),
             bounds: Rect::default(),
@@ -250,6 +253,12 @@ impl Default for PanelState {
 }
 
 impl PanelState {
+    /// Whether a click let go at `at` leaves the panel. Asked once per frame.
+    fn dismissed_by(&mut self, at: Option<Vec2>) -> bool {
+        !std::mem::take(&mut self.just_opened)
+            && self.open
+            && at.is_some_and(|p| !self.bounds.contains(p) && !self.anchor.contains(p))
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some() || self.applying.is_some()
     }
@@ -332,6 +341,17 @@ impl PanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_click_that_opens_the_dj_from_the_sidebar_does_not_close_it() {
+        let mut panel = PanelState { bounds: rect(300., 200., 452., 404.), ..Default::default() };
+        let sidebar = Some(vec2(60., 400.));
+        (panel.open, panel.just_opened) = (true, true);
+        assert!(!panel.dismissed_by(sidebar));
+        assert!(!panel.dismissed_by(None));
+        assert!(!panel.dismissed_by(Some(vec2(400., 300.))));
+        assert!(panel.dismissed_by(sidebar), "the next click outside closes it");
+    }
 
     #[test]
     fn replacing_an_in_flight_prompt_doesnt_flash_it_in_the_final_slot() {
@@ -1059,6 +1079,7 @@ impl Desk {
     }
     pub fn open_dj(&mut self) {
         self.dj.open = true;
+        self.dj.just_opened = true;
         self.v.search_history_open = false;
         self.v.menu = None;
     }
@@ -1579,13 +1600,8 @@ impl Desk {
     /// Closes the panel when a click lands outside it. The click that hit a
     /// player control is allowed to complete first.
     pub fn dj_dismiss(&mut self, ctx: &mut Context) {
-        if self.dj.open
-            && ctx.input.released
-            && ctx
-                .input
-                .pointer
-                .is_some_and(|p| !self.dj.bounds.contains(p) && !self.dj.anchor.contains(p))
-        {
+        let click = ctx.input.pointer.filter(|_| ctx.input.released);
+        if self.dj.dismissed_by(click) {
             self.dj_close()
         }
     }

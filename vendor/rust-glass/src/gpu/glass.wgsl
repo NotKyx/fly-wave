@@ -400,7 +400,11 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
         let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
         let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
-        let rim_rgb = mix(RIM, min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
+        // Glass tinted with a gray gets a dark gray rim.
+        let low = min(f.tint.r, min(f.tint.g, f.tint.b));
+        let high = max(f.tint.r, max(f.tint.g, f.tint.b));
+        let gray = f.tint.a > 0.0 && high - low < 0.02;
+        let rim_rgb = mix(select(RIM, vec3f(0.24), gray), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
         let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
 

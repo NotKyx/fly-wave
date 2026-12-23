@@ -1,5 +1,5 @@
 //! The look of the app: optional overrides read by every widget, and the glass.
-use crate::ui_kit::{PETROL, SKY};
+use crate::ui_kit::{petrol, sky};
 use rust_glass::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -48,8 +48,29 @@ impl CustomTheme {
     }
 }
 
+thread_local!(static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+pub fn dark() -> bool {
+    DARK.get()
+}
+pub fn set_dark(on: bool) {
+    DARK.set(on)
+}
+
 pub fn active() -> CustomTheme {
-    CustomTheme::default()
+    if !dark() {
+        return CustomTheme::default();
+    }
+    CustomTheme {
+        // Grays instead of petrol, behind the same blurred artwork.
+        bg_top: Some(Color::hex(0x141415)),
+        bg_bottom: Some(Color::hex(0x0b0b0c)),
+        bg_glow: Some(Color::white(0.03)),
+        wallpaper_opacity: Some(1.),
+        muted: Some(Color::hex(0xb3b5b7)),
+        faint: Some(Color::hex(0x8b8d8f)),
+        surface_opacity: Some(0.62),
+        ..Default::default()
+    }
 }
 
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
@@ -64,15 +85,19 @@ pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let regular_blur = t.blur.map(|b| (b * 0.75).max(0.0)).unwrap_or(24.0);
     ctx.theme.thick.blur = thick_blur;
     ctx.theme.regular.blur = regular_blur;
-    // Petrol glass, unless a custom background sets its own mood.
-    let tint = |strength| (!t.has_custom_bg()).then(|| PETROL.fade(strength));
+    // Petrol glass, stronger in the dark look.
+    let tint = |strength| Some(petrol().fade(if dark() { strength * 2.6 } else { strength }));
     ctx.theme.thick.tint = tint(0.34);
     ctx.theme.regular.tint = tint(0.28);
     // A crisp waterline all around instead of a light from one side.
     for glass in [&mut ctx.theme.thick, &mut ctx.theme.regular] {
         (glass.rim, glass.rim_base, glass.rim_width) = (1.0, 0.58, 0.9);
     }
+    // No white light along the edges of the dark look.
+    let glow = |preset: rust_glass::Material| if dark() { 0. } else { preset.inner_glow };
+    ctx.theme.thick.inner_glow = glow(rust_glass::Material::THICK);
+    ctx.theme.regular.inner_glow = glow(rust_glass::Material::REGULAR);
     ctx.theme.wing = 0.26;
     let bar = ctx.theme.accent;
-    ctx.theme.scroll_bar = Some((SKY.fade(0.5), bar));
+    ctx.theme.scroll_bar = Some((sky().fade(0.5), bar));
 }

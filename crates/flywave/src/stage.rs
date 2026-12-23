@@ -63,7 +63,7 @@ fn draw_connect_active(ui: &mut Ui, card: Rect, dev: &connect::DeviceView, alpha
         &ellipsize(&dev.subtitle(), 42),
         13.,
         Weight::Medium,
-        ACCENT.lerp(MUTED, 0.45),
+        ACCENT.lerp(muted_color(), 0.45),
     );
     ui.opacity = old;
 }
@@ -589,7 +589,7 @@ impl Desk {
             tr("Open artist details"),
         );
         if hover > 0.01 {
-            ui.painter().fill(card, wing(24.), SKY.fade(0.035 * hover));
+            ui.painter().fill(card, wing(24.), sky().fade(0.035 * hover));
         }
         let mut open_uri: Option<String> = None;
         ui.in_rect(("about", &song.uri), card.shrink(18.), |ui| {
@@ -815,7 +815,7 @@ impl Desk {
                 tr("Queue"),
                 13.5,
                 Weight::Semibold,
-                MUTED.lerp(WHITE, hover),
+                muted_color().lerp(WHITE, hover),
             );
             if r.clicked() {
                 self.v.pane = Pane::Queue;
@@ -825,7 +825,7 @@ impl Desk {
                 let t = &item.track;
                 self.v.right_targets.push((b, Menu::track(t.clone(), None)));
                 let (resp, hover) = hit(ui, "next-track", b, &t.title);
-                ui.painter().fill(b, wing(14.), SKY.fade(hover * 0.08));
+                ui.painter().fill(b, wing(14.), sky().fade(hover * 0.08));
                 self.cover(ui, sub(b, 0., 3., 52., 52.), &t.art, false, Icon::Music);
                 text(
                     ui,
@@ -905,7 +905,7 @@ impl Desk {
                         };
                         self.v.right_targets.push((b, menu.clone()));
                         let (r, h) = hit(ui, ("recent", n), b, item_title(&item.uri, &item.title));
-                        ui.painter().fill(b, wing(14.), SKY.fade(h * 0.08));
+                        ui.painter().fill(b, wing(14.), sky().fade(h * 0.08));
                         self.cover(
                             ui,
                             sub(b, 5., 5., 45., 45.),
@@ -1002,7 +1002,7 @@ impl Desk {
                     let on = self.extra.output.as_ref() == id;
                     let (r, h) = hit(ui, id, b, name);
                     ui.painter()
-                        .fill(b, wing(14.), SKY.fade(if on { 0.12 } else { 0.07 * h }));
+                        .fill(b, wing(14.), sky().fade(if on { 0.12 } else { 0.07 * h }));
                     text(
                         ui,
                         sub(b, 11., 0., b.width() - 50., 54.),
@@ -1241,7 +1241,7 @@ impl Desk {
                             let base_icon = if dev.is_offline {
                                 FAINT
                             } else {
-                                MUTED.lerp(WHITE, hv)
+                                muted_color().lerp(WHITE, hv)
                             };
                             ui.painter().icon(
                                 vec2(b.left() + 33., b.center().y),
@@ -1263,7 +1263,7 @@ impl Desk {
                                 &dev.subtitle(),
                                 12.5,
                                 Weight::Regular,
-                                MUTED.lerp(ACCENT, sel * 0.75),
+                                muted_color().lerp(ACCENT, sel * 0.75),
                             );
                             if spin > 0.01 {
                                 spinner(ui, vec2(b.right() - 28., b.center().y), 0.9 * spin);
@@ -1285,7 +1285,7 @@ impl Desk {
                                         vec2(b.right() - 22., b.center().y),
                                         16.,
                                         Icon::ChevronRight,
-                                        MUTED.lerp(WHITE, hv),
+                                        muted_color().lerp(WHITE, hv),
                                     );
                                 }
                                 ui.opacity = old;
@@ -1331,7 +1331,7 @@ impl Desk {
             footer_h,
         );
         let (r, h) = hit(ui, "connect-help", f, tr("Don't see your device?"));
-        let c = MUTED.lerp(WHITE, h);
+        let c = muted_color().lerp(WHITE, h);
         text(
             ui,
             sub(f, 4., 0., f.width() - 34., footer_h),

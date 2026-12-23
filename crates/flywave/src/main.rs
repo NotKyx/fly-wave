@@ -460,6 +460,7 @@ impl App for FlyWave {
         ctx.theme.thick.blur = 32.;
         ctx.theme.regular.blur = 24.;
         ctx.quality = Quality::Reduced;
+        session::saved_look(ctx);
         css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));
         if !signed_out().exists() {

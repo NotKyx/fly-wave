@@ -12,6 +12,10 @@ const UPDATE: f32 = 128.;
 #[cfg(windows)]
 static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How large the interface is drawn, as the bits of an `f32`.
+#[cfg(windows)]
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1f32.to_bits());
+
 #[cfg(windows)]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
@@ -104,7 +108,9 @@ unsafe extern "system" fn test_frame(
                 true => UPDATE + 8.,
                 false => 0.,
             };
-            if y < 38. && x < w - CONTROLS - 12. - update {
+            // The strip and its buttons grow with the interface; the edges don't.
+            let zoom = f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed));
+            if y < 38. * zoom && x < w - (CONTROLS + 12. + update) * zoom {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -116,6 +122,8 @@ unsafe extern "system" fn test_frame(
 /// Returns whether the update button was clicked.
 pub fn controls(ctx: &mut Context, w: &Window, update: bool) -> bool {
     UPDATING.store(update, std::sync::atomic::Ordering::Relaxed);
+    let zoom = ctx.pixels_per_point / w.scale_factor() as f32;
+    ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed);
     if w.fullscreen().is_some() {
         return false;
     }
@@ -151,8 +159,8 @@ pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool) -> Option<usi
     // One petrol pill with the brand's own marks: minimizing leaves a wave.
     let pill = rect(a.right() - CONTROLS - 10., 7., CONTROLS, 28.);
     let mut p = ui.painter();
-    p.fill(pill, blade(pill), PETROL.fade(0.82));
-    p.stroke(pill, blade(pill), 1., SKY.fade(0.16));
+    p.fill(pill, blade(pill), petrol().fade(0.82));
+    p.stroke(pill, blade(pill), 1., sky().fade(0.16));
     let mut clicked = None;
     for (n, (label, i)) in [
         ("Minimize window", Icon::Wave),
@@ -177,7 +185,7 @@ pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool) -> Option<usi
         let d = press(&mut ui, &r);
         let b = b.shrink(d);
         let mut p = ui.painter();
-        p.fill(b, blade(b), SKY.lerp(accent_color(), t.clamp(0., 1.)));
+        p.fill(b, blade(b), sky().lerp(accent_color(), t.clamp(0., 1.)));
         p.icon(vec2(b.left() + 17., b.center().y), 14., Icon::Download, INK);
         center(
             &mut ui,
@@ -205,7 +213,7 @@ pub fn window_button(ui: &mut Ui, label: &str, b: Rect, icon: Icon, closes: bool
     if t > 0.01 {
         p.fill(b.shrink(d), blade(b), lit.fade(t));
     }
-    p.icon(b.center(), 14. - d, icon, SKY.lerp(INK, t));
+    p.icon(b.center(), 14. - d, icon, sky().lerp(INK, t));
     r.clicked()
 }
 

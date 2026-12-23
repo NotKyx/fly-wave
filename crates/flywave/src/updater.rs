@@ -1011,8 +1011,8 @@ impl Updater {
                 ui.painter().gradient(
                     full,
                     wing(30.),
-                    Color::hex(0x183b47).fade(0.76),
-                    Color::hex(0x06181e).fade(0.86),
+                    if css::dark() { petrol() } else { Color::hex(0x183b47) }.fade(0.76),
+                    if css::dark() { petrol() } else { INK }.fade(0.86),
                     vec2(0.16, 1.),
                 );
                 ui.painter().stroke(full, wing(30.), 1., Color::white(0.17));
@@ -1162,7 +1162,7 @@ pub(super) fn update_primary(
     {
         let mut p = ui.painter();
         if t < 0.98 {
-            let default_base = ACCENT.lerp(SKY, hover * 0.6);
+            let default_base = ACCENT.lerp(sky(), hover * 0.6);
             let default_bottom = default_base;
             let base = theme
                 .button_active_bg
@@ -1234,11 +1234,11 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     let op = theme.button_opacity.unwrap_or(1.0);
     let base_top = theme
         .button_bg
-        .unwrap_or_else(|| SKY.fade(0.12 + 0.08 * hover));
+        .unwrap_or_else(|| sky().fade(0.12 + 0.08 * hover));
     let base_bottom = theme
         .button_bg_bottom
         .or(theme.button_bg)
-        .unwrap_or_else(|| SKY.fade(0.12 + 0.08 * hover));
+        .unwrap_or_else(|| sky().fade(0.12 + 0.08 * hover));
     let (top, bottom) = if let Some(hov) = theme.button_hover_bg {
         (base_top.lerp(hov, hover), base_bottom.lerp(hov, hover))
     } else {

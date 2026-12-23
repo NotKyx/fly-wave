@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
@@ -233,6 +233,18 @@ pub(crate) fn run_ui(
     if ctx.wants_relayout() {
         ctx.request_repaint();
     }
+}
+
+/// Physical pixels per point: the display scale times the zoom that fits.
+fn points_scale(window: &Window, min: (f32, f32), zoom: f32) -> f32 {
+    let scale = window.scale_factor() as f32;
+    let PhysicalSize { width, height } = window.inner_size();
+    scale * fitting_zoom(zoom, (width as f32 / scale, height as f32 / scale), min)
+}
+
+/// Enlarges only as far as the window still shows its minimum size in points.
+fn fitting_zoom(zoom: f32, size: (f32, f32), min: (f32, f32)) -> f32 {
+    zoom.min((size.0 / min.0).min(size.1 / min.1).max(1.0))
 }
 
 struct Live {
@@ -475,9 +487,14 @@ impl<A: App> Host<A> {
         self.paced = false;
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
-        let ppp = live.window.scale_factor() as f32;
+        let ppp = points_scale(&live.window, self.options.min_size, self.ctx.zoom);
         let size = vec2(width as f32, height as f32) / ppp;
-        let events = std::mem::take(&mut self.events);
+        let mut events = std::mem::take(&mut self.events);
+        // A pointer that rests is somewhere else once the scale changes.
+        let old = self.ctx.pixels_per_point;
+        if old != ppp && let Some(p) = self.ctx.input.pointer {
+            events.insert(0, Event::PointerMoved(p * (old / ppp)));
+        }
         let time = (now - self.start).as_secs_f64();
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
         if self.ctx.accessibility() {
@@ -491,8 +508,8 @@ impl<A: App> Host<A> {
                         live.window.set_ime_allowed(true);
                     }
                     live.window.set_ime_cursor_area(
-                        LogicalPosition::new(r.min.x, r.min.y),
-                        LogicalSize::new(r.width().max(1.0), r.height().max(1.0)),
+                        PhysicalPosition::new(r.min.x * ppp, r.min.y * ppp),
+                        PhysicalSize::new(r.width().max(1.0) * ppp, r.height().max(1.0) * ppp),
                     );
                 }
                 None => live.window.set_ime_allowed(false),
@@ -787,7 +804,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if let Some(l) = &mut self.live {
             l.access.process_event(&l.window, &ev);
         }
-        let ppp = self.live.as_ref().map_or(1.0, |l| l.window.scale_factor());
+        let ppp = self.live.as_ref().map_or(1.0, |l| {
+            points_scale(&l.window, self.options.min_size, self.ctx.zoom) as f64
+        });
         let mut dirty = true;
         let label = match &ev {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "press",
@@ -1036,5 +1055,20 @@ fn open_url(u: &str) {
         .map(|_| ());
     if let Err(e) = r {
         log::warn!("could not open {u}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_window_limits_the_zoom() {
+        let min = (760.0, 540.0);
+        assert_eq!(fitting_zoom(1.3, (1340.0, 844.0), min), 1.3);
+        assert_eq!(fitting_zoom(1.3, (760.0, 540.0), min), 1.0);
+        assert_eq!(fitting_zoom(1.3, (836.0, 1000.0), min), 1.1);
+        assert_eq!(fitting_zoom(0.7, (760.0, 540.0), min), 0.7);
+        assert_eq!(fitting_zoom(1.0, (100.0, 100.0), min), 1.0);
     }
 }
