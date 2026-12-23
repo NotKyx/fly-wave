@@ -1633,6 +1633,20 @@ impl Renderer {
     }
 
     pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
+        self.render_to(data, &mut || Some(target.clone()), true, w, h);
+    }
+
+    /// Like [`Self::render`], but asks for the target only when there is
+    /// something to put there. A frame equal to the last one is not presented
+    /// again unless `always`. Returns whether the target was drawn.
+    pub fn render_to(
+        &mut self,
+        data: &DrawData,
+        target: &mut dyn FnMut() -> Option<wgpu::TextureView>,
+        always: bool,
+        w: u32,
+        h: u32,
+    ) -> bool {
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
         let (dev, q) = (self.device.clone(), self.queue.clone());
@@ -1658,6 +1672,25 @@ impl Renderer {
         let dirty = std::mem::take(&mut self.damage.dirty);
         let mut sc = std::mem::take(&mut self.scratch);
         let nothing = area.empty();
+        let view = if nothing && !always { None } else { target() };
+        let Some(target) = &view else {
+            if nothing {
+                self.frame_stats = FrameStats {
+                    passes: 0,
+                    shapes: 0,
+                    captured_px: 0,
+                    redrawn_px: 0,
+                    ..self.frame_stats
+                };
+            } else {
+                // The change was not drawn, so the next frame draws it all.
+                self.damage.valid = false;
+            }
+            self.plan = plan;
+            self.scratch = sc;
+            self.damage.dirty = dirty;
+            return false;
+        };
         let whole =
             !nothing && area.x0 <= 0.0 && area.y0 <= 0.0 && area.x1 >= screen.x1 && area.y1 >= screen.y1;
         // A part of the window is cleared by a rectangle in the clear color,
@@ -2087,6 +2120,7 @@ impl Renderer {
         self.plan = plan;
         self.scratch = sc;
         self.damage.dirty = dirty;
+        true
     }
 }
 

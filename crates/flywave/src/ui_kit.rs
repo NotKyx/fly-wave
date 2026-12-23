@@ -561,6 +561,12 @@ pub fn heading(ui: &mut Ui, s: &str) {
     let a = row(ui, 35.);
     text(ui, a, s, 22., Weight::Bold, text_color())
 }
+/// A choice between a few options, in the app's own colors.
+pub fn segments<'a>(selected: &'a mut usize, labels: &'a [&'a str]) -> Segmented<'a> {
+    Segmented::new(selected, labels)
+        .thumb_color(Color::hex(0x2f6270))
+        .track_color(INK.fade(0.38))
+}
 pub fn para(ui: &mut Ui, s: &str) {
     if !s.is_empty() {
         ui.styled_text(
@@ -609,6 +615,13 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     let mut p = ui.painter();
     p.gradient(a, wing(r), top, bottom, vec2(0.4, 1.));
     p.stroke(a, wing(r), 1., border)
+}
+/// A card dark enough for its words to be read over any artwork.
+pub fn panel(ui: &mut Ui, a: Rect, r: f32) {
+    if css::active().surface_bg.is_none() {
+        ui.painter().fill(a, wing(r), PETROL.fade(0.46));
+    }
+    surface(ui, a, r, 0.);
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);

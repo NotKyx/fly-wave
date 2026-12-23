@@ -949,7 +949,7 @@ impl Desk {
                                 Delete(u, _) => {
                                     selected = Some(Do::Change(Change::Delete(u.clone())))
                                 }
-                                _ => self.jobs.cache(true),
+                                _ => self.clear_cache(),
                             }
                             close = true
                         }

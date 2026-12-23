@@ -20,6 +20,36 @@
 > [!IMPORTANT]
 > **Fly Wave está en pruebas y mejora constante.** Necesita una cuenta **Spotify Premium**. Es independiente: no está afiliado a Spotify AB ni cuenta con su respaldo.
 
+## Tu música, con mucha menos memoria
+
+<div align="center">
+
+<img src="docs/img/consumo.svg" width="880" alt="Memoria RAM en el mismo PC. Con música: Fly Wave 143 MB y Spotify 667 MB. Sin música: Fly Wave 122 MB y Spotify 678 MB">
+
+</div>
+
+| En el mismo PC | Fly Wave | App oficial de Spotify | Diferencia |
+|---|---:|---:|---:|
+| Memoria con música | **143 MB** | 667 MB | **78 % menos** |
+| Memoria abierto, sin música | **122 MB** | 678 MB | **82 % menos** |
+| Espacio en disco | **49 MB** | 460 MB | **89 % menos** |
+| Procesos abiertos | **4** | 9 | |
+
+Fly Wave está hecho en Rust y dibuja su propia ventana, sin un navegador dentro. Las cifras ya incluyen Soloist, el reproductor que pone el sonido.
+
+<details>
+<summary><b>Cómo lo medimos</b></summary>
+
+- **Fecha y equipo:** 23 de diciembre de 2026, Windows 11 Pro, Intel Core i7-10700K y 32 GB de RAM.
+- **Versiones:** Spotify 1.314.3042.0 de Microsoft Store. Fly Wave 0.2.0 con música y una compilación posterior sin música.
+- **Condiciones:** las dos apps abiertas a la vez, con ventanas de 960 × 1032 a la vista. Es el promedio de entre 40 segundos y un minuto.
+- **Memoria:** la privada de todos los procesos de cada app, la misma que muestra el Administrador de tareas. Con la memoria reservada, la diferencia con música baja al 62 % (351 MB frente a 927 MB).
+- **Disco:** solo los programas, sin la música guardada en caché.
+- **Procesador:** no lo comparamos, porque las dos usan muy poco y varía de un momento a otro.
+
+En tu PC las cifras pueden cambiar.
+</details>
+
 ## Qué puedes hacer
 
 - **Escuchar tu Spotify** sin tener la app oficial instalada ni abierta en segundo plano.

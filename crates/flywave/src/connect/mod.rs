@@ -808,7 +808,34 @@ enum Request {
     },
 }
 
+/// The player on this computer, when it takes commands itself.
+type Near = Option<(String, crate::soloist::Control)>;
+
+fn dispatch(
+    commands: &tokio::sync::mpsc::UnboundedSender<Request>,
+    near: &Near,
+    target: &str,
+    command: Value,
+) {
+    let far: Box<dyn FnOnce() + Send> = {
+        let (commands, command) = (commands.clone(), command.clone());
+        let target = target.to_owned();
+        Box::new(move || {
+            let _ = commands.send(Request::Command { target, command });
+        })
+    };
+    match near.as_ref().filter(|(id, _)| id == target) {
+        Some((_, control)) => {
+            if let Err(far) = control.send(&command, far) {
+                far();
+            }
+        }
+        None => far(),
+    }
+}
+
 pub struct Receiver {
+    near: Near,
     enabled: watch::Sender<bool>,
     commands: tokio::sync::mpsc::UnboundedSender<Request>,
     state: watch::Receiver<ConnectState>,
@@ -822,6 +849,7 @@ pub struct Keys {
     pub playing: bool,
     duration_ms: u64,
     commands: tokio::sync::mpsc::UnboundedSender<Request>,
+    near: Near,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -843,10 +871,7 @@ impl Keys {
         self.request(json!({"endpoint": "seek_to", "value": ms, "position": ms}));
     }
     fn request(&self, command: Value) {
-        let _ = self.commands.send(Request::Command {
-            target: self.target.clone(),
-            command,
-        });
+        dispatch(&self.commands, &self.near, &self.target, command);
     }
 }
 
@@ -1058,6 +1083,7 @@ impl Receiver {
         });
         Self {
             enabled,
+            near: None,
             commands,
             state,
             seen: false,
@@ -1104,10 +1130,11 @@ impl Receiver {
         if target.is_empty() {
             return;
         }
-        let _ = self.commands.send(Request::Command {
-            target: target.into(),
-            command,
-        });
+        dispatch(&self.commands, &self.near, target, command);
+    }
+    /// Says which device is the player on this computer.
+    pub fn set_near(&mut self, near: Option<(&str, crate::soloist::Control)>) {
+        self.near = near.map(|(id, control)| (id.to_owned(), control));
     }
     pub fn refresh(&self) {
         let _ = self.commands.send(Request::Refresh);
@@ -1150,6 +1177,7 @@ impl Receiver {
             playing,
             duration_ms,
             commands: self.commands.clone(),
+            near: self.near.clone(),
         }
     }
     pub fn set_shuffle(&self, target: &str, on: bool) {

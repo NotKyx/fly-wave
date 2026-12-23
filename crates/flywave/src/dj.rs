@@ -9,6 +9,7 @@ const BLUE: Color = Color::hex(0x2860ba);
 const DEEP: Color = Color::hex(0x153f82);
 const PICK: &str = "Let DJ pick";
 const SEND_TIME: f64 = 0.48;
+/// Suggestions for when Spotify does not tell what the listener plays.
 const SUGGESTIONS: &[&str] = &[
     "Melodic techno for a morning workout",
     "Play my old favorites",
@@ -16,10 +17,102 @@ const SUGGESTIONS: &[&str] = &[
     "Find new artists I might like",
     "Chill jazz for cooking",
 ];
+/// How long the suggestions stay as they are, in seconds.
+const SUGGESTIONS_AGE: f64 = 600.;
+/// About eighty sets: more than a day of the DJ.
+const HEARD_LIMIT: usize = 400;
+/// The DJ makes another programme every day.
+const PLACE_AGE: u64 = 12 * 3600;
+
+/// Requests in the listener's words, from their artists, the favorite first.
+/// `turn` gives others each time, always beginning with one of the first three.
+///
+/// The DJ takes the words literally: "energy for the afternoon, with X" plays X
+/// in turns with any energetic song, so they ask for songs like those of X.
+fn suggestions(artists: &[String], hour: u32, turn: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if !artists.is_empty() {
+        let a = |i: usize| artists[(turn % 3 + i) % artists.len()].as_str();
+        let moment = match hour {
+            5..=11 => "Happy songs like the ones by {artist}",
+            12..=18 => "Upbeat songs like the ones by {artist}",
+            19..=23 => "Party songs like the ones by {artist}",
+            _ => "Calm songs like the ones by {artist}",
+        };
+        out.push(tf(moment, &[("artist", a(0))]));
+        if artists.len() > 2 {
+            out.push(tf("Mix hits by {a} and {b}", &[("a", a(1)), ("b", a(2))]));
+        }
+        out.push(tf("Something like {artist}", &[("artist", a(3))]));
+        out.push(tf("New artists similar to {artist}", &[("artist", a(4))]));
+        if artists.len() > 6 {
+            out.push(tf("Mix hits by {a} and {b}", &[("a", a(5)), ("b", a(6))]));
+        }
+        out.push(tr("Play my old favorites").to_owned());
+        out.push(tr("Find new artists I might like").to_owned());
+    } else {
+        out.extend(SUGGESTIONS.iter().map(|s| tr(s).to_owned()));
+    }
+    out
+}
+
+/// The hour on the listener's clock.
+pub fn local_hour() -> u32 {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(time: *mut [u16; 8]);
+        }
+        let mut time = [0u16; 8];
+        // SAFETY: SYSTEMTIME is eight 16-bit numbers; the fifth is the hour.
+        unsafe { GetLocalTime(&mut time) };
+        u32::from(time[4])
+    }
+    #[cfg(not(windows))]
+    {
+        (unix_now() / 3600 % 24) as u32
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Why the DJ begins another set, which decides its words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Turn {
+    /// Nothing of the DJ was playing.
+    Start,
+    /// The listener wants something else.
+    Jump,
+    /// The set before is over.
+    Follow,
+}
+
+/// What the DJ says after the last song.
+fn ending(tracks: &[Track]) -> Option<Track> {
+    tracks.last().filter(|t| t.narration.is_some()).cloned()
+}
+
+/// What the DJ says before a set.
+fn words(turn: Turn, farewell: Option<Track>, page: &dj::Page) -> Vec<Track> {
+    let intro = page.tracks.iter().take_while(|t| t.narration.is_some());
+    match (turn, &page.jump) {
+        (Turn::Jump, Some(jump)) => vec![jump.clone()],
+        (Turn::Follow, _) => farewell.into_iter().chain(intro.cloned()).collect(),
+        _ => intro.cloned().collect(),
+    }
+}
 
 struct Job {
     rx: mpsc::Receiver<Result<dj::Page, &'static str>>,
     append: bool,
+    /// A set of the DJ's programme for Soloist. With `append` it only waits
+    /// until the one that plays is over.
+    set: bool,
     revision: u64,
     task: tokio::task::JoinHandle<()>,
 }
@@ -98,7 +191,24 @@ pub struct PanelState {
     feed_at: f64,
     last_clip: String,
     suggestion: usize,
+    /// The artists on the listener's profile and the credits of their last songs.
+    tastes: (Vec<(String, String)>, Vec<String>),
+    /// How many liked songs the suggestions were made with.
+    liked: usize,
+    suggestions: Vec<String>,
+    /// When the suggestions were made; before that there are none.
+    suggested_at: Option<f64>,
     intro: Option<Intro>,
+    /// The next set, ready to begin at once.
+    ready: Option<dj::Page>,
+    turn: Turn,
+    /// What the DJ says when the set that plays is over.
+    farewell: Option<Track>,
+    /// Not before this is the next set asked for again.
+    retry_at: Option<Instant>,
+    /// A set could not be loaded and is being asked for again.
+    retried: bool,
+    clock: f64,
 }
 
 impl Default for PanelState {
@@ -124,7 +234,17 @@ impl Default for PanelState {
             feed_at: -1.,
             last_clip: String::new(),
             suggestion: 0,
+            tastes: Default::default(),
+            liked: 0,
+            suggestions: Vec::new(),
+            suggested_at: None,
             intro: None,
+            ready: None,
+            turn: Turn::Start,
+            farewell: None,
+            retry_at: None,
+            retried: false,
+            clock: 0.,
         }
     }
 }
@@ -144,6 +264,7 @@ impl PanelState {
         }
         self.job = None;
         self.intro = None;
+        self.farewell = None;
         self.applying = None;
         self.next = None;
         self.refill_for = None;
@@ -154,6 +275,14 @@ impl PanelState {
     /// Whether the DJ answers a request in its voice, before the songs.
     pub fn introducing(&self) -> bool {
         self.intro.as_ref().is_some_and(|i| i.begun)
+    }
+    #[cfg(test)]
+    pub fn suggested(&self) -> &[String] {
+        &self.suggestions
+    }
+    #[cfg(test)]
+    pub fn tasted(&self) -> bool {
+        !self.tastes.0.is_empty()
     }
     #[cfg(test)]
     pub fn said(&self) -> &str {
@@ -167,7 +296,7 @@ impl PanelState {
     }
     /// The songs of a request are over and the DJ chooses again.
     pub fn request_done(&mut self) {
-        if self.job.is_none() {
+        if !self.waiting() {
             self.prompt.clear();
             self.old_prompt = None;
             self.feed = Feed::Line(tr("Your set is ready.").into());
@@ -214,6 +343,45 @@ mod tests {
         assert!(panel.old_prompt.is_none());
         assert_eq!(panel.prompt, "Late night jazz");
         assert_eq!(panel.prompt_at, 2.1);
+    }
+
+    #[test]
+    fn suggestions_come_from_what_the_listener_plays() {
+        let artists: Vec<String> = ["A1", "B2", "C3", "D4", "E5", "F6", "G7"].map(Into::into).into();
+        let night = suggestions(&artists, 2, 0);
+        assert_eq!(night[0], "Calm songs like the ones by A1");
+        assert_eq!(night[1], "Mix hits by B2 and C3");
+        assert_ne!(night[0], suggestions(&artists, 9, 0)[0]);
+        assert_ne!(night, suggestions(&artists, 2, 1));
+        assert!(night.iter().all(|s| s.chars().count() <= 500 && !s.contains('{')));
+        // One artist is not mixed with itself.
+        assert!(suggestions(&artists[..1], 9, 5).iter().all(|s| !s.starts_with("Mix")));
+        assert_eq!(suggestions(&[], 9, 3), SUGGESTIONS);
+        assert!(local_hour() < 24);
+    }
+
+    #[test]
+    fn the_dj_says_what_fits_the_moment() {
+        let say = |uri: &str| Track {
+            uri: uri.into(),
+            narration: Some(dj::Clip::from_mp3(Vec::new(), uri.into())),
+            ..Default::default()
+        };
+        let song = Track { uri: "song".into(), ..Default::default() };
+        let mut page = dj::Page {
+            tracks: vec![say("hello"), say("intro"), song, say("outro")],
+            next: None,
+            missed_voice: false,
+            jump: Some(say("jump")),
+        };
+        let said = |turn, page: &dj::Page| {
+            words(turn, Some(say("bye")), page).iter().map(|t| t.uri.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(said(Turn::Start, &page), ["hello", "intro"]);
+        assert_eq!(said(Turn::Jump, &page), ["jump"]);
+        assert_eq!(said(Turn::Follow, &page), ["bye", "hello", "intro"]);
+        page.jump = None;
+        assert_eq!(said(Turn::Jump, &page), ["hello", "intro"]);
     }
 
     #[test]
@@ -285,16 +453,17 @@ impl Desk {
             self.dj.advance_from = None;
             self.dj_intro_stop();
             if prompt.is_none() && self.hosted() {
-                self.dj.job = None;
-                self.dj.next = None;
-                self.dj_hosted_pick();
-                self.dj
-                    .show_feed(ctx.time, Feed::Line(tr("Your set is ready.").into()));
+                self.dj.clock = ctx.time;
+                self.v.started = true;
+                // Also while the DJ speaks or its song is on the way.
+                let on = self.audio.context_uri == URI && self.audio.now_playing.is_some();
+                self.dj_turn(if on { Turn::Jump } else { Turn::Start });
                 return;
             }
         }
         let api = self.jobs.api.clone();
         let market = self.v.market.clone();
+        let heard = self.extra.dj_heard.clone();
         let (tx, rx) = mpsc::channel();
         let mut early = None;
         if self.hosted() && prompt.is_some() && !self.extra.skip_dj_speech {
@@ -316,7 +485,7 @@ impl Desk {
                 } else if let Some(q) = prompt {
                     dj::request(&api, &market, &q, early).await
                 } else {
-                    dj::start(&api).await
+                    dj::pick(&api, None, &heard, true).await
                 }
             })
             .await
@@ -330,28 +499,216 @@ impl Desk {
         self.dj.job = Some(Job {
             rx,
             append: more,
+            set: false,
             revision,
             task,
         });
     }
 
-    /// The DJ in Soloist runs its own programme, voice included. Only written
-    /// requests come through the app, which says the DJ's answer and then sends
-    /// their songs as a list. `ctx` is missing while the window is hidden.
+    /// Begins another set of the DJ's programme in Soloist.
+    fn dj_turn(&mut self, turn: Turn) {
+        let time = self.dj.clock;
+        self.dj.turn = turn;
+        self.dj.retried = false;
+        self.dj_note_programme();
+        self.dj.next = None;
+        if let Some(page) = self.dj.ready.take() {
+            self.dj.job = None;
+            self.dj_play_set(page, time);
+            return;
+        }
+        self.dj.show_feed(time, Feed::Thinking);
+        match self.dj.job.as_mut().filter(|j| j.set) {
+            // It was on its way already.
+            Some(job) => job.append = false,
+            None => self.dj_ask_set(false),
+        }
+    }
+    fn dj_ask_set(&mut self, ahead: bool) {
+        let api = self.jobs.api.clone();
+        let heard = self.extra.dj_heard.clone();
+        let (place, at) = &self.extra.dj_place;
+        let fresh = unix_now().saturating_sub(*at) < PLACE_AGE;
+        let from = fresh.then(|| dj::Cursor::at(place)).flatten();
+        let greet = !ahead && self.dj.turn == Turn::Start;
+        let jobs = self.jobs.clone();
+        let (tx, rx) = mpsc::channel();
+        let task = tokio::spawn(async move {
+            let wait = Duration::from_secs(40);
+            let find = async {
+                let mut heard = heard;
+                if heard.is_empty() {
+                    // The first time here: what played elsewhere counts too.
+                    let recents = load_recents(&Pathfinder::new(jobs.api.clone()), 0, 50).await;
+                    heard = recents.map(|r| r.items).unwrap_or_default().into_iter()
+                        .map(|i| i.uri)
+                        .collect();
+                }
+                dj::pick(&api, from, &heard, greet).await
+            };
+            let result = tokio::time::timeout(wait, find)
+                .await
+                .unwrap_or(Err("Spotify DJ timed out. Try again."));
+            let _ = tx.send(result);
+        });
+        self.dj.job = Some(Job {
+            rx,
+            append: ahead,
+            set: true,
+            revision: 0,
+            task,
+        });
+    }
+    /// Says the words of a set and then plays its songs.
+    fn dj_play_set(&mut self, page: dj::Page, time: f64) {
+        self.dj_heard(&page.tracks);
+        let name = page.tracks.iter().find(|t| t.narration.is_some());
+        let name = name.map_or("", |t| t.artist_names.as_str());
+        if !matches!(name, "" | "DJ" | "Spotify DJ") {
+            self.extra.dj_name = name.to_owned();
+        }
+        let place = page.next.as_ref().and_then(|c| c.place());
+        self.extra.dj_place = (place.unwrap_or_default().to_owned(), unix_now());
+        self.save();
+        let farewell = std::mem::replace(&mut self.dj.farewell, ending(&page.tracks));
+        let voices = words(self.dj.turn, farewell, &page);
+        if self.extra.skip_dj_speech || voices.is_empty() {
+            let text = voices.last().and_then(|t| t.narration.as_ref());
+            let text = text.map_or_else(|| tr("Your set is ready.").into(), |c| c.text.to_string());
+            self.dj.show_feed(time, Feed::Line(text));
+            self.dj_hosted_request(&page.tracks);
+            return;
+        }
+        self.dj.intro = Some(Intro {
+            early: mpsc::channel().1,
+            voices: voices.into(),
+            clip: None,
+            songs: Some(page.tracks),
+            begun: false,
+            skipped: false,
+        });
+        // Now, so that there is no moment in which nothing is about to play.
+        self.dj_intro_tick(time);
+    }
+    /// Remembers the songs of the DJ's programme, so that it does not repeat.
+    fn dj_heard(&mut self, tracks: &[Track]) {
+        let songs = tracks.iter().filter(|t| t.narration.is_none());
+        self.dj_heard_uris(songs.map(|t| t.uri.clone()).collect());
+    }
+    /// The same for a programme this app did not start, as from the phone: what
+    /// played, and the rest of the set that plays.
+    fn dj_note_programme(&mut self) {
+        let Some(cluster) = self.v.connect.cluster.as_ref() else { return };
+        let p = &cluster.player;
+        if p.context_uri != URI {
+            return;
+        }
+        let spoken = |t: &&connect::RemoteTrackView| hosted::narration(&t.metadata, &t.uri);
+        let rest = p.next.iter().take_while(|t| !spoken(t));
+        let played = p.prev.iter().chain([&p.track]).filter(|t| !spoken(t));
+        let songs = played.chain(rest).map(|t| t.uri.clone());
+        let songs = songs.filter(|u| u.starts_with("spotify:track:")).collect();
+        self.dj_heard_uris(songs);
+    }
+    fn dj_heard_uris(&mut self, songs: Vec<String>) {
+        let heard = &mut self.extra.dj_heard;
+        for uri in songs {
+            heard.retain(|u| *u != uri);
+            heard.push(uri);
+        }
+        let extra = heard.len().saturating_sub(HEARD_LIMIT);
+        heard.drain(..extra);
+    }
+    /// The set that plays is over: the DJ goes on by itself.
+    pub fn dj_follow(&mut self, skipped: bool) {
+        self.dj.request_done();
+        if skipped {
+            self.dj.farewell = None;
+        }
+        self.dj_turn(Turn::Follow);
+    }
+    /// Gets the next set while this one plays, to begin it without a wait.
+    fn dj_look_ahead(&mut self) {
+        let quiet = self.dj.job.is_none() && self.dj.intro.is_none() && self.v.starting.is_none();
+        if quiet
+            && self.dj.ready.is_none()
+            && self.playing_here()
+            && self.dj_hosted_list()
+            && self.dj.retry_at.is_none_or(|t| Instant::now() >= t)
+        {
+            self.dj_ask_set(true);
+        }
+    }
+
+    fn dj_greeting(&self) -> String {
+        let greeting = tr("DJ X here. What can I play for you?");
+        match self.extra.dj_name.as_str() {
+            "" => greeting.to_owned(),
+            name => greeting.replace("DJ X", name),
+        }
+    }
+    /// Whether the panel still shows only its greeting.
+    pub fn dj_greeted(&self) -> bool {
+        matches!(&self.dj.feed, Feed::Line(line) if line == tr("DJ X here. What can I play for you?")
+            || *line == self.dj_greeting())
+    }
+    /// Says the greeting and the suggestions in the language chosen now.
+    pub fn dj_translate(&mut self, greeted: bool) {
+        if greeted {
+            self.dj.feed = Feed::Line(self.dj_greeting());
+        }
+        self.dj.suggestions.clear();
+    }
+    /// What the listener plays, for the suggestions.
+    pub fn dj_tastes(&mut self, artists: Vec<(String, String)>, songs: Vec<String>) {
+        self.dj.tastes = (artists, songs);
+        self.dj.suggestions.clear();
+    }
+    fn dj_suggest(&mut self, now: f64) {
+        if self.dj.suggested_at.is_none_or(|t| now - t > SUGGESTIONS_AGE) {
+            // At first they were asked for when the app opened.
+            if self.dj.suggested_at.is_some() || self.dj.tastes.0.is_empty() {
+                self.jobs.tastes();
+            }
+            self.dj.suggested_at = Some(now);
+            self.dj.suggestions.clear();
+        }
+        let page = self.pages.get(&Route::item(LIKED)).cloned();
+        let liked: &[Track] = match page.as_deref() {
+            Some(Page::List(l)) => &l.tracks,
+            _ => &[],
+        };
+        // The liked songs can arrive after the panel opened.
+        if self.dj.suggestions.is_empty() || self.dj.liked == 0 && !liked.is_empty() {
+            let mut artists = worker::favorites(liked, &self.dj.tastes.0, &self.dj.tastes.1);
+            artists.retain(|(_, uri)| !self.artist_blocked(uri));
+            let names: Vec<String> = artists.into_iter().map(|(name, _)| name).collect();
+            let turn = (unix_now() / SUGGESTIONS_AGE as u64) as usize;
+            self.dj.liked = liked.len();
+            self.dj.suggestions = suggestions(&names, local_hour(), turn);
+            self.dj.suggestion = 0;
+        }
+    }
+
+    /// Soloist always starts the DJ's programme from the top, the same songs all
+    /// day. So the app goes through it, set by set: it says the DJ's words and
+    /// then sends the songs as a list, the same as for a written request. `ctx`
+    /// is missing while the window is hidden.
     pub fn dj_hosted_tick(&mut self, ctx: Option<&mut Context>) {
         if !self.hosted() {
             return;
         }
         let time = ctx.as_ref().map_or(self.dj.feed_at, |c| c.time);
+        self.dj.clock = time;
         self.v.empty_next_serial = self.local.empty_next_serial;
         let greeting = tr("DJ X here. What can I play for you?");
         if !self.extra.dj_name.is_empty() && self.dj.feed == Feed::Line(greeting.to_owned()) {
-            let named = greeting.replace("DJ X", &self.extra.dj_name);
-            self.dj.feed = Feed::Line(named);
+            self.dj.feed = Feed::Line(self.dj_greeting());
         }
         self.dj_hosted_poll();
         self.dj_answer(ctx, time);
         self.dj_intro_tick(time);
+        self.dj_look_ahead();
     }
     fn dj_answer(&mut self, ctx: Option<&mut Context>, time: f64) {
         let Some(job) = &self.dj.job else { return };
@@ -360,10 +717,28 @@ impl Desk {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Err(tr("DJ stopped responding. Try again.")),
         };
+        let (set, ahead) = (job.set, job.append);
         self.dj.job = None;
+        self.dj.retry_at = None;
         match result {
+            Ok(page) if ahead => self.dj.ready = Some(page),
+            Ok(page) if set => self.dj_play_set(page, time),
+            Err(_) if ahead => {
+                self.dj.retry_at = Some(Instant::now() + Duration::from_secs(30));
+            }
+            Err(e) if set && e != dj::UNAVAILABLE && !self.dj.retried => {
+                self.dj.retried = true;
+                self.dj_ask_set(false);
+            }
+            Err(e) if set && e != dj::UNAVAILABLE => {
+                // Better the programme from its top than silence.
+                self.dj
+                    .show_feed(time, Feed::Line(tr("Your set is ready.").into()));
+                self.dj_hosted_programme();
+            }
             Ok(page) => {
                 self.dj.next = None;
+                self.dj.farewell = ending(&page.tracks);
                 if let Some(intro) = self.dj.intro.as_mut() {
                     intro.voices.extend(intro.early.try_iter());
                     let words = page.tracks.iter().take_while(|t| t.narration.is_some());
@@ -553,6 +928,7 @@ impl Desk {
             self.dj.job = None;
             match result {
                 Ok(mut page) => {
+                    self.dj_heard(&page.tracks);
                     for track in page.tracks.iter_mut().filter(|t| t.narration.is_some()) {
                         track.title = tr("DJ is speaking").into();
                     }
@@ -1050,6 +1426,7 @@ impl Desk {
         }
     }
     fn dj_actions(&mut self, ui: &mut Ui, a: Rect, speaking: bool) {
+        self.dj_suggest(ui.ctx.time);
         let first = sub(a, 0., 0., 121., a.height());
         let skip = speaking && !self.extra.skip_dj_speech;
         let label = if skip { tr("Skip speech") } else { tr(PICK) };
@@ -1085,12 +1462,11 @@ impl Desk {
             tr("More requests"),
             false,
         ) {
-            self.dj.suggestion = (self.dj.suggestion + 1) % SUGGESTIONS.len();
+            self.dj.suggestion = (self.dj.suggestion + 1) % self.dj.suggestions.len();
         }
         let card = sub(a, 131., 0., a.width() - 170., a.height());
-        let raw = SUGGESTIONS[self.dj.suggestion];
-        let query = tr(raw);
-        let (r, h) = hit(ui, ("suggestion", self.dj.suggestion), card, query);
+        let query = self.dj.suggestions[self.dj.suggestion].clone();
+        let (r, h) = hit(ui, ("suggestion", self.dj.suggestion), card, &query);
         let ease = ui.ctx.animate_bool(
             ui.make_id(("suggest", self.dj.suggestion)),
             true,
@@ -1100,7 +1476,7 @@ impl Desk {
         ui.painter()
             .stroke(card, wing(16.), 1., Color::white(0.24 + h * 0.16));
         let layout = ui.layout_text(
-            query,
+            &query,
             &TextStyle::new(15.)
                 .weight(Weight::Medium)
                 .wrap(card.width() - 28.),
@@ -1114,7 +1490,9 @@ impl Desk {
             ICE,
         );
         if r.clicked() && !self.dj.waiting() {
-            self.dj_load(ui.ctx, false, Some(raw.into()))
+            self.dj_load(ui.ctx, false, Some(query));
+            // This one is asked for: offer another.
+            self.dj.suggestion = (self.dj.suggestion + 1) % self.dj.suggestions.len();
         }
     }
     fn dj_input(&mut self, ui: &mut Ui, a: Rect, button: Rect) {
@@ -1124,19 +1502,36 @@ impl Desk {
             && !busy
             && ui.ctx.input.key(Key::Enter)
             && ui.ctx.input.preedit.is_none();
-        ui.painter().fill(a, Corner::Capsule, DEEP.fade(0.96));
-        let height = ui.ctx.theme.control_height;
-        let field = sub(a, 7., (a.height() - height) * 0.5, a.width() - 61., height);
-        let accent = ui.ctx.theme.accent;
+        // One shape holds the text and the button, and all of it takes clicks.
+        let on = |ui: &mut Ui, what: &str, now: bool| {
+            let id = ui.make_id(("bar", what));
+            ui.ctx.animate_bool(id, now, Tuning::new(0.2, 1.)).clamp(0., 1.)
+        };
+        let over = ui.ctx.input.pointer.is_some_and(|p| a.contains(p));
+        let hover = on(ui, "hover", over && self.dj.open);
+        let focus = on(ui, "focus", self.dj.editing);
+        ui.painter()
+            .fill(a, Corner::Capsule, DEEP.lerp(BLUE, 0.16 * hover * (1. - focus)).fade(0.96));
+        ui.painter().stroke(
+            a,
+            Corner::Capsule,
+            1. + 0.5 * focus,
+            ICE.fade(0.14 + 0.1 * hover).lerp(MINT.fade(0.75), focus),
+        );
+        let field = sub(a, 8., 0., button.left() - a.left() - 14., a.height());
+        let (accent, height) = (ui.ctx.theme.accent, ui.ctx.theme.control_height);
         ui.ctx.theme.accent = MINT;
+        ui.ctx.theme.control_height = field.height();
         let r = ui.in_rect("prompt", field, |ui| {
             ui.add(
                 TextEdit::new(&mut self.dj.draft)
                     .hint(tr("Ask DJ for music…"))
-                    .width(field.width()),
+                    .width(field.width())
+                    .bare(),
             )
         });
         ui.ctx.theme.accent = accent;
+        ui.ctx.theme.control_height = height;
         self.dj.editing = self.dj.open && r.focused;
         let ready = !busy && !self.dj.draft.trim().is_empty();
         let t = ui
@@ -1167,7 +1562,7 @@ impl Desk {
                 .arc(c, 9.5, 2.4, spin, 1.85, MINT, Color::hex(0xc1e7ff));
         } else {
             ui.painter()
-                .fill(b, Corner::Capsule, Color::white(0.18).lerp(MINT, t));
+                .fill(b, Corner::Capsule, Color::white(0.1 + 0.06 * h).lerp(MINT, t));
             ui.painter().icon(
                 b.center(),
                 21. + h * t,
@@ -1200,8 +1595,14 @@ fn draw_prompt(ui: &mut Ui, area: Rect, s: &str, origin: Vec2, t: f32, alpha: f3
     if alpha <= 0.002 || area.width() < 1. {
         return;
     }
-    let style = TextStyle::new(15.).weight(Weight::Medium);
-    let layout = ui.layout_text(s, &style);
+    // A long request gets smaller letters before it is cut.
+    let room = area.width() - 42. - 30.;
+    let mut size = 15.;
+    let mut layout = ui.layout_text(s, &TextStyle::new(size).weight(Weight::Medium));
+    while layout.size.x > room && size > 12.5 {
+        size -= 0.5;
+        layout = ui.layout_text(s, &TextStyle::new(size).weight(Weight::Medium));
+    }
     let width = (layout.size.x.ceil() + 30.).clamp(44., area.width() - 42.);
     let rise = 1. - (1. - smoothstep(0., 0.84, t)).powi(2);
     let open = smoothstep(0.24, 0.81, t);
@@ -1246,7 +1647,7 @@ fn draw_prompt(ui: &mut Ui, area: Rect, s: &str, origin: Vec2, t: f32, alpha: f3
         ui,
         rect(right - width + 15., y - 18., width - 30., 36.),
         s,
-        15.,
+        size,
         Weight::Medium,
         WHITE,
     );

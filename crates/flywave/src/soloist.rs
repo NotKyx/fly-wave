@@ -12,9 +12,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -77,6 +77,128 @@ pub struct Status {
     /// Whether Soloist itself says that it is the active device.
     pub active: bool,
     pub sound: Sound,
+    /// The process that plays, while there is one.
+    pub pid: Option<u32>,
+    /// What Soloist says about the sound of this song.
+    pub format: String,
+    /// Where the song is, from the player itself.
+    pub spot: Option<Spot>,
+}
+
+/// A place in a song and the moment it was there, to count on from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spot {
+    pub uri: String,
+    position_ms: f64,
+    at_ms: u64,
+    speed: f64,
+}
+
+impl Spot {
+    pub fn position_at(&self, now_ms: u64) -> u64 {
+        let gone = now_ms.saturating_sub(self.at_ms) as f64;
+        (self.position_ms + gone * self.speed).max(0.) as u64
+    }
+    fn stop_or_go(&mut self, speed: f64, now_ms: u64) {
+        self.position_ms = self.position_at(now_ms) as f64;
+        (self.at_ms, self.speed) = (now_ms, speed);
+    }
+}
+
+/// Lets the thread that listens to the player show a change at once.
+static SCREEN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+pub fn on_change(show: impl Fn() + Send + Sync + 'static) {
+    let _ = SCREEN.set(Box::new(show));
+}
+
+/// Sends a command, or does something else when the player did not take it.
+type Direct = (serde_json::Value, Box<dyn FnOnce() + Send>);
+
+/// Controls the player inside this computer, in less than a millisecond,
+/// instead of through Spotify's servers and back.
+#[derive(Clone)]
+pub struct Control(Sender<Direct>);
+
+impl Control {
+    fn spawn(port: Arc<AtomicU16>) -> Self {
+        let (tx, rx) = mpsc::channel::<Direct>();
+        std::thread::spawn(move || {
+            for (command, otherwise) in rx {
+                if !deliver(port.load(Ordering::Acquire), &command) {
+                    otherwise();
+                }
+            }
+        });
+        Self(tx)
+    }
+    /// `command` is one for Spotify's servers. Hands back `otherwise` when the
+    /// player has no such command of its own.
+    pub fn send(
+        &self,
+        command: &serde_json::Value,
+        otherwise: Box<dyn FnOnce() + Send>,
+    ) -> std::result::Result<(), Box<dyn FnOnce() + Send>> {
+        match own_command(command) {
+            Some(own) => self.0.send((own, otherwise)).map_err(|e| e.0 .1),
+            None => Err(otherwise),
+        }
+    }
+}
+
+fn own_command(command: &serde_json::Value) -> Option<serde_json::Value> {
+    let value = &command["value"];
+    let (name, field) = match command["endpoint"].as_str()? {
+        "pause" => ("pause", None),
+        "resume" => ("play", None),
+        "skip_prev" => ("skip_prev", None),
+        // To a certain song only the servers know how.
+        "skip_next" if command["track"].is_null() => ("skip_next", None),
+        "seek_to" => ("seek", Some("position_ms")),
+        "set_shuffling_context" => ("set_shuffle", Some("enabled")),
+        "set_repeating_context" => ("set_repeat_context", Some("enabled")),
+        "set_repeating_track" => ("set_repeat_track", Some("enabled")),
+        _ => return None,
+    };
+    let mut own = serde_json::json!({"type": "command", "command": name});
+    if let Some(field) = field {
+        own[field] = value.clone();
+    }
+    Some(own)
+}
+
+/// Whether the player took the command. One that was sent and not answered
+/// counts as taken: sending it twice would skip two songs.
+fn deliver(port: u16, command: &serde_json::Value) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let wait = Duration::from_millis(400);
+    let Ok(stream) = TcpStream::connect_timeout(&address, wait) else {
+        return false;
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(wait));
+    let Ok((mut socket, _)) = tungstenite::client(format!("ws://127.0.0.1:{port}/"), stream) else {
+        return false;
+    };
+    if !tell(&mut socket, command.clone()) {
+        return false;
+    }
+    let sent = Instant::now();
+    while sent.elapsed() < wait {
+        let Ok(Message::Text(text)) = socket.read() else {
+            break;
+        };
+        let answer = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+        match answer["type"].as_str() {
+            Some("command_result") => break,
+            Some("error") => return false,
+            _ => {}
+        }
+    }
+    let _ = socket.close(None);
+    true
 }
 
 impl Status {
@@ -89,15 +211,23 @@ impl Status {
 pub struct Config {
     pub on: bool,
     pub quality: AudioQuality,
+    pub lossless: bool,
+    /// Every song at a similar level. Unset leaves what the account has.
+    pub normalize: Option<bool>,
     pub output: Option<String>,
     pub volume: f32,
+    pub cache_mb: u64,
 }
 
 impl Config {
     /// Whether a running player has to start again. Volume is only the level
-    /// it starts at.
+    /// it starts at, and the size of the cache can wait for the next time.
     fn restarts(&self, other: &Self) -> bool {
-        self.on != other.on || self.quality != other.quality || self.output != other.output
+        self.on != other.on
+            || self.quality != other.quality
+            || self.lossless != other.lossless
+            || self.normalize != other.normalize
+            || self.output != other.output
     }
 }
 
@@ -105,6 +235,7 @@ enum Order {
     Configure(Config),
     Key(String),
     Retry,
+    ClearCache,
     Forget,
     Stop,
 }
@@ -154,6 +285,14 @@ pub struct Soloist {
     orders: Sender<Order>,
     status: Arc<Mutex<Status>>,
     stopped: Arc<AtomicBool>,
+    control: Control,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 fn now() -> u64 {
@@ -165,6 +304,11 @@ fn now() -> u64 {
 
 fn root() -> PathBuf {
     flywave_core::user_data::data_dir().join("soloist")
+}
+
+/// Songs kept by Soloist. The pairing is elsewhere, in its data.
+pub fn cache_dir() -> PathBuf {
+    root().join("cache")
 }
 
 fn has_key(data: &Path) -> bool {
@@ -201,7 +345,9 @@ impl Soloist {
         let (orders, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let stopped = Arc::new(AtomicBool::new(false));
+        let port = Arc::new(AtomicU16::new(0));
         let runner = Runner {
+            port: port.clone(),
             root,
             account: account.to_owned(),
             status: status.clone(),
@@ -227,7 +373,11 @@ impl Soloist {
             orders,
             status,
             stopped,
+            control: Control::spawn(port),
         }
+    }
+    pub fn control(&self) -> Control {
+        self.control.clone()
     }
 
     pub fn status(&self) -> Status {
@@ -246,6 +396,7 @@ impl Soloist {
             expires: now() + 89 * DAY,
             active: playing,
             sound: if playing { Sound::Playing } else { Sound::Idle },
+            ..Default::default()
         };
     }
     /// Asks Soloist to go quiet and stop being the active device.
@@ -277,6 +428,10 @@ impl Soloist {
     }
     pub fn retry(&self) {
         let _ = self.orders.send(Order::Retry);
+    }
+    /// Removes the songs it keeps. It starts again if it was running.
+    pub fn clear_cache(&self) {
+        let _ = self.orders.send(Order::ClearCache);
     }
     /// Signing out also removes the key and the pairing.
     pub fn forget(&self) {
@@ -455,8 +610,29 @@ fn quality_level(quality: AudioQuality) -> Option<u8> {
     }
 }
 
+/// How Soloist names the tiers of its settings: 96, 160 and 320 kbps.
+fn format_name(quality: &serde_json::Value) -> String {
+    match quality["tier"].as_str() {
+        Some("lossless") => match quality["source_bit_depth"].as_u64() {
+            Some(bits) => format!("FLAC {bits}-bit"),
+            None => "FLAC".into(),
+        },
+        Some("very_high") => "320 kbps".into(),
+        Some("high") => "160 kbps".into(),
+        Some("normal") => "96 kbps".into(),
+        Some("low") => "24 kbps".into(),
+        _ => String::new(),
+    }
+}
+
+/// Whether this version has `--volume-normalization`.
+fn normalizes(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 1)
+}
+
 /// `text` with the streaming quality set, and every other line unchanged.
-fn with_quality(text: &str, quality: AudioQuality) -> String {
+fn with_quality(text: &str, quality: Option<u8>) -> String {
     const KEYS: [&str; 2] = [
         "audio.play_bitrate_enumeration",
         "audio.play_bitrate_non_metered_enumeration",
@@ -470,7 +646,7 @@ fn with_quality(text: &str, quality: AudioQuality) -> String {
         .filter(|line| !ours(line))
         .flat_map(|line| [line, "\n"])
         .collect();
-    if let Some(level) = quality_level(quality) {
+    if let Some(level) = quality {
         for key in KEYS {
             out.push_str(&format!("{key}={level}\n"));
         }
@@ -479,7 +655,7 @@ fn with_quality(text: &str, quality: AudioQuality) -> String {
 }
 
 /// Soloist has no option for quality: it reads it from its settings files.
-fn apply_quality(data: &Path, quality: AudioQuality) {
+fn apply_quality(data: &Path, quality: Option<u8>) {
     let settings = data.join("settings");
     if std::fs::create_dir_all(&settings).is_err() {
         return;
@@ -607,6 +783,8 @@ enum End {
 }
 
 struct Runner {
+    /// Where the player takes commands, or zero while it takes none.
+    port: Arc<AtomicU16>,
     root: PathBuf,
     account: String,
     status: Arc<Mutex<Status>>,
@@ -710,6 +888,9 @@ impl Runner {
             Order::Key(key) if self.current().is_none() => self.waiting_key = Some(key),
             Order::Key(key) => self.take_key(&key),
             Order::Retry => {}
+            Order::ClearCache => {
+                let _ = std::fs::remove_dir_all(self.root.join("cache"));
+            }
             Order::Forget => self.forget_data(),
             Order::Stop => return false,
         }
@@ -772,6 +953,13 @@ impl Runner {
             self.set(State::Starting);
             let started = Instant::now();
             let end = self.supervise(&build);
+            self.port.store(0, Ordering::Release);
+            {
+                let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+                s.pid = None;
+                s.spot = None;
+                s.format.clear();
+            }
             if started.elapsed() > Duration::from_secs(120) {
                 crashes = 0;
             }
@@ -850,14 +1038,16 @@ impl Runner {
         for file in ["ws.port", "ws.addr"] {
             let _ = std::fs::remove_file(data.join(file));
         }
-        apply_quality(&data, self.config.quality);
+        let level = quality_level(self.config.quality);
+        apply_quality(&data, if self.config.lossless { Some(5) } else { level });
         let mut command = hidden(&build.exe);
         command
             .args(["--device-name", DEVICE_NAME])
             .args(["--integrator-name", "fly-wave"])
             // Only this computer may reach the control port: it has no password.
             .args(["--ws", "127.0.0.1:0"])
-            .args(["--cache-size", "1024"])
+            .arg("--cache-size")
+            .arg(self.config.cache_mb.clamp(128, 16384).to_string())
             .arg("--initial-volume")
             .arg(self.level().wanted.to_string())
             .arg("--data-dir")
@@ -870,6 +1060,9 @@ impl Runner {
         if let Some(output) = &self.config.output {
             let id = output.split_once(':').map_or(output.as_str(), |(_, id)| id);
             command.args(["--audio-device", id]);
+        }
+        if let Some(on) = self.config.normalize.filter(|_| normalizes(&build.version)) {
+            command.args(["--volume-normalization", if on { "normal" } else { "off" }]);
         }
         let mut child = command.spawn().ok()?;
         let refused = Arc::new(AtomicBool::new(false));
@@ -896,6 +1089,8 @@ impl Runner {
             let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
             status.active = false;
             status.sound = Sound::Idle;
+            status.spot = None;
+            status.pid = Some(process.child.id());
         }
         let data = self.data();
         let started = Instant::now();
@@ -987,6 +1182,8 @@ impl Runner {
                             signed_out = Instant::now();
                         }
                         login = Some(now);
+                        let port = link.get_ref().peer_addr().map_or(0, |a| a.port());
+                        self.port.store(if now { port } else { 0 }, Ordering::Release);
                     }
                 }
                 Ok(Message::Close(_)) => open = false,
@@ -1023,6 +1220,7 @@ impl Runner {
                 updated |= self.look_for_update(build);
             }
             if !open {
+                self.port.store(0, Ordering::Release);
                 socket = None;
                 lost += 1;
                 if lost > 3 {
@@ -1071,11 +1269,51 @@ impl Runner {
                 self.level().hear(volume.min(100) as u8);
             }
         }
+        self.hear_spot(&event);
+        if event["audio_quality"].is_object() {
+            self.status.lock().unwrap_or_else(|e| e.into_inner()).format =
+                format_name(&event["audio_quality"]);
+        }
         if let Some(active) = event["is_active"].as_bool() {
             *idle |= !active;
             self.status.lock().unwrap_or_else(|e| e.into_inner()).active = active;
         }
         login
+    }
+
+    /// Notes which song it is and where. Position updates come only when
+    /// something else than time moves it.
+    fn hear_spot(&self, event: &serde_json::Value) {
+        let kind = event["type"].as_str().unwrap_or_default();
+        if !matches!(
+            kind,
+            "playback_state" | "playback_changed" | "position_sync" | "track_changed"
+        ) {
+            return;
+        }
+        let now = now_ms();
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let playing = status.sound == Sound::Playing;
+        let spot = status.spot.get_or_insert_with(|| Spot { at_ms: now, ..Spot::default() });
+        if let Some(uri) = event["item"]["uri"].as_str() {
+            if spot.uri != uri {
+                let speed = f64::from(u8::from(playing));
+                *spot = Spot { uri: uri.into(), position_ms: 0., at_ms: now, speed };
+            }
+        }
+        let place = &event["position"];
+        if let Some(ms) = place["position_ms"].as_f64() {
+            spot.position_ms = ms;
+            // The clock is this computer's, so never ahead of now.
+            spot.at_ms = place["timestamp_ms"].as_f64().map_or(now, |t| (t as u64).min(now));
+            spot.speed = place["speed"].as_f64().unwrap_or(1.);
+        } else if event["status"].is_string() && playing != (spot.speed > 0.) {
+            spot.stop_or_go(f64::from(u8::from(playing)), now);
+        }
+        drop(status);
+        if let Some(show) = SCREEN.get() {
+            show();
+        }
     }
 
     /// Looks for a newer build once a day in the last 30 days of this one.
@@ -1178,10 +1416,24 @@ mod tests {
     #[test]
     fn quality_changes_only_its_own_lines() {
         let old = "a=1\naudio.play_bitrate_enumeration=2\nz=9\n";
-        let high = with_quality(old, AudioQuality::High);
+        let high = with_quality(old, quality_level(AudioQuality::High));
         assert!(high.starts_with("a=1\nz=9\n"));
         assert!(high.contains("audio.play_bitrate_enumeration=4\n"));
-        assert_eq!(with_quality(&high, AudioQuality::Auto), "a=1\nz=9\n");
+        assert_eq!(with_quality(&high, quality_level(AudioQuality::Auto)), "a=1\nz=9\n");
+        let best = with_quality(&high, Some(5));
+        assert_eq!(best.matches("enumeration=5\n").count(), 2);
+        assert!(!best.contains("enumeration=4"));
+    }
+
+    #[test]
+    fn the_real_quality_is_read_from_soloist() {
+        let name = |json: &str| format_name(&serde_json::from_str(json).unwrap());
+        assert_eq!(name(r#"{"tier":"lossless","source_bit_depth":24}"#), "FLAC 24-bit");
+        assert_eq!(name(r#"{"tier":"lossless","source_bit_depth":null}"#), "FLAC");
+        assert_eq!(name(r#"{"tier":"very_high","source_bit_depth":null}"#), "320 kbps");
+        assert_eq!(name(r#"{"tier":"unknown"}"#), "");
+        assert!(normalizes("2.1.0") && normalizes("2.1.1.7") && normalizes("3.0"));
+        assert!(!normalizes("2.0.9") && !normalizes("odd"));
     }
 
     #[test]
@@ -1231,6 +1483,84 @@ mod tests {
     }
 
     #[test]
+    fn the_place_in_a_song_comes_from_the_player() {
+        let runner = Runner {
+            root: PathBuf::new(),
+            account: String::new(),
+            port: Default::default(),
+            status: Default::default(),
+            level: Default::default(),
+            wake: Default::default(),
+            rest: Default::default(),
+            orders: mpsc::channel().1,
+            config: Config::default(),
+            update: None,
+            waiting_key: None,
+        };
+        let refused = AtomicBool::new(false);
+        let hear = |event: serde_json::Value| {
+            runner.heard(&event.to_string(), &refused, &mut false);
+            runner.status.lock().unwrap().spot.clone().unwrap()
+        };
+        let now = now_ms();
+        let place = |ms: u64, ago: u64, speed: f64| {
+            serde_json::json!({"position_ms": ms, "timestamp_ms": now - ago, "speed": speed})
+        };
+        let s = hear(serde_json::json!({"type": "playback_state", "status": "playing",
+            "item": {"uri": "spotify:track:a"}, "position": place(45_000, 2_000, 1.)}));
+        assert_eq!((s.uri.as_str(), s.position_at(now)), ("spotify:track:a", 47_000));
+        let s = hear(serde_json::json!({"type": "position_sync", "position": place(90_000, 0, 1.)}));
+        assert_eq!(s.position_at(now + 500), 90_500);
+        // Stops where it is, even before it says where that was.
+        let s = hear(serde_json::json!({"type": "playback_changed", "status": "paused"}));
+        let still = s.position_at(now_ms());
+        assert!((90_000..91_000).contains(&still) && s.position_at(now + 60_000) == still);
+        hear(serde_json::json!({"type": "playback_changed", "status": "playing"}));
+        let s = hear(serde_json::json!({"type": "track_changed", "item": {"uri": "spotify:track:b"}}));
+        assert!(s.uri == "spotify:track:b" && s.position_at(now_ms()) < 100);
+    }
+
+    #[test]
+    fn commands_stay_inside_this_computer() {
+        use serde_json::json;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let player = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            for answer in ["command_result", "command_result", "error"] {
+                let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+                socket.send(Message::text(r#"{"type":"auth_state"}"#)).unwrap();
+                let text = socket.read().unwrap().into_text().unwrap();
+                got.push((serde_json::from_str::<serde_json::Value>(&text).unwrap(), Instant::now()));
+                socket.send(Message::text(json!({"type": answer}).to_string())).unwrap();
+                let _ = socket.read();
+            }
+            got
+        });
+        let control = Control::spawn(Arc::new(AtomicU16::new(port)));
+        let (tx, refused) = mpsc::channel();
+        let send = |v: serde_json::Value, n: u8| {
+            let tx = tx.clone();
+            control.send(&v, Box::new(move || tx.send(n).unwrap())).is_ok()
+        };
+        let start = Instant::now();
+        assert!(send(json!({"endpoint": "pause"}), 1));
+        assert!(send(json!({"endpoint": "seek_to", "value": 1234, "position": 1234}), 2));
+        assert!(send(json!({"endpoint": "set_shuffling_context", "value": true}), 3));
+        assert!(!send(json!({"endpoint": "skip_next", "track": {"uri": "x"}}), 4));
+        let got = player.join().unwrap();
+        eprintln!("first command after {:?}", got[0].1 - start);
+        assert!(got[0].1 - start < Duration::from_millis(100));
+        assert_eq!(got[0].0, json!({"type": "command", "command": "pause"}));
+        assert_eq!(got[1].0, json!({"type": "command", "command": "seek", "position_ms": 1234}));
+        assert_eq!(got[2].0["enabled"], true);
+        // Only the refused one goes through the servers.
+        assert_eq!(refused.recv_timeout(Duration::from_secs(1)), Ok(3));
+        assert!(refused.try_recv().is_err());
+        assert!(!deliver(0, &json!({})));
+    }
+
+    #[test]
     fn a_key_given_during_the_download_is_kept() {
         let root = scratch();
         let mut runner = Runner {
@@ -1244,6 +1574,7 @@ mod tests {
             config: Config::default(),
             update: None,
             waiting_key: None,
+            port: Default::default(),
         };
         runner.set(State::Downloading);
         assert!(runner.apply(Order::Key("test".into())));
@@ -1258,6 +1589,7 @@ mod tests {
         let runner = |account: &str| Runner {
             root: root.clone(),
             account: account.into(),
+            port: Default::default(),
             status: Default::default(),
             level: Default::default(),
             wake: Default::default(),
@@ -1355,5 +1687,9 @@ mod tests {
             ..base.clone()
         };
         assert!(!louder.restarts(&base) && other.restarts(&base));
+        let small = Config { cache_mb: 128, ..base.clone() };
+        let best = Config { lossless: true, ..base.clone() };
+        let loud = Config { normalize: Some(false), ..base.clone() };
+        assert!(!small.restarts(&base) && best.restarts(&base) && loud.restarts(&base));
     }
 }

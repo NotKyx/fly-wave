@@ -19,6 +19,8 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
+    /// The artists on the listener's profile and the credits of their last songs.
+    Tastes(Vec<(String, String)>, Vec<String>),
     Radio(String, String, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
@@ -32,6 +34,63 @@ pub struct Jobs {
     pub limit: Arc<tokio::sync::Semaphore>,
     pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
 }
+/// The artists the listener likes most: those with more liked songs, and with
+/// more of the last ones played. `profile` adds who is not among the likes yet.
+/// Gives names and addresses, the favorite first.
+pub fn favorites(
+    liked: &[Track],
+    profile: &[(String, String)],
+    songs: &[String],
+) -> Vec<(String, String)> {
+    let mut likes: HashMap<&str, (&str, usize)> = HashMap::new();
+    // Only the main artist: guests would come up as if they were liked too.
+    for a in liked.iter().filter_map(|t| t.artists.first()) {
+        if !a.uri.is_empty() && !a.name.is_empty() {
+            likes.entry(&a.uri).or_insert((&a.name, 0)).1 += 1;
+        }
+    }
+    for (name, uri) in profile {
+        if !uri.is_empty() && !matches!(name.as_str(), "" | "Unknown") {
+            likes.entry(uri).or_insert((name, 0));
+        }
+    }
+    // Credits come joined by commas, which some names have too.
+    let plays = |name: &str| {
+        let whole = |s: &&String| {
+            s.match_indices(name).any(|(i, _)| {
+                let end = i + name.len();
+                (i == 0 || s[..i].ends_with(", ")) && (end == s.len() || s[end..].starts_with(", "))
+            })
+        };
+        songs.iter().filter(whole).count()
+    };
+    // With few liked songs, one of them says little about an artist.
+    let most = likes.values().map(|(_, n)| *n).max().unwrap_or(0).max(5) as f32;
+    let mut out: Vec<_> = likes
+        .into_iter()
+        .map(|(uri, (name, n))| {
+            // Who is on the profile was played lately, which decides a draw.
+            let lately = profile.iter().any(|(_, u)| u == uri) as u8 as f32 * 0.1;
+            (n as f32 / most + plays(name).min(5) as f32 / 5. + lately, name, uri)
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    out.truncate(10);
+    out.into_iter()
+        .map(|(_, name, uri)| (name.to_owned(), uri.to_owned()))
+        .collect()
+}
+fn folder_size(dir: &std::path::Path) -> u64 {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.metadata() {
+            Ok(m) if m.is_dir() => folder_size(&entry.path()),
+            Ok(m) if m.is_file() => m.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
@@ -41,6 +100,29 @@ impl Jobs {
         tokio::spawn(async move {
             let available = flywave_core::dj::available(&j.api).await;
             j.send(Event::DjAccess(available))
+        });
+    }
+    pub fn tastes(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let sp = SpClient::new(j.api.clone());
+            let (profile, recents) = tokio::join!(
+                load_user_profile(&sp, &j.user),
+                load_recents(&pf, 0, 50)
+            );
+            let artists = profile.map(|p| p.recent_artists).unwrap_or_default();
+            let songs = recents.map(|r| r.items).unwrap_or_default();
+            if !artists.is_empty() || !songs.is_empty() {
+                j.send(Event::Tastes(
+                    artists.into_iter().map(|a| (a.title, a.uri)).collect(),
+                    songs
+                        .into_iter()
+                        .filter(|s| s.kind == EntityKind::Track && !s.subtitle.is_empty())
+                        .map(|s| s.subtitle)
+                        .collect(),
+                ));
+            }
         });
     }
     pub fn artist_year(&self, uri: String, total: u64) {
@@ -89,7 +171,7 @@ impl Jobs {
         let sp = SpClient::new(api.clone());
         let user = (!self.user.is_empty()).then_some(self.user.as_str());
         Ok(match r {
-            Route::Home(f) => Page::Home(load_home(&pf, f).await?),
+            Route::Home(f) => Page::Home(load_home(&pf, f, &time_zone()).await?),
             Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
             Route::Search(q) => {
                 let (s, shows) = load_search_with_shows(&pf, q).await?;
@@ -182,14 +264,15 @@ impl Jobs {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
     }
-    pub fn cache(&self, clear: bool) {
+    /// Measures or clears the songs kept here. Soloist clears its own.
+    pub fn cache(&self, clear: bool, hosted: bool) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || {
             let cache = AudioCache::default_dir();
             let res = if clear {
                 cache.clear().map(|()| 0)
             } else {
-                cache.size()
+                cache.size().map(|own| own + if hosted { folder_size(&soloist::cache_dir()) } else { 0 })
             };
             j.send(Event::Cache(res.ok()))
         });
@@ -357,4 +440,49 @@ pub fn decode_art(data: Vec<u8>) -> Option<(u32, u32, Vec<u8>, u32, Vec<u8>)> {
         u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
         backdrop,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn favorites_are_who_the_listener_likes_and_plays() {
+        let by = |names: &[&str]| Track {
+            artists: names
+                .iter()
+                .map(|n| ArtistRef { name: (*n).into(), uri: format!("spotify:artist:{n}") })
+                .collect(),
+            ..Default::default()
+        };
+        let liked = [by(&["Ana"]), by(&["Ana", "Leo"]), by(&["Ana"]), by(&["Zoe"]), by(&["Leo"])];
+        let profile = [("Mia".to_owned(), "spotify:artist:Mia".to_owned())];
+        let songs = ["Leo, Tyler, The Creator", "Leo", "Anabel", "Mia"].map(str::to_owned);
+        let names = |f: Vec<(String, String)>| f.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names(favorites(&liked, &profile, &songs)), ["Ana", "Leo", "Mia", "Zoe"]);
+        assert_eq!(names(favorites(&[], &profile, &songs)), ["Mia"]);
+        let tyler = [("Tyler, The Creator".to_owned(), "t".to_owned()), profile[0].clone()];
+        assert_eq!(names(favorites(&[], &tyler, &songs[..2])), ["Tyler, The Creator", "Mia"]);
+        assert!(favorites(&[], &[], &songs).is_empty());
+    }
+}
+
+/// Where the clock of this computer is, by the name Spotify knows.
+fn time_zone() -> String {
+    #[cfg(windows)]
+    if let Ok(zone) =
+        windows::Globalization::Calendar::new().and_then(|calendar| calendar.GetTimeZone())
+    {
+        if !zone.is_empty() {
+            return zone.to_string();
+        }
+    }
+    "UTC".into()
+}
+
+#[test]
+fn the_time_zone_is_the_one_of_this_computer() {
+    let zone = time_zone();
+    println!("{zone}");
+    assert!(zone == "UTC" || zone.contains('/'), "{zone}");
 }

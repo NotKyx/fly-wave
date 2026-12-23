@@ -141,6 +141,8 @@ pub fn current() -> Language {
 
 pub fn set(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
+    // Spotify writes its own titles, such as those of Home, in it too.
+    flywave_core::client::set_language(["en", "ru", "pl", "de", "es"][language.index()]);
 }
 
 pub fn lookup(language: Language, key: &str) -> Option<&'static str> {

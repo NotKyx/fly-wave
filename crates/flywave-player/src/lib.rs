@@ -6,7 +6,7 @@ mod source;
 
 use flywave_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use flywave_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
-pub use flywave_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
+pub use flywave_audio::{route::{Route as SoundRoute, RouteState}, eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use flywave_core::catalog::{self, Track};
 use flywave_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 
@@ -286,6 +286,10 @@ impl Player {
         self.send(PlayerCommand::SetVolume(volume));
     }
 
+    /// Equalizes what another program plays, with this player's equalizer.
+    pub fn sound_route(&self) -> SoundRoute {
+        SoundRoute::spawn(self.eq.clone())
+    }
     pub fn set_equalizer(&self, enabled: bool, gains: [f32; EQ_BANDS]) {
         self.eq.set(enabled, &gains);
     }

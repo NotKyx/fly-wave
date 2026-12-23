@@ -1,12 +1,27 @@
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 use flywave_proto::USER_AGENT as SPOTIFY_UA;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 pub const SPOTIFY_DESKTOP_VERSION: &str = flywave_proto::DESKTOP_VERSION;
 pub const SPOTIFY_USER_AGENT: &str = SPOTIFY_UA;
+
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
+const LANGUAGES: [&str; 5] = ["en", "ru", "pl", "de", "es-419"];
+
+/// The language Spotify writes its own titles in, such as `en` or `es-ES`.
+/// Every request that follows asks for it.
+pub fn set_language(tag: &str) {
+    let base = |t: &str| t.split('-').next().unwrap_or_default().to_owned();
+    let i = LANGUAGES.iter().position(|l| base(l) == base(tag));
+    LANGUAGE.store(i.unwrap_or(0) as u8, Ordering::Relaxed);
+}
+pub fn language() -> &'static str {
+    LANGUAGES[LANGUAGE.load(Ordering::Relaxed) as usize]
+}
 
 /// Thin authenticated HTTP client for Spotify spclient / api-partner.
 ///
@@ -83,6 +98,7 @@ impl ApiClient {
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(ACCEPT, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)
+                    .header(ACCEPT_LANGUAGE, language())
                     .header("App-Platform", "Win32")
                     .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
             })
@@ -101,6 +117,7 @@ impl ApiClient {
                     .get(url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(USER_AGENT, SPOTIFY_UA)
+                    .header(ACCEPT_LANGUAGE, language())
                     .header("App-Platform", "Win32")
                     .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION);
                 for (key, value) in headers {
@@ -121,6 +138,7 @@ impl ApiClient {
                     .header(ACCEPT, "application/json")
                     .header(CONTENT_TYPE, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)
+                    .header(ACCEPT_LANGUAGE, language())
                     .header("App-Platform", "Win32")
                     .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
                     .json(body)
@@ -200,4 +218,23 @@ async fn decode_bytes(resp: reqwest::Response) -> Result<Vec<u8>, SpotifyError> 
         return Err(SpotifyError::Status { status, body });
     }
     Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "uses the current Spotify session"]
+    async fn live_home_language() {
+        let session = AuthSession::from_default().await.expect("session");
+        let api = ApiClient::from_session(&session);
+        for tag in ["en-US", "es-ES", "de", "pl", "ru"] {
+            set_language(tag);
+            let v = crate::pathfinder::Pathfinder::new(api.clone()).home("", "America/Santiago").await.unwrap();
+            let h = crate::catalog::parse_home(&v);
+            eprintln!("{tag} ({}): {} | {:?}", language(), h.greeting, h.sections.iter().take(9).map(|s| s.title.as_str()).collect::<Vec<_>>());
+        }
+        set_language("en");
+    }
 }

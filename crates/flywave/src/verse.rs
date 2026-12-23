@@ -14,6 +14,14 @@ fn interval(l: &lyrics::Lyrics, n: usize, duration: u64) -> u64 {
         .saturating_sub(x.start_ms)
         .max(1)
 }
+/// How long the filling of a line can go without being drawn again: words with
+/// times of their own move fast; a whole line fills a pixel at a time.
+fn sweep_step(line: &lyrics::LyricLine, length: u64, height: f32) -> u64 {
+    if !line.syllables.is_empty() {
+        return 16;
+    }
+    ((length.min(6000) as f32 * 0.9 / height.max(1.)) as u64).clamp(16, 40)
+}
 /// The transfer between colors always runs downwards. Without granular
 /// timestamps every glyph of the phrase shares the same advancing edge.
 fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) -> (f32, f32) {
@@ -248,8 +256,10 @@ impl Desk {
                                 && self.audio.is_playing()
                                 && now.saturating_sub(line.start_ms) < length
                             {
+                                let height = layout.size.y * scale * ui.ctx.pixels_per_point;
+                                let step = sweep_step(line, length, height);
                                 ui.ctx.request_repaint_after(Duration::from_millis(
-                                    if self.extra.eco { 33 } else { 16 },
+                                    if self.extra.eco { step.max(33) } else { step },
                                 ))
                             }
                         } else {
@@ -259,6 +269,14 @@ impl Desk {
                     }
                     ui.space(tail);
                 });
+            // The next line comes on time, not with the next tick of the clock.
+            let next = l.lines.get(active.map_or(0, |n| n + 1));
+            if let Some(next) = next.filter(|_| !old && l.sync_type != "UNSYNCED") {
+                if self.audio.is_playing() && next.start_ms > now {
+                    ui.ctx
+                        .request_repaint_after(Duration::from_millis(next.start_ms - now + 1));
+                }
+            }
             if follow {
                 let y = (lead + heights[..n].iter().sum::<f32>() + (heights[n] - b.height()) * 0.5)
                     .max(0.);
@@ -287,6 +305,21 @@ fn interval_uses_server_end_and_bounds() {
     assert_eq!(interval(&l, 0, 5000), 500);
     assert_eq!(interval(&l, 1, 5000), 1400);
     assert_eq!(interval(&l, 2, 5000), 2700);
+}
+
+#[test]
+fn a_line_is_drawn_again_when_its_filling_moved() {
+    let mut line = lyrics::LyricLine::default();
+    // Small and slow, then big, then very fast.
+    assert_eq!(sweep_step(&line, 4000, 24.), 40);
+    assert_eq!(sweep_step(&line, 4000, 120.), 30);
+    assert_eq!(sweep_step(&line, 300, 120.), 16);
+    line.syllables.push(lyrics::Syllable {
+        start: 0,
+        start_ms: 0,
+        end_ms: None,
+    });
+    assert_eq!(sweep_step(&line, 4000, 24.), 16);
 }
 
 #[test]

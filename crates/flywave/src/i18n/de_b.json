@@ -376,5 +376,22 @@
   "Update to {version}": "Auf {version} aktualisieren",
   "Update automatically": "Automatisch aktualisieren",
   "New versions install when Fly Wave starts, unless music is playing. You stay signed in.": "Neue Versionen werden beim Start von Fly Wave installiert, außer wenn Musik läuft. Du bleibst angemeldet.",
-  "This update is not signed by Fly Labs": "Dieses Update ist nicht von Fly Labs signiert"
+  "This update is not signed by Fly Labs": "Dieses Update ist nicht von Fly Labs signiert",
+  "Happy songs like the ones by {artist}": "Fröhliche Songs wie die von {artist}",
+  "Upbeat songs like the ones by {artist}": "Energiegeladene Songs wie die von {artist}",
+  "Party songs like the ones by {artist}": "Partysongs wie die von {artist}",
+  "Calm songs like the ones by {artist}": "Ruhige Songs wie die von {artist}",
+  "Mix hits by {a} and {b}": "Mische Hits von {a} und {b}",
+  "Something like {artist}": "Etwas wie {artist}",
+  "New artists similar to {artist}": "Neue Künstler ähnlich wie {artist}",
+  "General": "Allgemein",
+  "Normalize volume": "Lautstärke angleichen",
+  "Plays every song at a similar level.": "Alle Songs klingen ähnlich laut.",
+  "Auto lets Spotify choose what suits your connection. Lossless uses more data.": "Bei „Automatisch“ wählt Spotify passend zu deiner Verbindung. Lossless verbraucht mehr Daten.",
+  "Turn on the equalizer to see the live spectrum.": "Schalte den Equalizer ein, um das Live-Spektrum zu sehen.",
+  "The equalizer can’t reach Spotify’s player on this computer. Songs play without it.": "Auf diesem PC erreicht der Equalizer den Spotify-Player nicht. Songs laufen ohne ihn.",
+  "Keeps songs you have played, to save data. Size in MB.": "Behält gespielte Songs, um Daten zu sparen. Größe in MB.",
+  "Good morning": "Guten Morgen",
+  "Good afternoon": "Guten Tag",
+  "Good evening": "Guten Abend"
 }

@@ -197,6 +197,8 @@ impl FlyWave {
             d.save();
             d.connect.close();
             d.player.stop();
+            // Before Soloist ends: it gives back its own level.
+            d.fx.close();
             d.soloist.close();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -382,6 +384,10 @@ impl FlyWave {
         });
     }
 }
+/// Animations nobody started, such as the next line of the lyrics, are smooth
+/// at this rate; more only spends power on fast screens.
+pub const CALM: Duration = Duration::from_micros(16_666);
+
 impl App for FlyWave {
     fn decorations(&self) -> bool {
         // Windows uses the custom title strip; other desktops
@@ -417,6 +423,9 @@ impl App for FlyWave {
             std::process::exit(0);
         }
     }
+    fn calm_limit(&self) -> Option<Duration> {
+        Some(CALM)
+    }
     fn frame_limit(&self) -> Option<Duration> {
         self.desk.as_ref().and_then(|d| {
             if d.extra.eco {
@@ -429,6 +438,8 @@ impl App for FlyWave {
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
         tray::init(w.clone());
+        let screen = w.clone();
+        soloist::on_change(move || screen.request_redraw());
         tray::set_visible(true);
         self.window = Some(w)
     }
@@ -625,6 +636,8 @@ struct Desk {
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
     player: Player,
+    /// Brings the equalizer to what Soloist plays.
+    fx: flywave_player::SoundRoute,
     audio: Arc<PlayerState>,
     local: Arc<PlayerState>,
     prefs: Preferences,

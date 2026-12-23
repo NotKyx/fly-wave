@@ -122,34 +122,37 @@ fn library() -> LibraryV3 {
     LibraryV3 { total_count: items.len() as u64, items }
 }
 
+/// With a time, the song plays on instead of standing still.
 struct Show(Desk, ImageId, bool);
+thread_local!(static PLAYS: std::cell::RefCell<Option<Arc<PlayerState>>> = const { std::cell::RefCell::new(None) });
+/// What plays in the pictures, if they are being made.
+pub fn plays() -> Option<Arc<PlayerState>> {
+    PLAYS.with_borrow(Clone::clone)
+}
+thread_local!(static SONG_MS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) });
 impl App for Show {
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-        self.0.tick(ctx);
         let t = song(0);
-        let a = Arc::make_mut(&mut self.0.audio);
+        let mut a = PlayerState::default();
         (a.playing, a.paused, a.audio_loading) = (true, false, false);
-        (a.position_ms, a.duration_ms, a.volume) = (86_000, t.duration_ms, 0.7);
+        (a.position_ms, a.duration_ms, a.volume) =
+            (SONG_MS.get().unwrap_or(86_000), t.duration_ms, 0.7);
         a.context_label = "Para volar bajo".into();
         a.upcoming = Arc::new((1..12)
             .map(|n| UpcomingItem { source: UpcomingSource::Context(n), track: song(n) }).collect());
         a.now_playing = Some(t);
+        PLAYS.set(Some(Arc::new(a)));
+        // What is asked for without a network never comes.
+        self.0.loading.clear();
+        self.0.v.history_loading = false;
+        self.0.tick(ctx);
         self.0.shell(ctx, self.1);
         #[cfg(windows)]
         chrome::draw_controls(ctx, false, self.2);
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
-async fn readme_pictures() {
-    // These pictures are published: refuse to run where there is an account.
-    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
-    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
-    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
-    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
-    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
-    let (w, h, scale) = (2160, 1290, 1.5);
+async fn stage(w: u32, h: u32, scale: f32, covers: &std::path::Path) -> (Headless, Show, Route) {
     let mut host = Headless::new(w, h, scale).unwrap();
     host.ctx.theme.dark = true;
     host.ctx.theme.focus_ring = false;
@@ -201,7 +204,21 @@ async fn readme_pictures() {
     }
     let logo = worker::decode_art(std::fs::read(covers.join("perfil.png")).unwrap());
     desk.art.insert(&mut host.ctx, "demo:99".into(), logo);
-    let mut app = Show(desk, glow(&mut host.ctx), false);
+    let app = Show(desk, glow(&mut host.ctx), false);
+    (host, app, list)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn readme_pictures() {
+    // These pictures are published: refuse to run where there is an account.
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (w, h, scale) = (2160, 1290, 1.5);
+    let (mut host, mut app, list) = stage(w, h, scale, &covers).await;
     let save = |host: &Headless, name: &str| {
         image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
             .save(dir.join(format!("{name}.png"))).unwrap();
@@ -234,4 +251,60 @@ async fn readme_pictures() {
     app.0.show_mode(1, now);
     calm(&mut host, &mut app);
     save(&host, "letra");
+}
+
+/// Draws each page for some seconds of a playing song, only when it asks to
+/// be drawn, and says how often that was and what it took of the processor.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement; needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; run it with --release"]
+async fn what_each_page_costs() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (mut host, mut app, list) = stage(1340, 844, 1., &covers).await;
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+    let mut run = |name: &str, change: &mut dyn FnMut(&mut Show, f64)| {
+        change(&mut app, host.ctx.time);
+        let mut watch = |seconds: f64| {
+            let (start, from) = (host.ctx.time, std::time::Instant::now());
+            let (mut frames, mut ui, mut encode) = (0, 0f64, 0f64);
+            while host.ctx.time - start < seconds {
+                let now = host.ctx.time;
+                let wait = if host.ctx.wants_repaint() {
+                    1. / 60.
+                } else {
+                    host.ctx.repaint_deadline().map_or(0.4, |at| at - now).clamp(1. / 60., 0.4)
+                };
+                SONG_MS.set(Some(66_000 + ((now + wait - start) * 1000.) as u64));
+                host.step(&mut app, wait, &[]);
+                frames += 1;
+                ui += host.info.last.ui_ms as f64;
+                encode += host.info.last.encode_ms as f64;
+            }
+            (frames, ui, encode, from.elapsed().as_secs_f64())
+        };
+        watch(3.);
+        let (frames, ui, encode, _) = watch(12.);
+        let n = frames as f64;
+        eprintln!(
+            "{name:22} {:5.1} frames/s  ui {:.2} ms  draw {:.2} ms  = {:.2}% of one core",
+            n / 12., ui / n, encode / n, (ui + encode) / 120.
+        );
+    };
+    run("home", &mut |a, _| a.0.go(Route::home()));
+    run("list", &mut |a, _| a.0.go(list.clone()));
+    run("home and queue", &mut |a, _| {
+        a.0.go(Route::home());
+        a.0.v.pane = Pane::Queue;
+    });
+    run("home and lyrics", &mut |a, _| a.0.v.pane = Pane::Lyrics);
+    run("settings", &mut |a, _| {
+        a.0.v.pane = Pane::None;
+        a.0.go(Route::Settings);
+    });
+    run("dj", &mut |a, t| a.0.dj_example(t, "algo tranquilo", "Bajemos las revoluciones."));
+    run("full screen", &mut |a, _| {
+        a.0.dj.open = false;
+        a.0.v.expanded = true;
+    });
+    run("full screen, lyrics", &mut |a, t| a.0.show_mode(1, t));
 }

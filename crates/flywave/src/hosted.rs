@@ -3,6 +3,7 @@
 //! computer", so only starting playback needs its own path.
 use super::*;
 use flywave_core::dj;
+use flywave_player::RouteState;
 use serde_json::{json, Value};
 
 /// Names the app's own lists (search results, sorted playlists) for Soloist.
@@ -152,10 +153,13 @@ impl Desk {
     pub fn hosted(&self) -> bool {
         soloist::SUPPORTED && self.extra.soloist == Some(true)
     }
-    pub fn soloist_config(extra: &Extras, volume: f32) -> soloist::Config {
+    pub fn soloist_config(extra: &Extras, prefs: &Preferences, volume: f32) -> soloist::Config {
         soloist::Config {
             on: extra.soloist == Some(true),
             quality: extra.audio_quality,
+            lossless: extra.lossless,
+            normalize: extra.normalize,
+            cache_mb: prefs.audio_cache_limit_mb,
             output: extra.output.clone(),
             volume,
         }
@@ -185,20 +189,28 @@ impl Desk {
         // Registers again, so the other Spotify apps list one device, not two.
         self.connect.enable(!self.extra.no_connect);
         self.soloist
-            .configure(Self::soloist_config(&self.extra, self.local.volume));
+            .configure(Self::soloist_config(&self.extra, &self.prefs, self.local.volume));
         self.save();
     }
     /// Applies a new output or quality. Soloist reads both when it starts, so
     /// what plays continues in the new process from the same place.
     pub fn refresh_soloist(&mut self) {
-        if !self.hosted() {
-            return;
+        if self.hosted() {
+            let config = Self::soloist_config(&self.extra, &self.prefs, self.local.volume);
+            self.restart_soloist(|s| s.configure(config));
         }
+    }
+    pub fn clear_cache(&mut self) {
+        self.jobs.cache(true, self.hosted());
+        if self.hosted() {
+            self.restart_soloist(|s| s.clear_cache());
+        }
+    }
+    fn restart_soloist(&mut self, order: impl FnOnce(&soloist::Soloist)) {
         let again = (self.playing_here() && self.audio.is_playing())
             .then(|| self.resume_command(0))
             .flatten();
-        self.soloist
-            .configure(Self::soloist_config(&self.extra, self.local.volume));
+        order(&self.soloist);
         if let Some((track, command)) = again {
             self.v.starting = Some(Starting {
                 track,
@@ -438,25 +450,15 @@ impl Desk {
             &self.extra.dj_name
         }
     }
-    /// Starts the DJ, or moves on to its next set when it already plays.
-    pub fn dj_hosted_pick(&mut self) {
+    /// Plays the DJ's programme as Soloist has it, from the top: for when the
+    /// app could not get a set itself.
+    pub fn dj_hosted_programme(&mut self) {
         self.v.started = true;
         self.v.pending_play = None;
-        if self.playing_here() && self.v.sent.context == dj::URI {
-            let next = self.v.connect.cluster.as_ref().and_then(|c| {
-                let set = |t: &&connect::RemoteTrackView| narration(&t.metadata, &t.uri);
-                c.player.next.iter().find(set).cloned()
-            });
-            if let Some(next) = next {
-                let id = self.v.soloist.device_id.clone();
-                self.connect.skip_to(&id, &next.uri, &next.uid);
-                return;
-            }
-        }
         let (track, command) = self.dj_command();
         self.send_hosted(track, command);
     }
-    /// Plays the songs the DJ chose for a written request.
+    /// Plays the songs the DJ chose, for a written request or a set of its own.
     pub fn dj_hosted_request(&mut self, tracks: &[Track]) {
         let songs: Vec<Track> = tracks
             .iter()
@@ -472,7 +474,7 @@ impl Desk {
             position_ms: 0,
         });
     }
-    /// Whether a request, not the DJ's own programme, is playing.
+    /// Whether songs of the DJ sent by the app play, not Soloist's programme.
     pub fn dj_hosted_list(&self) -> bool {
         self.v.sent.uri == dj::URI && self.v.sent.context != dj::URI
     }
@@ -503,15 +505,20 @@ impl Desk {
             duration_ms: a.duration_ms,
         })
     }
-    /// After the last song of a request, the DJ goes on with its own programme:
-    /// other music, and its voice. Does not need the window, which can be hidden.
+    /// After the last song of a request or a set, the DJ goes on with the next
+    /// set: other music, and its voice. Does not need the window, which can be
+    /// hidden.
     pub fn dj_hosted_follow(&mut self) {
+        if self.dj.waiting() || self.dj.introducing() {
+            return; // Something else is about to play.
+        }
         let Some(spot) = self.request_spot() else {
             self.v.request_tail = None;
             return;
         };
         if request_over(self.v.request_tail, spot) {
-            self.dj_hosted_continue();
+            self.v.request_tail = None;
+            self.dj_follow(false);
         } else {
             self.v.request_tail = spot.last.then_some((spot.playing, spot.position_ms));
         }
@@ -519,18 +526,12 @@ impl Desk {
     /// Skipping the last song of a request also goes on with the programme.
     pub fn dj_hosted_skip(&mut self) -> bool {
         let last = self.request_spot().is_some_and(|s| s.last && !s.queued);
-        if last {
-            self.dj_hosted_continue();
+        if last && !self.dj.waiting() {
+            self.v.request_tail = None;
+            self.dj_follow(true);
         }
         last
     }
-    fn dj_hosted_continue(&mut self) {
-        self.v.request_tail = None;
-        self.dj.request_done();
-        let (track, command) = self.dj_command();
-        self.send_hosted(track, command);
-    }
-
     /// Goes to a song in the queue. `false` when this is not possible here.
     pub fn play_upcoming_hosted(&mut self, position: usize) -> bool {
         if self.resume_hosted(position + 1) {
@@ -592,6 +593,27 @@ impl Desk {
                 self.v.soloist = status;
             }
         }
+        // Only while it plays, and in short pauses, so that nothing is watched
+        // for no reason: looking through Windows' sounds takes a while.
+        if matches!(
+            self.v.soloist.sound,
+            soloist::Sound::Playing | soloist::Sound::Loading
+        ) {
+            self.v.heard_at = Some(Instant::now());
+        }
+        let sounding = self.hosted()
+            && self.v.soloist.sound != soloist::Sound::Idle
+            // An equalizer in place stays, to be there when the song goes on.
+            && (self.fx.state() == RouteState::Equalized
+                || self.v.heard_at.is_some_and(|t| t.elapsed() < Duration::from_secs(20)));
+        self.fx.set(
+            self.v.soloist.pid.filter(|_| sounding),
+            self.extra.eq_enabled,
+        );
+        // Until it is the active device, only the servers can make it play.
+        let near = (self.hosted() && self.v.soloist.active).then(|| self.soloist.control());
+        self.connect
+            .set_near(near.map(|c| (self.v.soloist.device_id.as_str(), c)));
         if !self.hosted() {
             return;
         }
@@ -753,19 +775,32 @@ impl Desk {
             return;
         }
         let on = self.hosted();
-        if self.setting_switch(ui, tr("Play with Spotify’s player (Soloist)"), on) {
+        let mut note = String::from(if on {
+            self.soloist_message()
+        } else {
+            tr("For accounts where songs stay loading. Uses the player Spotify makes for other apps. Needs Premium and a free personal key.")
+        });
+        if on && self.v.soloist.expires > 0 {
+            note.push('\n');
+            note.push_str(&tf(
+                "Soloist {version} · works for {days} more days and updates by itself",
+                &[
+                    ("version", &self.v.soloist.version),
+                    ("days", &self.v.soloist.days_left().to_string()),
+                ],
+            ));
+        }
+        if self.switch_note(ui, tr("Play with Spotify’s player (Soloist)"), &note, on) {
             self.set_soloist(!on);
             if !on {
                 self.open_guide();
             }
         }
         if !on {
-            para(ui, tr("For accounts where songs stay loading. Uses the player Spotify makes for other apps. Needs Premium and a free personal key."));
             return;
         }
         use soloist::State as S;
         let state = self.v.soloist.state;
-        para(ui, self.soloist_message());
         if matches!(state, S::NeedsKey | S::BadKey) {
             para(ui, tr("1. Create your key on Spotify’s page.  2. Copy it.  3. Come back and press Paste key. It stays on this computer."));
             ui.horizontal(|ui| {
@@ -788,18 +823,6 @@ impl Desk {
             && action(ui, tr("Try again"), Icon::Repeat, false)
         {
             self.soloist.retry();
-        }
-        if self.v.soloist.expires > 0 {
-            para(
-                ui,
-                &tf(
-                    "Soloist {version} · works for {days} more days and updates by itself",
-                    &[
-                        ("version", &self.v.soloist.version),
-                        ("days", &self.v.soloist.days_left().to_string()),
-                    ],
-                ),
-            );
         }
     }
 }

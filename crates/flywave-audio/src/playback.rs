@@ -1,4 +1,5 @@
 use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
+use crate::resample::Resampler;
 use crate::StreamDecoder;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
@@ -8,6 +9,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
+
+/// How much sound a volume lets through: half a decibel per percent, as in
+/// Spotify's own player, and a straight line to silence below 10%.
+fn loudness(volume: f32) -> f32 {
+    let v = volume.clamp(0., 1.5);
+    if v >= 1. {
+        v
+    } else if v >= 0.1 {
+        10f32.powf((v - 1.) * 2.5)
+    } else {
+        v * 10. * 10f32.powf(-2.25)
+    }
+}
 
 pub struct Player {
     inner: PlayerInner,
@@ -83,7 +97,10 @@ fn run_stream_producer(
     let limit = (out_rate as usize / 4).max(1) * dst_ch;
     let mut generation = 0;
     let mut phase = 0;
-    let mut buf = Vec::new();
+    let rates = Resampler::new(reader.rate, out_rate);
+    // Starts with silence where the first samples look back.
+    let lead = rates.before();
+    let mut buf = vec![0.; lead * src_ch];
     let mut chunk = Vec::with_capacity(limit);
     let mut packet = Ok(true);
     loop {
@@ -101,39 +118,44 @@ fn run_stream_producer(
         if current != generation {
             generation = current;
             buf.clear();
+            buf.resize(lead * src_ch, 0.);
             phase = 0;
             packet = reader.seek(target.saturating_mul(src_rate) / dst_rate);
         }
         // Carry the last source frame and fractional phase across packet boundaries.
         // Decode and resample outside the callback's queue lock.
-        if matches!(packet, Ok(true)) && phase / dst_rate + 1 >= (buf.len() / src_ch) as u64 {
+        let ahead = rates.after() + 1;
+        if matches!(packet, Ok(true))
+            && phase / dst_rate + ahead as u64 >= (buf.len() / src_ch - lead) as u64
+        {
             buf.extend_from_slice(reader.samples());
             packet = reader.advance();
         }
         let ready = matches!(packet, Ok(true));
         chunk.clear();
-        let frames = buf.len() / src_ch;
+        let frames = buf.len() / src_ch - lead;
+        if !ready {
+            // Silence after the end, for the last samples to look ahead.
+            buf.resize((lead + frames + ahead) * src_ch, 0.);
+        }
         while chunk.len() < space {
             let i = (phase / dst_rate) as usize;
-            if i >= frames || (ready && i + 1 == frames) {
+            if i >= frames || (ready && i + ahead > frames) {
                 break;
             }
-            let frac = (phase % dst_rate) as f32 / dst_rate as f32;
-            for c in 0..dst_ch {
-                let sc = c % src_ch;
-                let a = buf[i * src_ch + sc];
-                let b = buf[(i + 1).min(frames - 1) * src_ch + sc];
-                chunk.push(a + (b - a) * frac);
-            }
+            let at = chunk.len();
+            chunk.resize(at + dst_ch, 0.);
+            rates.frame(&buf, src_ch, i, phase % dst_rate, &mut chunk[at..]);
             phase += src_rate;
         }
         let used = (phase / dst_rate).min(frames as u64);
         phase -= used * dst_rate;
+        buf.truncate((lead + frames) * src_ch);
         buf.drain(..used as usize * src_ch);
         let mut q = shared.queue.lock().unwrap();
         if generation == q.generation {
             q.samples.extend(chunk.iter().copied());
-            if !ready && buf.is_empty() {
+            if !ready && used == frames as u64 {
                 // Stay asleep at EOF so repeat-one can seek back to the start.
                 q.error = packet.as_ref().err().cloned();
                 q.eof = true;
@@ -215,8 +237,8 @@ impl Player {
         let src_channels = channels.max(1) as usize;
         let src_rate = sample_rate.max(1);
         let src_frames = (source.len() / src_channels) as u64;
-        let total_out_frames = src_frames as u64 * out_rate as u64 / src_rate as u64;
-        let ratio = src_rate as f64 / out_rate as f64;
+        let source = Resampler::new(src_rate, out_rate).all(source, src_channels);
+        let total_out_frames = (source.len() / src_channels) as u64;
         let position = Arc::new(AtomicU64::new(0));
         let playing = Arc::new(AtomicBool::new(true));
         let finished = Arc::new(AtomicBool::new(false));
@@ -247,7 +269,7 @@ impl Player {
                         return;
                     }
                     let target = if playing_now { 1.0 } else { 0.0 };
-                    let volume = f32::from_bits(vol.load(Ordering::Relaxed));
+                    let volume = loudness(f32::from_bits(vol.load(Ordering::Relaxed)));
                     let mut frame = pos.load(Ordering::Relaxed);
                     for i in 0..frames {
                         if !playing_now && fade <= 0.0001 {
@@ -274,18 +296,11 @@ impl Player {
                             }
                             break;
                         }
-                        let src_pos = frame as f64 * ratio;
-                        let i0 = src_pos.floor() as u64;
-                        let frac = (src_pos - i0 as f64) as f32;
-                        let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
-                        let base0 = i0 as usize * src_channels;
-                        let base1 = i1 as usize * src_channels;
+                        let base = frame as usize * src_channels;
                         let effective = volume * fade;
                         for c in 0..out_ch {
                             let sc = c % src_channels;
-                            let s0 = *source.get(base0 + sc).unwrap_or(&0.0);
-                            let s1 = *source.get(base1 + sc).unwrap_or(&s0);
-                            output[i * out_ch + c] = s0 + (s1 - s0) * frac;
+                            output[i * out_ch + c] = source.get(base + sc).copied().unwrap_or(0.);
                         }
                         fx.frame(&mut output[i * out_ch..(i + 1) * out_ch], effective);
                         frame += 1;
@@ -392,7 +407,7 @@ impl Player {
                         return;
                     }
                     let target = if playing_now { 1.0 } else { 0.0 };
-                    let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
+                    let volume = loudness(f32::from_bits(sh.volume.load(Ordering::Relaxed)));
                     let wanted = if playing_now {
                         frames
                     } else {

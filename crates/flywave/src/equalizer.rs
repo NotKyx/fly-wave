@@ -1,5 +1,5 @@
 use super::*;
-use flywave_player::{EqConfig, EqEffect, Spectrum, BASIC, PRO_FREQ};
+use flywave_player::{EqConfig, EqEffect, RouteState, Spectrum, BASIC, PRO_FREQ};
 use serde::{Deserialize, Serialize};
 
 const DETAIL: [usize; 6] = [0, 2, 4, 6, 9, 10];
@@ -299,7 +299,7 @@ impl Desk {
         let mut persist = false;
         let mut held = false;
         let w = width - 32.;
-        surface(ui, card, 24., 0.);
+        panel(ui, card, 24.);
         let head = sub(card, 16., 10., w, 38.);
         text(
             ui,
@@ -348,7 +348,7 @@ impl Desk {
         let mut mode = self.extra.eq_pro as usize;
         if ui
             .in_rect("eq-mode", sub(head, w - 226., 1., 154., 36.), |ui| {
-                ui.add(Segmented::new(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
+                ui.add(segments(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
             })
             .changed()
         {
@@ -357,7 +357,7 @@ impl Desk {
                 self.extra.eq_name = None;
             }
         }
-        ui.in_rect("eq-switch", sub(head, w - 54., 2., 54., 34.), |ui| {
+        ui.in_rect("eq-switch", sub(head, w - 54., 7., 54., 28.), |ui| {
             ui.add(Toggle::new(&mut self.extra.eq_enabled).tint(accent_color()).scale(0.86))
         });
         let on = ui.ctx.animate_bool(
@@ -546,7 +546,7 @@ impl Desk {
         let mut auto = self.extra.eq_preamp.is_none();
         let amp = self.player.equalizer().preamp_db();
         if ui
-            .in_rect("auto-preamp", sub(foot, 0., 2., 49., 32.), |ui| {
+            .in_rect("auto-preamp", sub(foot, 0., 7., 49., 28.), |ui| {
                 ui.add(Toggle::new(&mut auto).tint(accent_color()).scale(0.75))
             })
             .changed()
@@ -559,18 +559,21 @@ impl Desk {
             self.extra.eq_name = None;
             self.extra.eq_preset = EQ_CUSTOM;
         }
+        let name = tr("Auto preamp");
+        // The value follows the words, which are longer in some languages.
+        let name_w = ui.ctx.measure(name, 14., Weight::Semibold).x.min(w - 140.).ceil() + 2.;
         text(
             ui,
-            sub(foot, 52., 0., 128., 36.),
-            tr("Auto preamp"),
+            sub(foot, 58., 0., name_w, 36.),
+            name,
             14.,
             Weight::Semibold,
             WHITE,
         );
         let value = self.extra.eq_preamp.unwrap_or(amp);
-        center(
+        text(
             ui,
-            sub(foot, 166., 0., 83., 36.),
+            sub(foot, 58. + name_w + 14., 0., 66., 36.),
             &db(value),
             14.,
             Weight::Semibold,
@@ -580,7 +583,10 @@ impl Desk {
             let r = if narrow {
                 sub(foot, 0., 40., w, 34.)
             } else {
-                sub(foot, 256., 2., (w - 401.).min(320.), 34.)
+                {
+                let x = 58. + name_w + 88.;
+                sub(foot, x, 2., (w - x - 145.).clamp(60., 320.), 34.)
+            }
             };
             let mut v = value;
             let response = ui.in_rect("eq-trim", r, |ui| {
@@ -683,7 +689,14 @@ impl Desk {
             tr("6 bands   ·   Drag to adjust   ·   Double-click to reset")
         };
         let footer = sub(card, 18., card.height() - 35., w - 122., 23.);
-        if !self.extra.eq_no_spectrum && self.remote_target().is_some() {
+        let here = self.playing_here();
+        if here && self.extra.eq_enabled && self.fx.state() == RouteState::Failed {
+            let sorry = tr("The equalizer can’t reach Spotify’s player on this computer. Songs play without it.");
+            text(ui, footer, sorry, 12.5, Weight::Medium, WHITE);
+        } else if here && !self.extra.eq_no_spectrum && !self.extra.eq_enabled {
+            let hint = tr("Turn on the equalizer to see the live spectrum.");
+            text(ui, footer, hint, 12.5, Weight::Regular, MUTED);
+        } else if !here && !self.extra.eq_no_spectrum && self.remote_target().is_some() {
             let hint = if narrow {
                 tr("Spectrum: select Fly Wave in Connect")
             } else {
@@ -839,7 +852,8 @@ impl Desk {
         p.stroke(a, wing(17.), 1., Color::white(0.076));
         // Connect reports remote playback progress but supplies no audio samples.
         let live = !self.extra.eq_no_spectrum
-            && self.remote_target().is_none()
+            && (self.remote_target().is_none()
+                || self.playing_here() && self.fx.state() == RouteState::Equalized)
             && self.audio.is_playing()
             && graph.intersects(&ui.clip);
         if live {

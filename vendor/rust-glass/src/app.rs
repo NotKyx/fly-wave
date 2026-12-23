@@ -92,6 +92,9 @@ pub trait App {
     fn decorations(&self) -> bool { true }
     /// Minimum time between scheduled frames. None allows display refresh rate.
     fn frame_limit(&self) -> Option<Duration> { None }
+    /// Minimum time between frames while nobody touches the window, for
+    /// animations that run by themselves. Input goes back to `frame_limit`.
+    fn calm_limit(&self) -> Option<Duration> { None }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -245,6 +248,9 @@ struct Live {
     ime: Option<Rect>,
 }
 
+/// How long after the last input a window counts as left alone.
+const CALM_AFTER: Duration = Duration::from_millis(1500);
+
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
@@ -282,6 +288,10 @@ struct Host<A: App> {
     was_animating: bool,
     /// The last frame reached the GPU surface, whose present mode paces the next.
     paced: bool,
+    /// The window may have lost its picture, so an equal frame counts too.
+    present: bool,
+    /// The last input.
+    touched: Instant,
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
@@ -312,6 +322,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         redraw: true,
         was_animating: false,
         paced: false,
+        present: true,
+        touched: Instant::now(),
         error: None,
         wake_at: None,
         peaks: Peaks::default(),
@@ -445,6 +457,7 @@ impl<A: App> Host<A> {
         if (width, height) != (live.config.width, live.config.height) {
             live.config.width = width;
             live.config.height = height;
+            self.present = true;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
         }
         let now = Instant::now();
@@ -504,30 +517,47 @@ impl<A: App> Host<A> {
         let enc;
         if let Some(renderer) = &mut live.renderer {
             use wgpu::CurrentSurfaceTexture as C;
-            let frame = match live.surface.get_current_texture() {
-                C::Success(t) => t,
-                C::Suboptimal(t) => {
-                    // Use it now, reconfigure on the next frame.
-                    live.config.width = 0;
-                    t
-                }
-                C::Outdated | C::Lost => {
-                    live.surface.configure(&live.gpu.device, &live.config);
-                    self.redraw = true;
-                    return;
-                }
-                _ => {
-                    self.redraw = !live.window.is_minimized().unwrap_or(false);
-                    return;
-                }
-            };
             enc = Instant::now();
-            let view = frame.texture.create_view(&Default::default());
-            renderer.render(&self.ctx.paint.data, &view, width, height);
+            let mut frame = None;
+            // Whether to try again, when the surface gave nothing to draw on.
+            let mut again = None;
+            let Live { surface, config, gpu, window, .. } = live;
+            let mut target = || {
+                let t = match surface.get_current_texture() {
+                    C::Success(t) => t,
+                    C::Suboptimal(t) => {
+                        // Use it now, reconfigure on the next frame.
+                        config.width = 0;
+                        t
+                    }
+                    C::Outdated | C::Lost => {
+                        surface.configure(&gpu.device, config);
+                        again = Some(true);
+                        return None;
+                    }
+                    _ => {
+                        again = Some(!window.is_minimized().unwrap_or(false));
+                        return None;
+                    }
+                };
+                let view = t.texture.create_view(&Default::default());
+                frame = Some(t);
+                Some(view)
+            };
+            let drawn = renderer.render_to(&self.ctx.paint.data, &mut target, self.present, width, height);
+            if let Some(again) = again {
+                self.present = true;
+                self.redraw = again;
+                return;
+            }
             self.info.gpu = renderer.frame_stats;
-            live.window.pre_present_notify();
-            live.gpu.queue.present(frame);
-            self.paced = true;
+            if let Some(frame) = frame.filter(|_| drawn) {
+                window.pre_present_notify();
+                gpu.queue.present(frame);
+                self.present = false;
+            }
+            // Only a frame that was shown waits for the screen.
+            self.paced = drawn;
         } else {
             enc = Instant::now();
             #[cfg(windows)]
@@ -624,7 +654,7 @@ impl<A: App> Host<A> {
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
                         l.window.focus_window();
-                        self.redraw = true;
+                        (self.redraw, self.present) = (true, true);
                     }
                 }
             }
@@ -743,7 +773,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 {
                     l.window.set_visible(true);
                 }
-                self.redraw = true;
+                (self.redraw, self.present) = (true, true);
                 self.run_commands(el);
             }
             Err(e) => {
@@ -775,6 +805,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // Without a wish of ours, the system wants the picture back.
+                self.present |= !self.redraw;
                 self.redraw = false;
                 self.frame();
                 dirty = false;
@@ -855,13 +887,21 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::Ime(Ime::Preedit(t, c)) => self.events.push(Event::Preedit(t, c)),
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
-            WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
+            WindowEvent::Focused(f) => {
+                self.present = true;
+                self.events.push(Event::Focus(f));
+            }
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false)
+            | WindowEvent::ThemeChanged(_) => self.present = true,
             _ => dirty = false,
         }
         self.redraw |= dirty;
+        if dirty {
+            self.touched = Instant::now();
+        }
         if dirty
             && let Some(t) = &mut self.trace
             && t.input.is_none()
@@ -885,6 +925,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             self.was_animating = false;
             self.redraw = true;
+            self.present = true;
             el.set_control_flow(ControlFlow::WaitUntil(self.last + dt));
             return;
         }
@@ -893,7 +934,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             self.redraw = true;
         }
         if self.redraw {
-            if let Some(dt) = frame_interval(self.app.frame_limit(), self.paced) {
+            let calm = self.app.calm_limit().filter(|_| self.touched.elapsed() > CALM_AFTER);
+            // The longer of the two; without either, the screen decides.
+            let limit = self.app.frame_limit().max(calm);
+            if let Some(dt) = frame_interval(limit, self.paced) {
                 let ready = self.last + dt;
                 if now < ready {
                     el.set_control_flow(ControlFlow::WaitUntil(ready));

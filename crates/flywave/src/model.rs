@@ -320,6 +320,11 @@ pub struct Extras {
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,
+    /// Asks Soloist for lossless sound. Apart from the quality above, so that
+    /// older versions can still read the file.
+    pub lossless: bool,
+    /// Every song at a similar level. Unset leaves what the account has.
+    pub normalize: Option<bool>,
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
@@ -340,6 +345,12 @@ pub struct Extras {
     /// The DJ's name for this account, from Spotify.
     #[serde(default)]
     pub dj_name: String,
+    /// Songs of the DJ's programme that played, from old to new.
+    #[serde(default)]
+    pub dj_heard: Vec<String>,
+    /// Where the DJ goes on in its programme, and since when (Unix seconds).
+    #[serde(default)]
+    pub dj_place: (String, u64),
     #[serde(default = "normal_size")]
     pub lyric_size: usize,
     pub offset: i32,
@@ -479,6 +490,10 @@ pub struct View {
     pub empty_next_serial: u64,
     pub finished: u64,
     pub saved_at: f64,
+    /// What the settings files hold, to notice changes.
+    pub saved_mark: u64,
+    /// When the player on this computer was last heard.
+    pub heard_at: Option<Instant>,
     pub snapshot_ready: bool,
     pub last_presence: Option<(String, bool, i64)>,
     pub pending_play: Option<Route>,

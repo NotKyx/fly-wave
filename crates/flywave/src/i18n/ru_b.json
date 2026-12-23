@@ -376,5 +376,22 @@
   "Update to {version}": "Обновить до {version}",
   "Update automatically": "Обновлять автоматически",
   "New versions install when Fly Wave starts, unless music is playing. You stay signed in.": "Новые версии устанавливаются при запуске Fly Wave, если не играет музыка. Вход сохраняется.",
-  "This update is not signed by Fly Labs": "Это обновление не подписано Fly Labs"
+  "This update is not signed by Fly Labs": "Это обновление не подписано Fly Labs",
+  "Happy songs like the ones by {artist}": "Весёлые песни как у {artist}",
+  "Upbeat songs like the ones by {artist}": "Энергичные песни как у {artist}",
+  "Party songs like the ones by {artist}": "Песни для вечеринки как у {artist}",
+  "Calm songs like the ones by {artist}": "Спокойные песни как у {artist}",
+  "Mix hits by {a} and {b}": "Смешай хиты {a} и {b}",
+  "Something like {artist}": "Что-нибудь похожее на {artist}",
+  "New artists similar to {artist}": "Новые исполнители, похожие на {artist}",
+  "General": "Общие",
+  "Normalize volume": "Выравнивать громкость",
+  "Plays every song at a similar level.": "Все треки звучат примерно одинаково громко.",
+  "Auto lets Spotify choose what suits your connection. Lossless uses more data.": "В режиме «Авто» Spotify выбирает качество по вашему соединению. Без потерь расходует больше трафика.",
+  "Turn on the equalizer to see the live spectrum.": "Включите эквалайзер, чтобы видеть спектр.",
+  "The equalizer can’t reach Spotify’s player on this computer. Songs play without it.": "На этом компьютере эквалайзер не работает с плеером Spotify. Треки играют без него.",
+  "Keeps songs you have played, to save data. Size in MB.": "Хранит прослушанные треки, чтобы экономить трафик. Размер в МБ.",
+  "Good morning": "Доброе утро",
+  "Good afternoon": "Добрый день",
+  "Good evening": "Добрый вечер"
 }

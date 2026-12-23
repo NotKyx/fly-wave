@@ -22,6 +22,7 @@ pub struct TextEdit<'a> {
     password: bool,
     rows: usize,
     width: Option<f32>,
+    bare: bool,
     clear_button: bool,
 }
 
@@ -139,7 +140,7 @@ fn next_word(s: &str, i: usize) -> usize {
 impl<'a> TextEdit<'a> {
     /// Creates a one line field that edits `text`.
     pub fn new(text: &'a mut String) -> Self {
-        Self { text, hint: "", icon: None, password: false, rows: 1, width: None, clear_button: false }
+        Self { text, hint: "", icon: None, password: false, rows: 1, width: None, bare: false, clear_button: false }
     }
     /// Shows `hint` while the field is empty.
     pub fn hint(mut self, hint: &'a str) -> Self {
@@ -165,6 +166,11 @@ impl<'a> TextEdit<'a> {
     /// Sets the width. The default is the width left in the layout.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+    /// Only the text: whoever holds the field draws its shape and its focus.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
     /// Magnifier icon and a clear button.
@@ -396,7 +402,9 @@ impl Widget for TextEdit<'_> {
         let hov = ui.ctx.animate_bool(id.with("h"), r.hovered, Tuning::SNAP);
         let accent = ui.ctx.theme.accent;
         let mut s = ui.surface;
-        if ui.surface.is_glass() {
+        if self.bare {
+            // Drawn by the caller.
+        } else if ui.surface.is_glass() {
             let c = s.fill_color();
             ui.painter().fill(r.rect, corner, c.fade(1.0 + 0.4 * hov));
         } else {
@@ -441,7 +449,7 @@ impl Widget for TextEdit<'_> {
             }
         }
         if shown.is_empty() && composing.is_none() {
-            p.text(origin, &hint, s.tertiary_color());
+            p.text(origin, &hint, if self.bare { s.secondary_color() } else { s.tertiary_color() });
         }
         p.text(origin, &l, text_color);
         if caret_on {
@@ -477,7 +485,7 @@ impl Widget for TextEdit<'_> {
             p.fill(cr.shrink(1.5), Corner::Capsule, bg);
             p.icon(c, 12.0, Icon::Close, fg);
         }
-        if f > 0.01 {
+        if f > 0.01 && !self.bare {
             ui.painter().stroke(r.rect.expand(2.0), corner, 2.0, accent.alpha(0.55 * f.clamp(0.0, 1.0)));
         }
         let role = if self.password {

@@ -10,6 +10,27 @@ pub fn manual_updates() -> bool {
         .is_some_and(|e| e.manual_updates)
 }
 
+/// How many songs the player on this computer is ahead of what the servers
+/// said last. `None` when the two do not fit together.
+fn ahead(spot: &soloist::Spot, remote: &connect::RemotePlayerView) -> Option<usize> {
+    if spot.uri == remote.track.uri {
+        return (!spot.uri.is_empty()).then_some(0);
+    }
+    let next = remote.next.iter().take(3);
+    next.enumerate().find(|(_, t)| t.uri == spot.uri).map(|(i, _)| i + 1)
+}
+
+/// What the servers will say once they know that `n` songs went by. The list
+/// of what comes next stays whole, since its places are used to skip.
+fn moved_on(remote: &connect::RemotePlayerView, n: usize) -> connect::RemotePlayerView {
+    let mut moved = remote.clone();
+    moved.track = remote.next[n - 1].clone();
+    moved.duration_ms = 0;
+    moved.position_ms = 0;
+    moved.is_buffering = false;
+    moved
+}
+
 /// Whether the active device really plays. For Soloist its own word counts.
 fn sounding(cluster: &connect::ClusterView, own: Option<&soloist::Status>) -> bool {
     match own.filter(|s| s.device_id == cluster.active_device_id) {
@@ -72,6 +93,30 @@ fn remote_image_url(raw: &str) -> Option<String> {
         return Some(format!("https://i.scdn.co/image/{raw}"));
     }
     None
+}
+
+/// When to look again while a song plays: four times a second, as the time
+/// shown changes. The end of a song and a new one on its way are looked at
+/// more often, because what comes next is asked for there.
+fn playing_delay(position_ms: u64, duration_ms: u64, starting: bool) -> u64 {
+    const ENDING: u64 = 2000;
+    const QUICK: u64 = 125;
+    let left = duration_ms.saturating_sub(position_ms);
+    if starting || duration_ms > 0 && left <= ENDING {
+        return QUICK;
+    }
+    (250 - position_ms % 250).max(20)
+}
+
+#[test]
+fn the_end_of_a_song_is_watched_closely() {
+    assert_eq!(playing_delay(60_000, 200_000, false), 250);
+    assert_eq!(playing_delay(60_240, 200_000, false), 20);
+    // Nothing is known about how long it is.
+    assert_eq!(playing_delay(60_000, 0, false), 250);
+    assert_eq!(playing_delay(198_000, 200_000, false), 125);
+    assert_eq!(playing_delay(200_500, 200_000, false), 125);
+    assert_eq!(playing_delay(60_000, 200_000, true), 125);
 }
 
 fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
@@ -214,6 +259,7 @@ impl Desk {
         );
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
+        let fx = player.sound_route();
         player.set_volume(prefs.volume);
         player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.equalizer().configure(extra.eq_config());
@@ -242,7 +288,7 @@ impl Desk {
             extra.no_connect = false;
             connect::hide(true);
         }
-        let mut soloist_config = Self::soloist_config(&extra, prefs.volume);
+        let mut soloist_config = Self::soloist_config(&extra, &prefs, prefs.volume);
         soloist_config.on &= live;
         let mut d = Self {
             soloist: soloist::Soloist::spawn(&account, soloist_config),
@@ -265,6 +311,7 @@ impl Desk {
             jobs,
             rx,
             player,
+            fx,
             audio: audio.clone(),
             local: audio,
             prefs,
@@ -289,6 +336,7 @@ impl Desk {
         }
         if !cfg!(test) {
             d.jobs.dj_access();
+            d.jobs.tastes();
         }
         if d.extra.discord && !cfg!(test) {
             d.presence = discord::spawn()
@@ -407,11 +455,24 @@ impl Desk {
             self.jobs.remove_recent_searches(search_uris);
         }
     }
-    pub fn save(&mut self) {
-        // Headless playback tests use a muted player and a temporary queue.
-        if cfg!(test) {
-            return;
+    /// Everything that is saved, as one number that changes with it.
+    fn mark(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut hash = DefaultHasher::new();
+        for part in [serde_json::to_vec(&self.extra), serde_json::to_vec(&self.prefs)] {
+            hash.write(&part.unwrap_or_default());
         }
+        hash.finish()
+    }
+    /// Whether a setting changed since the files were written.
+    pub fn unsaved(&mut self) -> bool {
+        self.gather();
+        self.mark() != self.v.saved_mark
+    }
+    pub fn mark_saved(&mut self) {
+        self.v.saved_mark = self.mark();
+    }
+    fn gather(&mut self) {
         let a = if self.playing_here() {
             self.audio.clone()
         } else {
@@ -426,7 +487,14 @@ impl Desk {
                 p.repeat = format!("{:?}", a.repeat).to_lowercase();
             }
         }
-        user_data::save_preferences(p);
+    }
+    pub fn save(&mut self) {
+        // Headless playback tests use a muted player and a temporary queue.
+        if cfg!(test) {
+            return;
+        }
+        self.gather();
+        user_data::save_preferences(&self.prefs);
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
             let path = extras_path();
             let tmp = path.with_extension("tmp");
@@ -434,14 +502,44 @@ impl Desk {
                 let _ = std::fs::rename(tmp, path);
             }
         }
+        self.mark_saved();
+    }
+    /// Changes the language everywhere at once, also in what Spotify wrote.
+    pub fn change_language(&mut self, next: Language) {
+        let greeted = self.dj_greeted();
+        self.extra.language = Some(next);
+        i18n::set(next);
+        // The main pages stay on screen until their new version arrives.
+        let mut again: Vec<Route> = self.loading.drain().map(|(r, _)| r).collect();
+        self.errors.clear();
+        let liked = Route::item(LIKED);
+        self.pages.retain(|r, _| {
+            matches!(r, Route::Home(_) | Route::Library(_) | Route::Files | Route::Profile)
+                || *r == liked
+        });
+        for r in self.pages.keys() {
+            if matches!(r, Route::Home(_) | Route::Library(_)) && !again.contains(r) {
+                again.push(r.clone());
+            }
+        }
+        for r in again {
+            self.reload(r);
+        }
+        self.dj_translate(greeted);
+        self.refresh_history(0., true);
+        self.save();
+        crate::tray::refresh_language();
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
         self.save();
         self.connect.close();
         self.player.stop();
+        self.fx.close();
         self.soloist.forget();
         self.extra.soloist = None;
         self.extra.dj_name.clear();
+        self.extra.dj_heard.clear();
+        self.extra.dj_place = Default::default();
         media::set_remote(None);
         if let Some(p) = self.presence.take() {
             p.clear()
@@ -455,7 +553,7 @@ impl Desk {
     }
     pub fn reload(&mut self, r: Route) {
         if r == Route::Settings {
-            self.jobs.cache(false);
+            self.jobs.cache(false, self.hosted());
             if self.extra.output.is_some() && self.v.outputs.is_none() {
                 self.jobs.outputs();
             }
@@ -543,7 +641,7 @@ impl Desk {
             self.v.side_index = index;
         }
         if r == Route::Settings {
-            self.jobs.cache(false)
+            self.jobs.cache(false, self.hosted())
         }
         self.ensure(&r);
         self.route = r;
@@ -893,7 +991,18 @@ impl Desk {
         local: &PlayerState,
         now: u64,
     ) -> PlayerState {
-        let remote = &cluster.player;
+        let here = self.hosted() && cluster.active_device_id == self.v.soloist.device_id;
+        // The player on this computer says where it is before the servers do.
+        let own = Some(&self.v.soloist).filter(|s| here && s.sound != soloist::Sound::Idle);
+        let ahead = own.and_then(|s| ahead(s.spot.as_ref()?, &cluster.player));
+        let moved;
+        let remote = match ahead {
+            Some(n) if n > 0 => {
+                moved = moved_on(&cluster.player, n);
+                &moved
+            }
+            _ => &cluster.player,
+        };
         let device = cluster.active();
         let cache = &self.v.remote_tracks;
         let track_for = |rt: &connect::RemoteTrackView, duration_ms: u64| {
@@ -935,6 +1044,7 @@ impl Desk {
             .iter()
             .take(64)
             .enumerate()
+            .skip(ahead.unwrap_or(0))
             .filter(|(_, rt)| rt.metadata.get("hidden_in_queue").is_none_or(|v| v != "true"))
             .map(|(i, rt)| {
                 let track = track_for(rt, 0);
@@ -977,7 +1087,6 @@ impl Desk {
                 })
             })
             .unwrap_or_else(|| tr("Connect").into());
-        let here = self.hosted() && cluster.active_device_id == self.v.soloist.device_id;
         let mut volume = device
             .filter(|_| !here)
             .map(|d| d.volume())
@@ -1009,10 +1118,21 @@ impl Desk {
         state.playing = remote.is_active_playing() && state.now_playing.is_some();
         state.paused = remote.is_paused;
         state.position_ms = remote.position_at(now);
+        if let Some((own, spot)) = own.filter(|_| ahead.is_some()).and_then(|s| Some((s, s.spot.as_ref()?))) {
+            state.playing = own.sound != soloist::Sound::Paused && state.now_playing.is_some();
+            state.paused = own.sound == soloist::Sound::Paused;
+            // What is heard, which the equalizer delays a little.
+            let position = spot.position_at(now).saturating_sub(self.fx.late_ms());
+            state.position_ms = if duration > 0 { position.min(duration) } else { position };
+        }
         state.duration_ms = duration;
         state.volume = volume.clamp(0., 1.);
         state.error_serial = local.error_serial;
-        state.format_label.clear();
+        state.format_label = if here {
+            self.v.soloist.format.clone()
+        } else {
+            String::new()
+        };
         state.upcoming = Arc::new(upcoming);
         state
     }
@@ -1378,6 +1498,10 @@ impl Desk {
     /// What plays now, on this computer or on the device being controlled. Also
     /// decides which of the two the controls and the media keys act on.
     pub fn current_audio(&mut self) -> Arc<PlayerState> {
+        #[cfg(test)]
+        if let Some(state) = demo::plays() {
+            return state;
+        }
         if let Some(mut snapshot) = self.connect.unseen(self.v.connect.error_seq) {
             self.claim_devices(&mut snapshot);
             self.v.connect = snapshot;
@@ -1444,6 +1568,7 @@ impl Desk {
                         self.set_dj_access(allowed);
                     }
                 }
+                Event::Tastes(artists, songs) => self.dj_tastes(artists, songs),
                 Event::Saved(u, rev, value) => {
                     if rev == self.v.revision {
                         self.v.membership.insert(u, value);
@@ -1730,9 +1855,12 @@ impl Desk {
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }
-        if ctx.time - self.v.saved_at > 6. && self.local.is_playing() {
-            self.save();
-            self.v.saved_at = ctx.time
+        // Whatever changed is on disk within seconds, however the app ends.
+        if ctx.time - self.v.saved_at > 3. {
+            self.v.saved_at = ctx.time;
+            if self.v.snapshot_ready && self.unsaved() {
+                self.save();
+            }
         }
         let busy = self.movie.busy()
             || self.dj.busy()
@@ -1748,7 +1876,11 @@ impl Desk {
         } else if busy {
             35
         } else if self.audio.is_playing() {
-            125
+            playing_delay(
+                self.audio.position_ms,
+                self.audio.duration_ms,
+                self.v.starting.is_some(),
+            )
         } else {
             420
         };
@@ -1826,7 +1958,7 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{connect, merge_search_history, soloist, sounding, RecentItem};
+    use super::{ahead, moved_on, connect, merge_search_history, soloist, sounding, RecentItem};
 
     fn recent(uri: &str) -> RecentItem {
         RecentItem {
@@ -1836,6 +1968,27 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_new_song_shows_before_the_servers_tell() {
+        let song = |uri: &str| connect::RemoteTrackView { uri: uri.into(), ..Default::default() };
+        let remote = connect::RemotePlayerView {
+            track: song("a"),
+            next: vec![song("b"), song("c"), song("b")],
+            ..Default::default()
+        };
+        let at = |uri: &str| {
+            let mut spot = soloist::Spot::default();
+            spot.uri = uri.into();
+            spot
+        };
+        assert_eq!(ahead(&at("a"), &remote), Some(0));
+        assert_eq!(ahead(&at("c"), &remote), Some(2));
+        assert_eq!(ahead(&at("z"), &remote), None);
+        assert_eq!(ahead(&at(""), &remote), None);
+        let moved = moved_on(&remote, 2);
+        assert!(moved.track.uri == "c" && moved.next.len() == 3);
+    }
 
     #[test]
     fn a_song_left_on_a_quiet_device_is_not_playing() {

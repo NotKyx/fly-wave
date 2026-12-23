@@ -30,7 +30,7 @@ impl Desk {
             self.popup(ui.ctx, Menu::Create)
         }
         ui.add(
-            Segmented::new(
+            segments(
                 &mut self.v.filter,
                 &[
                     tr("All"),
@@ -142,10 +142,12 @@ impl Desk {
                 Weight::Semibold,
                 WHITE,
             );
-            let subtitle = if item.subtitle.is_empty() {
+            // For an artist, Spotify's detail is the word "Artist" again.
+            let detail = i18n::label(&item.subtitle);
+            let subtitle = if detail.is_empty() || detail == label {
                 label.into()
             } else {
-                format!("{label}   ·   {}", i18n::label(&item.subtitle))
+                format!("{label}   ·   {detail}")
             };
             text(
                 ui,
@@ -621,29 +623,8 @@ impl Desk {
     }
     pub fn settings(&mut self, ui: &mut Ui) {
         title(ui, tr("Settings"));
-        let b = self.setting(ui, tr("Language"));
-        let current = self.extra.language.unwrap_or_else(i18n::current);
-        let mut selected = current.index();
-        let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
-        let picked = ui.in_rect("language", b, |ui| {
-            ComboBox::new(&mut selected, &names)
-                .width(b.width())
-                .max_height(220.)
-                .show(ui)
-        });
-        if picked {
-            let next = Language::from_index(selected);
-            if next != current {
-                self.extra.language = Some(next);
-                i18n::set(next);
-                self.v.lang_at = ui.ctx.time.max(0.001);
-                self.save();
-                crate::tray::refresh_language();
-                ui.ctx.request_repaint();
-            }
-        }
         let a = row(ui, 94.);
-        surface(ui, a, 23., 0.);
+        panel(ui, a, 23.);
         if let Some(p) = self.pages.get(&Route::Profile).cloned() {
             if let Page::Profile(user) = p.as_ref() {
                 self.cover(
@@ -699,7 +680,73 @@ impl Desk {
         ) {
             self.popup(ui.ctx, Menu::Logout)
         }
-        heading(ui, tr("Playback"));
+        section(ui, tr("General"));
+        let b = self.setting(ui, tr("Language"));
+        let current = self.extra.language.unwrap_or_else(i18n::current);
+        let mut selected = current.index();
+        let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
+        let picked = ui.in_rect("language", b, |ui| {
+            ComboBox::new(&mut selected, &names)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            let next = Language::from_index(selected);
+            if next != current {
+                self.change_language(next);
+                self.v.lang_at = ui.ctx.time.max(0.001);
+                ui.ctx.request_repaint();
+            }
+        }
+        #[cfg(windows)]
+        {
+            // Read once a second: Task Manager can change it too.
+            let id = ui.make_id("autostart");
+            let (at, mut on) = ui.ctx.try_get::<(f64, bool)>(id).unwrap_or((f64::MIN, false));
+            if ui.ctx.time - at > 1. {
+                on = autostart::enabled();
+                ui.ctx.set(id, (ui.ctx.time, on));
+            }
+            if self.switch_note(
+                ui,
+                tr("Start with Windows"),
+                tr("Opens in the tray when you turn on the computer."),
+                on,
+            ) {
+                if autostart::set(!on).is_err() {
+                    ui.ctx.toast(Some(Icon::Warning), tr("Windows didn’t allow the change."));
+                }
+                ui.ctx.set(id, (ui.ctx.time, autostart::enabled()));
+            }
+        }
+        // Closing always quits where the window cannot be hidden (Wayland).
+        if tray::can_hide() {
+            let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+            if self.switch_note(
+                ui,
+                tr("Close to tray"),
+                tr("Keep Fly Wave in the tray when the window is closed. Turn off to quit immediately."),
+                close_to_tray,
+            ) {
+                self.extra.close_behavior = if close_to_tray {
+                    CloseBehavior::Quit
+                } else {
+                    CloseBehavior::MinimizeToTray
+                };
+                self.save();
+            }
+        }
+        let keys = !self.extra.no_keys;
+        let note = match keys {
+            false => "",
+            true if self.media.is_some() && !self.v.media_error => tr("Media session ready"),
+            true => tr("Media session unavailable. Toggle to retry."),
+        };
+        if self.switch_note(ui, tr("Media keys"), note, keys) {
+            self.extra.no_keys ^= true
+        }
+        section(ui, tr("Playback"));
         let a = self.setting(ui, tr("Volume"));
         self.volume(ui, a);
         let b = self.setting(ui, tr("Audio output"));
@@ -714,52 +761,18 @@ impl Desk {
             self.v.pane = Pane::AudioOutput;
             self.jobs.outputs()
         }
-        let b = self.setting(ui, tr("Streaming quality"));
-        let mut quality = self.extra.audio_quality.index();
-        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
-        let picked = ui.in_rect("streaming-quality", b, |ui| {
-            ComboBox::new(&mut quality, &labels)
-                .width(b.width())
-                .max_height(220.)
-                .show(ui)
-        });
-        if picked {
-            self.extra.audio_quality = AudioQuality::from_index(quality);
-            flywave_core::spclient::set_audio_quality(self.extra.audio_quality);
-            self.refresh_soloist();
-            self.save();
-        }
-        let format = &self.audio.format_label;
-        let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
-        let a = row(ui, 28.);
-        if let Some(badge) = badge {
-            let line = tf("Currently playing: {format}", &[("format", format)]);
-            let text_w = ui.ctx.measure(&line, 14., Weight::Regular).x;
-            text(
-                ui,
-                rect(a.left(), a.top(), (text_w + 2.).min(a.width()), a.height()),
-                &line,
-                14.,
-                Weight::Regular,
-                MUTED,
-            );
-            let badge_w = ui.ctx.measure(badge, 11.5, Weight::Semibold).x + 22.;
-            let bx = (a.left() + text_w + 10.).min((a.right() - badge_w).max(a.left()));
-            let b = rect(bx, a.center().y - 11., badge_w, 22.);
-            ui.painter().fill(b, Corner::Capsule, Color::hex(0x1b7f86));
-            center(ui, b, badge, 11.5, Weight::Semibold, WHITE);
-        } else {
-            text(
-                ui,
-                a,
-                tr("Auto picks the best quality available, up to 320 kbps. Playback requires Spotify Premium."),
-                14.,
-                Weight::Regular,
-                MUTED,
-            );
+        self.quality_setting(ui);
+        if self.hosted() {
+            let on = self.extra.normalize.unwrap_or(true);
+            let note = tr("Plays every song at a similar level.");
+            if self.switch_note(ui, tr("Normalize volume"), note, on) {
+                self.extra.normalize = Some(!on);
+                self.refresh_soloist();
+                self.save();
+            }
         }
         self.soloist_settings(ui);
-        if self.hosted() {
+        if self.hosted() && !cfg!(windows) {
             para(ui, tr("Spotify’s player makes the sound itself, so the equalizer only changes files on this computer."));
         }
         self.equalizer(ui);
@@ -777,7 +790,7 @@ impl Desk {
         if ui
             .in_rect("rep", b, |ui| {
                 ui.add(
-                    Segmented::new(&mut mode, &[tr("Off"), tr("All"), tr("One")]).width(b.width()),
+                    segments(&mut mode, &[tr("Off"), tr("All"), tr("One")]).width(b.width()),
                 )
             })
             .changed()
@@ -787,46 +800,42 @@ impl Desk {
         if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
             self.toggle_shuffle_active()
         }
-        if self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
+        // Spotify's player always goes on to the next song.
+        if !self.hosted() && self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
         ui.enabled = enabled;
         if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
             self.extra.canvas ^= true
         }
-        if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
-            self.extra.no_keys ^= true
-        }
-        if !self.extra.no_keys {
-            para(
-                ui,
-                if self.media.is_some() && !self.v.media_error {
-                    tr("Media session ready")
-                } else {
-                    tr("Media session unavailable. Toggle to retry.")
-                },
-            )
-        }
         // Soloist is controlled through Connect, so with it there is no choice.
-        if !self.hosted()
-            && self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect)
-        {
-            self.extra.no_connect ^= true;
-            self.connect.enable(!self.extra.no_connect);
-            self.save();
+        if !self.hosted() {
+            let on = !self.extra.no_connect;
+            let status = self.connect.status();
+            let note = if on { tr(&status) } else { "" };
+            if self.switch_note(ui, tr("Spotify Connect (beta)"), note, on) {
+                self.extra.no_connect ^= true;
+                self.connect.enable(!self.extra.no_connect);
+                self.save();
+            }
         }
-        if !self.extra.no_connect {
-            para(ui, tr(&self.connect.status()));
+        if !self.extra.no_connect && discord::configured_client_id().is_some() {
             para(
                 ui,
                 tr("Connect uses a private Spotify session, so Discord shows only Fly Wave."),
             );
         }
-        heading(ui, tr("Appearance"));
+        section(ui, tr("Appearance"));
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true
         }
-        let b = self.setting(ui, tr("Frame rate limit"));
+        if self.setting_switch(ui, tr("Compact sidebar"), self.extra.compact) {
+            self.extra.compact ^= true
+        }
+        if self.setting_switch(ui, tr("Reduce motion"), self.extra.reduce) {
+            self.extra.reduce ^= true
+        }
+        let b = self.setting_note(ui, tr("Frame rate limit"), tr("Adaptive follows the display refresh rate."), CONTROL);
         let mut limit = match self.extra.fps_limit {
             FpsLimit::Fps60 => 0,
             FpsLimit::Fps90 => 1,
@@ -835,7 +844,7 @@ impl Desk {
         if ui
             .in_rect("fps-limit", b, |ui| {
                 ui.add(
-                    Segmented::new(&mut limit, &[tr("60 fps"), tr("90 fps"), tr("Adaptive")])
+                    segments(&mut limit, &[tr("60 fps"), tr("90 fps"), tr("Adaptive")])
                         .width(b.width()),
                 )
             })
@@ -848,54 +857,14 @@ impl Desk {
             };
             self.save();
         }
-        para(ui, tr("Adaptive follows the display refresh rate."));
         if self.setting_switch(ui, tr("Energy saver · 30 fps"), self.extra.eco) {
             self.extra.eco ^= true
         }
-        #[cfg(windows)]
-        {
-            // Read once a second: Task Manager can change it too.
-            let id = ui.make_id("autostart");
-            let (at, mut on) = ui.ctx.try_get::<(f64, bool)>(id).unwrap_or((f64::MIN, false));
-            if ui.ctx.time - at > 1. {
-                on = autostart::enabled();
-                ui.ctx.set(id, (ui.ctx.time, on));
-            }
-            if self.setting_switch(ui, tr("Start with Windows"), on) {
-                if autostart::set(!on).is_err() {
-                    ui.ctx.toast(Some(Icon::Warning), tr("Windows didn’t allow the change."));
-                }
-                ui.ctx.set(id, (ui.ctx.time, autostart::enabled()));
-            }
-            para(ui, tr("Opens in the tray when you turn on the computer."));
-        }
-        // Closing always quits where the window cannot be hidden (Wayland).
-        if tray::can_hide() {
-            let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-            if self.setting_switch(ui, tr("Close to tray"), close_to_tray) {
-                self.extra.close_behavior = if close_to_tray {
-                    CloseBehavior::Quit
-                } else {
-                    CloseBehavior::MinimizeToTray
-                };
-                self.save();
-            }
-            para(
-                ui,
-                tr("Keep Fly Wave in the tray when the window is closed. Turn off to quit immediately."),
-            );
-        }
-        if self.setting_switch(ui, tr("Reduce motion"), self.extra.reduce) {
-            self.extra.reduce ^= true
-        }
-        if self.setting_switch(ui, tr("Compact sidebar"), self.extra.compact) {
-            self.extra.compact ^= true
-        }
-        heading(ui, tr("Lyrics"));
+        section(ui, tr("Lyrics"));
         let b = self.setting(ui, tr("Text size"));
         ui.in_rect("text-size", b, |ui| {
             ui.add(
-                Segmented::new(
+                segments(
                     &mut self.extra.lyric_size,
                     &[tr("Small"), tr("Normal"), tr("Large")],
                 )
@@ -930,14 +899,14 @@ impl Desk {
             ui,
             "offset-reset",
             b.shrink2(vec2(42., 0.)),
-            &format!("{:+} ms", self.extra.offset),
+            &if self.extra.offset == 0 { "0 ms".into() } else { format!("{:+} ms", self.extra.offset) },
             None,
             false,
         ) {
             self.extra.offset = 0
         }
         if discord::configured_client_id().is_some() {
-            heading(ui, tr("Discord Rich Presence"));
+            section(ui, tr("Discord Rich Presence"));
             if self.setting_switch(ui, tr("Share listening activity"), self.extra.discord) {
                 self.extra.discord ^= true;
                 if self.extra.discord {
@@ -969,8 +938,13 @@ impl Desk {
                 tr("Uses the Fly Wave Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
             );
         }
-        heading(ui, tr("Storage"));
-        let a = self.setting(ui, tr("Cache limit after restart"));
+        section(ui, tr("Storage"));
+        let a = self.setting_note(
+            ui,
+            tr("Cache limit after restart"),
+            tr("Keeps songs you have played, to save data. Size in MB."),
+            CONTROL,
+        );
         let limits = [128, 256, 512, 1024, 2048];
         let mut i = limits
             .iter()
@@ -978,7 +952,7 @@ impl Desk {
             .unwrap_or(2);
         if ui
             .in_rect("limit", a, |ui| {
-                ui.add(Segmented::new(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
+                ui.add(segments(&mut i, &["128", "256", "512", "1 GB", "2 GB"]).width(a.width()))
             })
             .changed()
         {
@@ -1003,7 +977,7 @@ impl Desk {
                 self.go(Route::Files)
             }
         });
-        heading(ui, tr("About Fly Wave"));
+        section(ui, tr("About Fly Wave"));
         let status = row(ui, 26.);
         let checking = self.updater.checking();
         let spinning = checking && !self.extra.reduce;
@@ -1048,48 +1022,121 @@ impl Desk {
         } else {
             ui.vertical(ui.available_width(), actions);
         }
-        if self.setting_switch(ui, tr("Update automatically"), !self.extra.manual_updates) {
+        if self.switch_note(
+            ui,
+            tr("Update automatically"),
+            tr("New versions install when Fly Wave starts, unless music is playing. You stay signed in."),
+            !self.extra.manual_updates,
+        ) {
             self.extra.manual_updates ^= true;
             self.save();
         }
-        para(ui, tr("New versions install when Fly Wave starts, unless music is playing. You stay signed in."));
         ui.space(4.);
         para(ui, tr("Fly Wave is independent of Spotify AB."));
         ui.hyperlink(
             tr("Licenses"),
             "https://github.com/NotKyx/fly-wave/blob/main/THIRD_PARTY_NOTICES.md",
         );
-        heading(ui, tr("Keyboard shortcuts"));
+        section(ui, tr("Keyboard shortcuts"));
         shortcuts(ui);
     }
+    fn quality_setting(&mut self, ui: &mut Ui) {
+        // Only Spotify's own player gets lossless songs.
+        let hosted = self.hosted();
+        let mut options: Vec<(bool, AudioQuality)> =
+            AudioQuality::ALL.iter().map(|q| (false, *q)).collect();
+        if hosted {
+            options.insert(1, (true, AudioQuality::High));
+        }
+        let now = (hosted && self.extra.lossless, self.extra.audio_quality);
+        let mut selected = options
+            .iter()
+            .position(|o| if now.0 { o.0 } else { *o == now })
+            .unwrap_or(0);
+        let labels: Vec<&str> = options
+            .iter()
+            .map(|(lossless, q)| tr(if *lossless { "Lossless" } else { q.label() }))
+            .collect();
+        let format = self.audio.format_label.as_str();
+        let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
+        let mut note = String::from(if hosted {
+            tr("Auto lets Spotify choose what suits your connection. Lossless uses more data.")
+        } else {
+            tr("Auto picks the best quality available, up to 320 kbps. Playback requires Spotify Premium.")
+        });
+        if let Some(badge) = badge {
+            let format = match format.starts_with("FLAC") {
+                true => format!("{badge}   ·   {format}"),
+                false => format.to_owned(),
+            };
+            note.push('\n');
+            note.push_str(&tf("Currently playing: {format}", &[("format", &format)]));
+        }
+        let b = self.setting_note(ui, tr("Streaming quality"), &note, CONTROL);
+        let picked = ui.in_rect("streaming-quality", b, |ui| {
+            ComboBox::new(&mut selected, &labels)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            let (lossless, quality) = options[selected.min(options.len() - 1)];
+            self.extra.lossless = lossless;
+            self.extra.audio_quality = quality;
+            flywave_core::spclient::set_audio_quality(quality);
+            self.refresh_soloist();
+            self.save();
+        }
+    }
     fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
-        let a = row(ui, 48.);
-        let w = a.width();
-        let size = (w * 0.47).min(266.);
+        self.setting_note(ui, label, "", CONTROL)
+    }
+    /// One row of Settings: its name, what it does and, at the end, the place
+    /// for a control up to `control` wide.
+    fn setting_note(&self, ui: &mut Ui, label: &str, note: &str, control: f32) -> Rect {
+        let w = ui.available_width();
+        let size = (w * 0.47).min(control);
+        let words = (w - size - 45.).max(60.);
+        let style = TextStyle::new(13.).wrap(words);
+        let below = if note.is_empty() { 0. } else { ui.layout_text(note, &style).size.y };
+        let h = if note.is_empty() { 48. } else { (below + 49.).ceil() };
+        let a = row(ui, h);
         let theme = css::active();
         let op = theme.surface_opacity.unwrap_or(1.0);
+        // Dark enough for the words to be read over any artwork.
         let fill = theme
             .surface_bg
             .map(|c| c.fade(0.45 * op))
-            .unwrap_or_else(|| Color::white(0.044 * op));
+            .unwrap_or_else(|| PETROL.fade(0.5 * op));
         ui.painter().fill(a, wing(13.), fill);
-        text(
-            ui,
-            sub(a, 15., 0., w - size - 35., 48.),
-            label,
-            15.,
-            Weight::Medium,
-            text_color(),
-        );
-        sub(a, w - size - 14., 7., size, 34.)
+        let top = if note.is_empty() { (h - 24.) * 0.5 } else { 11. };
+        text(ui, sub(a, 15., top, words, 24.), label, 15., Weight::Medium, text_color());
+        if !note.is_empty() {
+            ui.in_rect(("note", label), sub(a, 15., 36., words, below), |ui| {
+                ui.styled_text(note, style, muted_color())
+            });
+        }
+        sub(a, w - size - 14., ((h - 34.) * 0.5).round(), size, 34.)
     }
-    pub fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
-        let a = self.setting(ui, label);
-        ui.in_rect(label, sub(a, a.width() - 56., 1., 56., 32.), |ui| {
+    pub fn setting_switch(&self, ui: &mut Ui, label: &str, value: bool) -> bool {
+        self.switch_note(ui, label, "", value)
+    }
+    pub fn switch_note(&self, ui: &mut Ui, label: &str, note: &str, mut value: bool) -> bool {
+        let a = self.setting_note(ui, label, note, 56.);
+        ui.in_rect(label, sub(a, a.width() - 56., 5., 56., 28.), |ui| {
             ui.add(Toggle::new(&mut value).tint(accent_color()).scale(0.86))
         })
         .changed()
     }
+}
+
+/// How wide the lists, sliders and choices of Settings can be.
+const CONTROL: f32 = 266.;
+
+/// A heading with more room above than below, so it belongs to what follows.
+fn section(ui: &mut Ui, s: &str) {
+    ui.space(14.);
+    heading(ui, s);
 }
 
 fn shortcuts(ui: &mut Ui) {

@@ -1957,13 +1957,9 @@ pub async fn load_track(pf: &Pathfinder, uri: &str) -> Result<Track, SpotifyErro
     Ok(parse_track(t, uri))
 }
 
-pub const DEFAULT_TIME_ZONE: &str = "Europe/Warsaw";
-
-pub async fn load_home(pf: &Pathfinder, facet: &str) -> Result<HomeData, SpotifyError> {
-    load_home_tz(pf, facet, DEFAULT_TIME_ZONE).await
-}
-
-pub async fn load_home_tz(
+/// The start page depends on the time of day where the listener is.
+/// `time_zone` is a name such as `America/Santiago`.
+pub async fn load_home(
     pf: &Pathfinder,
     facet: &str,
     time_zone: &str,

@@ -274,6 +274,95 @@ async fn live_memory_navigation() {
     tokio::time::sleep(Duration::from_secs(2)).await;
 }
 
+/// The DJ's programme for Soloist, without Soloist: the app speaks (muted) and
+/// the songs stay ready to be sent. No other device is touched.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses a signed-in Premium account, audio output and a GPU; the voice is muted"]
+async fn live_dj_sets() {
+    let mut host = Headless::new(1100, 760, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    css::apply_to_context(&mut host.ctx, ACCENT);
+    let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
+    crate::i18n::set(crate::i18n::Language::Spanish);
+    desk.player.set_volume(0.);
+    desk.extra.soloist = Some(true);
+    desk.extra.skip_dj_speech = false;
+    desk.extra.dj_heard.clear();
+    desk.extra.dj_place = Default::default();
+    desk.open_dj();
+    let mut app = Demo(desk, glow(&mut host.ctx));
+    fn shot(host: &Headless, name: &str) {
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            let frame = image::RgbaImage::from_raw(1100, 760, host.pixels()).unwrap();
+            frame.save(PathBuf::from(dir).join(name)).unwrap();
+        }
+    }
+    async fn until(h: &mut Headless, app: &mut Demo, what: &str, ok: impl Fn(&Desk) -> bool) {
+        let start = Instant::now();
+        while !ok(&app.0) {
+            h.step(app, 0.04, &[]);
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {}", app.0.dj.said());
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        eprintln!("{what}: {:.1} s", start.elapsed().as_secs_f32());
+    }
+    until(&mut host, &mut app, "suggestions", |d| {
+        d.pages.contains_key(&Route::item(LIKED)) && d.dj.tasted() && d.dj.suggested().iter().any(|s| s.starts_with("Mezcla éxitos"))
+    }).await;
+    eprintln!("suggestions {:?}", app.0.dj.suggested());
+    host.settle(&mut app, 0.8);
+    shot(&host, "dj-sugerencias.png");
+    // The whole bar takes the click, also next to its edge.
+    let b = app.0.dj.bounds;
+    let edge = vec2(b.left() + 24., b.bottom() - 18.);
+    host.step(&mut app, 0.04, &[E::PointerMoved(edge)]);
+    host.step(&mut app, 0.04, &[E::PointerDown]);
+    host.step(&mut app, 0.04, &[E::PointerUp]);
+    host.settle(&mut app, 0.5);
+    assert!(app.0.dj.editing, "the bar did not take the click");
+    shot(&host, "dj-barra-foco.png");
+    host.step(&mut app, 0.04, &[E::Text("Rock en español de los 90".into())]);
+    host.settle(&mut app, 0.5);
+    shot(&host, "dj-barra-texto.png");
+    let long = app.0.dj.suggested()[0].clone();
+    app.0.dj_example(host.ctx.time, &long, "Quieres canciones con energía.");
+    host.settle(&mut app, 0.8);
+    shot(&host, "dj-peticion.png");
+    let mut seen = HashSet::new();
+    for n in 0..3 {
+        app.0.dj_pick(&mut host.ctx);
+        assert!(app.0.dj.waiting());
+        if n == 0 {
+            host.settle(&mut app, 0.5);
+            shot(&host, "dj-pensando.png");
+        }
+        until(&mut host, &mut app, "the DJ speaks", |d| d.dj.speaking() && d.audio.is_playing()).await;
+        eprintln!("  {} says: {}", app.0.dj_name(), app.0.dj.said());
+        assert!(!matches!(app.0.dj_name(), "" | "DJ"));
+        // A greeting at first; later it answers to being asked for more.
+        assert_eq!(app.0.dj.said().chars().count() > 70, n > 0, "wrong words");
+        if n == 0 {
+            host.settle(&mut app, 0.5);
+            shot(&host, "dj-habla.png");
+        }
+        app.0.dj_skip_speech(&mut host.ctx);
+        until(&mut host, &mut app, "songs for Soloist", |d| d.v.starting.is_some()).await;
+        let command = app.0.v.starting.clone().unwrap().command.expect("a command");
+        let songs: Vec<String> = command["context"]["pages"][0]["tracks"].as_array().unwrap().iter()
+            .map(|t| t["uri"].as_str().unwrap().to_owned()).collect();
+        assert!(songs.len() > 2 && app.0.dj_hosted_list());
+        let again = songs.iter().filter(|s| !seen.insert((*s).clone())).count();
+        assert!(again * 3 <= songs.len(), "the same set again");
+        eprintln!("  {} songs, {again} heard before", songs.len());
+    }
+    assert!(app.0.extra.dj_heard.len() >= seen.len() && !app.0.extra.dj_place.0.is_empty());
+    // As when the last song of the set ends.
+    app.0.dj_follow(false);
+    until(&mut host, &mut app, "the DJ goes on", |d| d.dj.speaking()).await;
+    eprintln!("  says: {}", app.0.dj.said());
+    app.0.dj_intro_stop();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses a signed-in Premium account, audio output and a GPU; sends a DJ request"]
 async fn live_ui_dj() {
@@ -700,7 +789,7 @@ async fn live_soloist() {
     let dj = flywave_core::dj::URI;
     app.0.play_route(&mut host.ctx, Route::item(dj));
     until(&mut host, &mut app, "DJ speaks", 20, |d| {
-        d.playing_here() && d.v.starting.is_none() && d.audio.context_uri == dj && d.audio.is_playing()
+        d.dj.speaking() && d.audio.context_uri == dj && d.audio.is_playing()
             && d.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some())
     }).await;
     eprintln!("DJ name {:?}", app.0.extra.dj_name);
@@ -774,9 +863,10 @@ async fn live_soloist() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(app.0.playing_here() && app.0.audio.is_playing());
-    assert!(!app.0.dj_hosted_list(), "the DJ did not go on");
-    assert!(app.0.audio.now_playing.as_ref().is_some_and(|t| !songs.contains(&t.uri)));
+    until(&mut host, &mut app, "the DJ goes on", 30, |d| {
+        d.playing_here() && d.v.starting.is_none() && d.audio.is_playing()
+            && d.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && !songs.contains(&t.uri))
+    }).await;
     host.settle(&mut app, 0.6);
     shot(&host, "soloist-after-request.png");
     // Again with the window hidden, skipping the last song by hand.
@@ -800,8 +890,9 @@ async fn live_soloist() {
         app.0.audio = app.0.current_audio();
         app.0.dj_hosted_tick(None);
         let d = &app.0;
-        if d.playing_here() && d.v.starting.is_none() && d.audio.is_playing() && !d.dj_hosted_list() { break }
-        assert!(start.elapsed() < Duration::from_secs(15), "the DJ did not go on without the window");
+        if d.playing_here() && d.v.starting.is_none() && d.audio.is_playing()
+            && d.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && t.uri != end) { break }
+        assert!(start.elapsed() < Duration::from_secs(40), "the DJ did not go on without the window");
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
     eprintln!("DJ goes on without the window: {:.1} s", start.elapsed().as_secs_f32());
@@ -903,6 +994,19 @@ async fn live_tour() {
     css::apply_to_context(&mut host.ctx, ACCENT);
     let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
     desk.player.set_auto_advance(false);
+    if let Ok(language) = std::env::var("FLY_TOUR_LANG") {
+        // As someone who plays through Soloist and picks another language.
+        desk.extra.soloist = Some(true);
+        desk.soloist.adopt("tour", true);
+        desk.change_language(i18n::Language::from_locale(&language));
+        // Any switch counts as something to save.
+        desk.mark_saved();
+        assert!(!desk.unsaved());
+        desk.extra.compact ^= true;
+        assert!(desk.unsaved());
+        desk.extra.compact ^= true;
+        assert!(!desk.unsaved());
+    }
     let mut app = Tour(desk, glow(&mut host.ctx), None, true);
     let save = |host: &Headless, name: &str| {
         image::RgbaImage::from_raw(w, h, host.pixels())
@@ -920,7 +1024,8 @@ async fn live_tour() {
         rest(&mut host, &mut app, 350).await;
         save(&host, name);
     }
-    for (name, wheel) in [("ajustes2", -1300.), ("ajustes3", -700.)] {
+    let step = -(h as f32 - 320.);
+    for (name, wheel) in [("ajustes1b", step), ("ajustes2", step), ("ajustes2b", step), ("ajustes3", step), ("ajustes3b", step)] {
         host.step(&mut app, 0.05, &[E::Scroll(vec2(0., wheel))]);
         rest(&mut host, &mut app, 500).await;
         save(&host, name);

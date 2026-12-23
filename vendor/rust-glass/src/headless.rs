@@ -176,3 +176,43 @@ impl Headless {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Picture;
+    impl App for Picture {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            ctx.background().icon(vec2(20., 20.), 18., crate::Icon::Play, crate::Color::WHITE);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn an_equal_frame_is_not_shown_again() {
+        let mut host = Headless::new(120, 40, 1.).unwrap();
+        let mut app = Picture;
+        host.step(&mut app, 0.1, &[]);
+        host.step(&mut app, 0.1, &[]);
+        let view = host.view.clone();
+        let mut asked = 0;
+        let mut show = |host: &mut Headless, always: bool, give: bool| {
+            let mut target = || {
+                asked += 1;
+                give.then(|| view.clone())
+            };
+            let drawn = host.renderer.render_to(&host.ctx.paint.data, &mut target, always, 120, 40);
+            (drawn, std::mem::take(&mut asked))
+        };
+        // Nothing changed: the screen is not even asked for.
+        assert_eq!(show(&mut host, false, true), (false, 0));
+        // The window lost its picture.
+        assert_eq!(show(&mut host, true, true), (true, 1));
+        // A change without a screen to draw on is kept for the next frame.
+        host.ctx.paint.data.shapes[0].color = [1., 0., 0., 1.];
+        assert_eq!(show(&mut host, false, false), (false, 1));
+        assert_eq!(show(&mut host, false, true), (true, 1));
+        assert_eq!(show(&mut host, false, true), (false, 0));
+    }
+}

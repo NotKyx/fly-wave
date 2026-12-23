@@ -40,7 +40,29 @@ impl Clip {
     }
 
     pub fn decode(&self) -> std::result::Result<flywave_audio::DecodedAudio, String> {
-        flywave_audio::decode_file_bytes((*self.audio).clone(), "mp3")
+        let mut audio = flywave_audio::decode_file_bytes((*self.audio).clone(), "mp3")?;
+        level_voice(&mut audio.samples, audio.sample_rate as usize * audio.channels as usize);
+        Ok(audio)
+    }
+}
+
+/// Brings the voice up to the level songs have. Spotify sends it some 10 dB
+/// quieter; it is only raised as far as its loudest moment allows.
+fn level_voice(samples: &mut [f32], per_second: usize) {
+    const TARGET_DB: f32 = -16.;
+    let blocks: Vec<f32> = samples
+        .chunks((per_second * 2 / 5).max(1))
+        .map(|b| b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32)
+        .filter(|power| *power > 1e-5) // not the pauses
+        .collect();
+    let peak = samples.iter().fold(0f32, |m, x| m.max(x.abs()));
+    if blocks.is_empty() || peak <= 0. {
+        return;
+    }
+    let mean = 10. * (blocks.iter().sum::<f32>() / blocks.len() as f32).log10();
+    let gain = 10f32.powf((TARGET_DB - mean) / 20.).min(0.89 / peak);
+    if gain > 1. {
+        samples.iter_mut().for_each(|x| *x *= gain);
     }
 }
 
@@ -48,6 +70,9 @@ pub struct Page {
     pub tracks: Vec<Track>,
     pub next: Option<Cursor>,
     pub missed_voice: bool,
+    /// What the DJ says instead of its introduction when the listener asked
+    /// for something else.
+    pub jump: Option<Track>,
 }
 
 #[derive(Clone)]
@@ -69,6 +94,8 @@ struct Line {
     provider: String,
     voice: String,
     image: String,
+    /// The DJ's name, which depends on the account.
+    artist: String,
 }
 
 fn nested(buf: &[u8], tag: u32) -> Option<&[u8]> {
@@ -89,6 +116,7 @@ impl Line {
             provider: value("tts_provider"),
             voice: value("voice"),
             image: value("image"),
+            artist: value("artist"),
         })
     }
 
@@ -153,7 +181,11 @@ impl Line {
         let mut track = Track {
             uri: format!("rustify:dj:{}", ID.fetch_add(1, Ordering::Relaxed)),
             title: "DJ is speaking".into(),
-            artist_names: "Spotify DJ".into(),
+            artist_names: if self.artist.is_empty() {
+                "Spotify DJ".into()
+            } else {
+                self.artist
+            },
             color: Some(0x1352f7),
             playable: true,
             narration: Some(Clip::from_mp3(
@@ -183,7 +215,9 @@ fn failed(e: SpotifyError) -> &'static str {
 }
 
 fn page_url(v: &Value) -> Option<String> {
-    let path = v["next_page_url"].as_str()?.strip_prefix("hm://")?;
+    trusted(v["next_page_url"].as_str()?.strip_prefix("hm://")?)
+}
+fn trusted(path: &str) -> Option<String> {
     let tail = path.strip_prefix(SESSION)?.strip_prefix('/')?;
     if tail.is_empty() || tail.split('?').next()?.contains("..") {
         return None;
@@ -237,11 +271,16 @@ async fn assemble(
         tracks: tracks.into_iter().map(|(_, t)| t).collect(),
         next,
         missed_voice,
+        jump: None,
     })
 }
 
 async fn radio(api: &ApiClient, url: String, welcome: Option<Line>) -> Result<Page> {
     let page = api.get_json(&url).await.map_err(failed)?;
+    set(api, &page, &url, welcome).await
+}
+
+async fn set(api: &ApiClient, page: &Value, url: &str, welcome: Option<Line>) -> Result<Page> {
     let mut lines: Vec<_> = welcome.into_iter().map(|l| (0, l)).collect();
     let mut uris = Vec::new();
     for item in page["tracks"].as_array().into_iter().flatten().take(30) {
@@ -255,10 +294,27 @@ async fn radio(api: &ApiClient, url: String, welcome: Option<Line>) -> Result<Pa
             }
         }
     }
-    let next = page_url(&page)
-        .filter(|u| *u != url)
+    let next = page_url(page)
+        .filter(|u| u != url)
         .map(|u| Cursor(Source::Radio(u)));
     assemble(api, uris, lines, next).await
+}
+
+/// How recently a set was heard: 0 when it is new, else higher the later its
+/// songs come in `heard`, which goes from old to new.
+fn heard_at(page: &Value, heard: &[String]) -> usize {
+    let tracks = page["tracks"].as_array().into_iter().flatten();
+    let songs: Vec<String> = tracks.filter_map(song).collect();
+    let places: Vec<usize> = songs
+        .iter()
+        .filter_map(|s| heard.iter().rposition(|h| h == s))
+        .collect();
+    // A song in common does not make it the same set.
+    if songs.is_empty() || places.len() * 3 > songs.len() {
+        places.into_iter().max().map_or(usize::MAX, |i| i + 1)
+    } else {
+        0
+    }
 }
 
 fn song(v: &Value) -> Option<String> {
@@ -278,15 +334,76 @@ pub async fn available(api: &ApiClient) -> Option<bool> {
     }
 }
 
-pub async fn start(api: &ApiClient) -> Result<Page> {
-    let session = api
-        .get_json(&format!(
-            "{SPCLIENT_BASE}/{SESSION}?contextUri={URI}&reason=interactive"
-        ))
-        .await
-        .map_err(failed)?;
-    let first = page_url(&session["pages"][0]).ok_or("Spotify did not return a DJ session.")?;
-    radio(api, first, Line::metadata(&session["metadata"], "welcome")).await
+/// How far to look for a set that was not heard yet.
+const LOOK_AHEAD: usize = 16;
+
+/// The next set the listener has not heard. Spotify makes one long programme a
+/// day and always gives it from its first set, so the place in it is kept here.
+/// `from` is where to go on; `greet` adds the DJ's welcome.
+pub async fn pick(
+    api: &ApiClient,
+    from: Option<Cursor>,
+    heard: &[String],
+    greet: bool,
+) -> Result<Page> {
+    let kept = from.and_then(|c| c.place().map(str::to_owned));
+    let mut welcome = None;
+    let mut top = None;
+    if greet || kept.is_none() {
+        let session = api
+            .get_json(&format!(
+                "{SPCLIENT_BASE}/{SESSION}?contextUri={URI}&reason=interactive"
+            ))
+            .await
+            .map_err(failed)?;
+        top = page_url(&session["pages"][0]);
+        if greet {
+            welcome = Line::metadata(&session["metadata"], "welcome");
+        }
+    }
+    let mut found = None;
+    if let Some(url) = kept {
+        // Fails when the kept place belongs to a programme that is over.
+        found = look(api, url, heard).await.ok().filter(|(at, ..)| *at == 0);
+    }
+    let (_, url, page) = match (found, top) {
+        (Some(found), _) => found,
+        (None, Some(top)) => look(api, top, heard).await?,
+        (None, None) => return Box::pin(pick(api, None, heard, greet)).await,
+    };
+    let jump = async {
+        let line = Line::metadata(&page["tracks"][0]["metadata"], "jump")?;
+        let wait = Duration::from_secs(10);
+        tokio::time::timeout(wait, line.track(api)).await.ok()?
+    };
+    let (found, jump) = tokio::join!(set(api, &page, &url, welcome), jump);
+    found.map(|found| Page { jump, ..found })
+}
+
+/// The first new set from this place on, or the one heard longest ago.
+async fn look(
+    api: &ApiClient,
+    mut url: String,
+    heard: &[String],
+) -> Result<(usize, String, Value)> {
+    let mut best: Option<(usize, String, Value)> = None;
+    for _ in 0..LOOK_AHEAD {
+        let page = match api.get_json(&url).await {
+            Ok(page) => page,
+            Err(e) if best.is_none() => return Err(failed(e)),
+            Err(_) => break,
+        };
+        let at = heard_at(&page, heard);
+        let next = page_url(&page).filter(|u| *u != url);
+        if best.as_ref().is_none_or(|(b, ..)| at < *b) {
+            best = Some((at, url, page));
+        }
+        match next {
+            Some(next) if at > 0 => url = next,
+            _ => break,
+        }
+    }
+    best.ok_or("Spotify did not return a DJ session.")
 }
 
 fn action(v: &Value, name: &str) -> Option<Value> {
@@ -427,6 +544,17 @@ async fn requested(
     assemble(api, uris, lines, next).await
 }
 impl Cursor {
+    /// The place in the DJ's programme, to keep it for later.
+    pub fn place(&self) -> Option<&str> {
+        match &self.0 {
+            Source::Radio(url) => Some(url),
+            Source::Request { .. } => None,
+        }
+    }
+    pub fn at(place: &str) -> Option<Self> {
+        let path = place.strip_prefix(SPCLIENT_BASE)?.strip_prefix('/')?;
+        trusted(path).map(|url| Self(Source::Radio(url)))
+    }
     pub async fn load(self, api: &ApiClient) -> Result<Page> {
         match self.0 {
             Source::Radio(url) => radio(api, url, None).await,
@@ -446,6 +574,26 @@ impl Cursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_voice_is_raised_without_clipping() {
+        let tone = |level: f32| -> Vec<f32> {
+            (0..44_100).map(|i| level * (i as f32 * 0.05).sin()).collect()
+        };
+        let mut quiet = tone(0.05);
+        level_voice(&mut quiet, 44_100);
+        let rms = (quiet.iter().map(|x| x * x).sum::<f32>() / quiet.len() as f32).sqrt();
+        assert!((20. * rms.log10() + 16.).abs() < 0.1);
+        // One loud moment sets the limit.
+        let mut sharp = tone(0.05);
+        sharp[100] = 0.5;
+        level_voice(&mut sharp, 44_100);
+        assert!((sharp[100] - 0.89).abs() < 1e-3);
+        let mut loud = tone(0.8);
+        level_voice(&mut loud, 44_100);
+        assert_eq!(loud, tone(0.8));
+        level_voice(&mut [0.; 10], 44_100);
+    }
     use std::collections::HashMap;
     #[test]
     fn text_payload() {
@@ -461,6 +609,50 @@ mod tests {
     fn trusted_page() {
         assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/abc?page=1")})).is_some());
         assert!(page_url(&json!({"next_page_url":"https://other.invalid"})).is_none());
+    }
+    #[test]
+    fn a_place_in_the_programme_is_kept() {
+        let url = page_url(&json!({"next_page_url":format!("hm://{SESSION}/abc?page=2")})).unwrap();
+        let cursor = Cursor::at(&url).unwrap();
+        assert_eq!(cursor.place(), Some(url.as_str()));
+        assert!(Cursor::at("https://other.invalid/x").is_none());
+        assert!(Cursor::at(&format!("{SPCLIENT_BASE}/other/abc")).is_none());
+    }
+    #[test]
+    fn a_set_is_new_unless_part_of_it_was_heard() {
+        let id = |c: char| format!("spotify:track:{}", c.to_string().repeat(22));
+        let page = json!({"tracks": "abcde".chars().map(|c| json!({"uri": id(c)})).collect::<Vec<_>>()});
+        let heard = |s: &str| s.chars().map(id).collect::<Vec<_>>();
+        assert_eq!(heard_at(&page, &[]), 0);
+        assert_eq!(heard_at(&page, &heard("xay")), 0);
+        assert_eq!(heard_at(&page, &heard("abcdex")), 5);
+        // The one heard longer ago is the better choice.
+        assert!(heard_at(&page, &heard("abcdexyz")) < heard_at(&page, &heard("xyzabcde")));
+        assert_eq!(heard_at(&json!({"tracks": []}), &[]), usize::MAX);
+    }
+    /// Picking again and again gives other music, also after a restart.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "Uses a signed-in Spotify session"]
+    async fn live_picks_differ() {
+        let s = crate::AuthSession::from_default().await.ok().unwrap();
+        let api = ApiClient::from_session(&s);
+        let (mut heard, mut place) = (Vec::<String>::new(), None::<String>);
+        for n in 0..5 {
+            // The fourth forgets the place, as on another day.
+            let from = place.as_deref().filter(|_| n != 3).and_then(Cursor::at);
+            let start = std::time::Instant::now();
+            let page = pick(&api, from, &heard, n == 0).await.unwrap();
+            let songs: Vec<&Track> = page.tracks.iter().filter(|t| t.narration.is_none()).collect();
+            eprintln!("pick {n} in {} ms: {}", start.elapsed().as_millis(), songs.iter().map(|t| format!("{} - {}", t.artist_names, t.title)).collect::<Vec<_>>().join(" | "));
+            for t in page.tracks.iter().filter(|t| t.narration.is_some()).chain(&page.jump) {
+                eprintln!("   says {}", t.narration.as_ref().unwrap().text);
+            }
+            assert!(page.jump.is_some() && page.tracks[0].narration.is_some() && !songs.is_empty());
+            let again = songs.iter().filter(|t| heard.contains(&t.uri)).count();
+            assert!(again * 3 <= songs.len(), "the same set came twice");
+            heard.extend(songs.iter().map(|t| t.uri.clone()));
+            place = page.next.as_ref().and_then(|c| c.place()).map(str::to_owned);
+        }
     }
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "Uses a signed-in Spotify session"]
@@ -479,7 +671,7 @@ mod tests {
             let mut page = if request_mode {
                 request(&api, &country, "Chill jazz", None).await
             } else {
-                start(&api).await
+                pick(&api, None, &[], true).await
             }
             .unwrap();
             let mut heard = false;
@@ -504,6 +696,18 @@ mod tests {
         }
     }
 
+    /// Signs a test copy in, in the folder LOCALAPPDATA names. The listener
+    /// approves it on Spotify's page.
+    #[tokio::test]
+    #[ignore = "waits for the listener to approve it"]
+    async fn live_sign_in() {
+        assert!(std::env::var("FLYWAVE_TEST_DATA").is_ok(), "use a folder of its own");
+        crate::login::await_device_login(crate::login::DEFAULT_SCOPES, |code, state| {
+            eprintln!("{state} {}", code.verification_uri_complete)
+        })
+        .await
+        .expect("signed in");
+    }
     /// What Spotify answers to a written request, set by set. Plays nothing.
     #[tokio::test]
     #[ignore = "uses a signed-in Premium account"]

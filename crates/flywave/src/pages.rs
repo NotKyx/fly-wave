@@ -870,7 +870,7 @@ impl Desk {
         });
     }
     fn media_mode(&mut self, ui: &mut Ui) {
-        ui.add(Segmented::new(&mut self.v.video, &[tr("Audio"), tr("Video")]).width(216.));
+        ui.add(segments(&mut self.v.video, &[tr("Audio"), tr("Video")]).width(216.));
         if self.v.video == 1 {
             empty(
                 ui,
@@ -1155,9 +1155,12 @@ impl Desk {
     }
     fn home_header(&mut self, ui: &mut Ui, h: &HomeData) {
         let a = row(ui, 52.);
-        let titlew = ui.ctx.measure(&h.greeting, 35., Weight::Bold).x;
+        // By the clock of the computer, also when the page was loaded hours ago.
+        let hour = if cfg!(test) { 15 } else { dj::local_hour() };
+        let hello = greeting(hour, i18n::current());
+        let titlew = ui.ctx.measure(hello, 35., Weight::Bold).x;
         let compact = titlew + 390. > a.width();
-        text(ui, a, &h.greeting, 35., Weight::Bold, WHITE);
+        text(ui, a, hello, 35., Weight::Bold, WHITE);
         let b = if compact { row(ui, 36.) } else { a };
         let mut right = b.right();
         let active = match &self.route {
@@ -1950,4 +1953,23 @@ fn play_target_survives_hover_and_press() {
         ctx.end_frame()
     }
     assert_eq!(clicks, 1)
+}
+
+/// What to say at this hour. In Spanish the afternoon lasts until eight.
+fn greeting(hour: u32, language: i18n::Language) -> &'static str {
+    let evening = if language == i18n::Language::Spanish { 20 } else { 18 };
+    match hour {
+        5..12 => tr("Good morning"),
+        h if (12..evening).contains(&h) => tr("Good afternoon"),
+        _ => tr("Good evening"),
+    }
+}
+
+#[test]
+fn the_greeting_follows_the_clock() {
+    use i18n::Language::{English, Spanish};
+    let says = |hours: [u32; 7], l| hours.map(|h| greeting(h, l));
+    let (m, a, e) = ("Good morning", "Good afternoon", "Good evening");
+    assert_eq!(says([4, 5, 11, 12, 17, 18, 23], English), [e, m, m, a, a, e, e]);
+    assert_eq!(says([4, 5, 11, 12, 17, 19, 20], Spanish), [e, m, m, a, a, a, e]);
 }

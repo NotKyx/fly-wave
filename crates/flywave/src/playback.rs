@@ -19,7 +19,7 @@ fn canvas_retry_delay(failures: u32) -> f64 {
     CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
 }
 pub fn stream_badge(format_label: &str) -> Option<&'static str> {
-    if format_label.starts_with("FLAC ") {
+    if format_label.starts_with("FLAC") {
         Some(tr("Lossless"))
     } else if format_label.starts_with("Ogg Vorbis 320") {
         Some(tr("320 kbps"))
@@ -181,9 +181,9 @@ fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> 
     if let Some(seek) = seek {
         return seek.clamp(0., 1.);
     }
-    // Match the normal 8 Hz playback tick so a 60 fps lyric sweep does not
+    // Match the normal 4 Hz playback tick so a 60 fps lyric sweep does not
     // redraw the distant progress bar and its glass every frame.
-    let ms = position_ms / 125 * 125;
+    let ms = position_ms / 250 * 250;
     (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
 }
 pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
@@ -913,7 +913,7 @@ impl Desk {
                     let tabs = sub(b, 0., 1., b.width() - 45., 36.);
                     ui.in_rect("queue-tabs", tabs, |ui| {
                         ui.add(
-                            Segmented::new(&mut self.v.history_tab, &[tr("Queue"), tr("Recents")])
+                            segments(&mut self.v.history_tab, &[tr("Queue"), tr("Recents")])
                                 .width(tabs.width()),
                         )
                     });
@@ -1111,9 +1111,9 @@ mod tests {
     }
     #[test]
     fn progress_updates_once_per_playback_tick() {
-        assert_eq!(displayed_progress(124, 1000, None), 0.);
-        assert_eq!(displayed_progress(125, 1000, None), 0.125);
-        assert_eq!(displayed_progress(999, 1000, None), 0.875);
+        assert_eq!(displayed_progress(249, 1000, None), 0.);
+        assert_eq!(displayed_progress(250, 1000, None), 0.25);
+        assert_eq!(displayed_progress(999, 1000, None), 0.75);
         assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
     }
     #[test]

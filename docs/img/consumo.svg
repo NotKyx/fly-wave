@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" role="img" aria-labelledby="t d" font-family="'Segoe UI',system-ui,-apple-system,Roboto,'Helvetica Neue',Arial,sans-serif">
+<title id="t">Memoria que usa Fly Wave frente a la app oficial de Spotify</title>
+<desc id="d">Con música: Fly Wave 143 MB, Spotify 667 MB. Sin música: Fly Wave 122 MB, Spotify 678 MB.</desc>
+<path d="M9 0H846Q880 0 880 34V391Q880 400 871 400H9Q0 400 0 391V9Q0 0 9 0Z" fill="#06181e"/>
+<text x="40" y="66" font-size="34" font-weight="700" fill="#65ded5">78 % menos memoria con música</text>
+<text x="40" y="96" font-size="16" fill="#b1c7d0">Memoria RAM en el mismo PC. Menos es mejor.</text>
+<text x="40" y="142" font-size="17" font-weight="600" fill="#f3f8fc">Con música sonando</text>
+<text x="40" y="181" font-size="16" fill="#f3f8fc">Fly Wave</text>
+<path d="M140 158H234Q250 158 250 174V188Q250 192 246 192H140Q136 192 136 188V162Q136 158 140 158Z" fill="#65ded5"/>
+<text x="262" y="183" font-size="22" font-weight="700" fill="#f3f8fc">143 MB</text>
+<text x="40" y="225" font-size="16" fill="#b1c7d0">Spotify</text>
+<path d="M140 202H654Q670 202 670 218V232Q670 236 666 236H140Q136 236 136 232V206Q136 202 140 202Z" fill="#3d6472"/>
+<text x="682" y="227" font-size="22" font-weight="700" fill="#b1c7d0">667 MB</text>
+<text x="40" y="278" font-size="17" font-weight="600" fill="#f3f8fc">Abiertos, sin música</text>
+<text x="40" y="317" font-size="16" fill="#f3f8fc">Fly Wave</text>
+<path d="M140 294H218Q234 294 234 310V324Q234 328 230 328H140Q136 328 136 324V298Q136 294 140 294Z" fill="#65ded5"/>
+<text x="246" y="319" font-size="22" font-weight="700" fill="#f3f8fc">122 MB</text>
+<text x="40" y="361" font-size="16" fill="#b1c7d0">Spotify</text>
+<path d="M140 338H662Q678 338 678 354V368Q678 372 674 372H140Q136 372 136 368V342Q136 338 140 338Z" fill="#3d6472"/>
+<text x="690" y="363" font-size="22" font-weight="700" fill="#b1c7d0">678 MB</text>
+</svg>

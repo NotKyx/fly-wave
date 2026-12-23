@@ -5,6 +5,8 @@ pub mod flac;
 pub mod local;
 pub mod ogg;
 pub mod playback;
+mod resample;
+pub mod route;
 mod spectrum;
 pub use spectrum::Spectrum;
 
