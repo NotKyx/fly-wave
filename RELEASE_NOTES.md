@@ -1,7 +1,6 @@
-# Fly Wave 0.2.3
+# Fly Wave 0.2.4
 
 ## What’s new
 
-- La música sigue al desenchufar o cambiar de audífonos.
-- El aleatorio y repetir responden al momento, y el aleatorio mezcla mucho mejor las listas largas.
-- Preparada para cortarse menos cuando el PC está muy ocupado.
+- Las novedades de cada versión se leen completas, sin cortarse.
+- Con todo lo de la 0.2.3: la música sigue al cambiar de audífonos y el aleatorio responde al momento.
