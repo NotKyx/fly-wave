@@ -119,8 +119,25 @@ pub fn pick_folder() -> Option<String> {
     .flatten()
 }
 
+/// Whether this Windows has Media Foundation. The app links to it so that it
+/// loads on first use, and calling it without the files would end the app.
+#[cfg(windows)]
+fn has_media() -> bool {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+    };
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Constant names of system files. They stay loaded for the calls to come.
+    let load = |name: PCWSTR| unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    *FOUND.get_or_init(|| load(w!("mfplat.dll")).is_ok() && load(w!("mfreadwrite.dll")).is_ok())
+}
+
 #[cfg(windows)]
 pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
+    if !has_media() {
+        return None;
+    }
     // The source is an in-memory Canvas MP4, never an episode video or URL.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
@@ -218,6 +235,19 @@ fn layout(w: usize, h: usize, len: usize) -> Option<(usize, usize)> {
     }
     None
 }
+#[cfg(windows)]
+#[test]
+fn windows_decodes_a_clip() {
+    // Servers, as in GitHub's checks, and Windows N may come without a decoder.
+    if !has_media() || std::env::var_os("GITHUB_ACTIONS").is_some() {
+        return;
+    }
+    let frames = decode_canvas(include_bytes!("../tests/fixtures/canvas_tiny.mp4").to_vec());
+    let frames = frames.expect("Media Foundation reads the clip");
+    assert!(!frames.is_empty());
+    assert!(frames.iter().all(|f| f.len() == (VW * VH * 3 / 2) as usize));
+}
+
 #[cfg(windows)]
 #[test]
 fn padded_frames() {

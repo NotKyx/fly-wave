@@ -10,6 +10,18 @@ pub enum SpotifyError {
     UnknownQuery(&'static str),
 }
 
+impl SpotifyError {
+    /// Whether the same request can work a little later: no network, too many
+    /// requests, or a fault on Spotify's side.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            SpotifyError::Http(_) => true,
+            SpotifyError::Status { status, .. } => matches!(status, 401 | 408 | 429 | 500..),
+            _ => false,
+        }
+    }
+}
+
 impl fmt::Display for SpotifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

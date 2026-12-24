@@ -47,6 +47,67 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("bak.json")
+}
+
+/// Reads settings. The last ones that could be read are kept in a second file,
+/// and take its place if this one is damaged. What is damaged is set aside, so
+/// that nothing is saved over it.
+pub fn load_settings<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let mut read = fs::read(path);
+    // Another program, such as an antivirus, can hold it for a moment.
+    for _ in 0..5 {
+        match &read {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                read = fs::read(path);
+            }
+            _ => break,
+        }
+    }
+    let backup = backup_path(path);
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Ok(bytes) => {
+            if let Ok(settings) = serde_json::from_slice(&bytes) {
+                if fs::read(&backup).ok().as_ref() != Some(&bytes) {
+                    let _ = write_whole(&backup, &bytes);
+                }
+                return Some(settings);
+            }
+            let _ = fs::rename(path, path.with_extension("bad.json"));
+            let kept = fs::read(backup).ok()?;
+            let settings = serde_json::from_slice(&kept).ok()?;
+            let _ = write_whole(path, &kept);
+            Some(settings)
+        }
+        // Still held: it may be fine, so it stays where it is.
+        Err(_) => serde_json::from_slice(&fs::read(backup).ok()?).ok(),
+    }
+}
+
+/// Writes settings, whole or not at all.
+pub fn save_settings<T: Serialize>(path: &Path, settings: &T) -> Result<(), SpotifyError> {
+    write_whole(path, &serde_json::to_vec_pretty(settings)?)?;
+    Ok(())
+}
+
+/// Forgets the second copy, which can name the account that signs out.
+pub fn forget_backup(path: &Path) {
+    let _ = fs::remove_file(backup_path(path));
+    let _ = fs::remove_file(path.with_extension("bad.json"));
+}
+
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
 /// Persistent 40-char hex device id shared by client-token and Connect.
 pub fn stable_device_id() -> String {
     static ID: OnceLock<String> = OnceLock::new();
@@ -145,10 +206,7 @@ pub fn preferences_path() -> PathBuf {
 }
 
 pub fn load_preferences_from(path: &Path) -> Preferences {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => Preferences::default(),
-    }
+    load_settings(path).unwrap_or_default()
 }
 
 pub fn load_preferences() -> Preferences {
@@ -156,18 +214,11 @@ pub fn load_preferences() -> Preferences {
 }
 
 pub fn save_preferences_to(path: &Path, prefs: &Preferences) -> Result<(), SpotifyError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(prefs)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    save_settings(path, prefs)
 }
 
-pub fn save_preferences(prefs: &Preferences) {
-    let _ = save_preferences_to(&preferences_path(), prefs);
+pub fn save_preferences(prefs: &Preferences) -> Result<(), SpotifyError> {
+    save_preferences_to(&preferences_path(), prefs)
 }
 
 #[cfg(test)]
@@ -191,6 +242,34 @@ mod tests {
         let loaded = load_liked_from(&path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].uri, "spotify:track:a");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_settings_come_back_and_are_not_written_over() {
+        let dir = std::env::temp_dir().join(format!("flywave-damaged-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("prefs.json");
+        let volume = |v| Preferences { volume: v, ..Default::default() };
+        assert_eq!(load_preferences_from(&path).volume, 0.8, "a first start");
+        save_preferences_to(&path, &volume(0.3)).unwrap();
+        assert_eq!(load_preferences_from(&path).volume, 0.3);
+        // As a power cut leaves it. The app reads it more than once as it opens.
+        fs::write(&path, [0; 40]).unwrap();
+        for _ in 0..3 {
+            assert_eq!(load_preferences_from(&path).volume, 0.3);
+        }
+        assert_eq!(fs::read(path.with_extension("bad.json")).unwrap(), [0; 40]);
+        // Without a second copy at least the damaged one stays.
+        save_preferences_to(&path, &volume(0.5)).unwrap();
+        forget_backup(&path);
+        fs::write(&path, "{\"volume\": 0.").unwrap();
+        assert_eq!(load_preferences_from(&path).volume, 0.8);
+        save_preferences_to(&path, &volume(0.8)).unwrap();
+        assert_eq!(fs::read(path.with_extension("bad.json")).unwrap(), b"{\"volume\": 0.");
+        // Deleted on purpose: from the beginning.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(load_preferences_from(&path).volume, 0.8);
         let _ = fs::remove_dir_all(&dir);
     }
 

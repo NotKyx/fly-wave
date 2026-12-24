@@ -33,6 +33,9 @@ pub struct ApiClient {
     http: reqwest::Client,
     token: String,
     session: Option<AuthSession>,
+    /// Stands in for every Spotify host.
+    #[cfg(test)]
+    host: Option<String>,
 }
 
 impl ApiClient {
@@ -41,6 +44,21 @@ impl ApiClient {
             http: build_http(),
             token: token.to_string(),
             session: None,
+            #[cfg(test)]
+            host: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_host(host: String) -> Self {
+        Self { host: Some(host), ..Self::new("test") }
+    }
+
+    #[cfg(test)]
+    fn local(&self, url: &str) -> String {
+        match (&self.host, url.splitn(4, '/').nth(3)) {
+            (Some(host), Some(path)) => format!("{host}/{path}"),
+            _ => url.to_owned(),
         }
     }
 
@@ -49,6 +67,8 @@ impl ApiClient {
             http: build_http(),
             token: String::new(),
             session: Some(session.clone()),
+            #[cfg(test)]
+            host: None,
         }
     }
 
@@ -91,6 +111,8 @@ impl ApiClient {
     }
 
     pub async fn get_json(&self, url: &str) -> Result<Value, SpotifyError> {
+        #[cfg(test)]
+        let url = &self.local(url);
         let resp = self
             .send_auth(|token| {
                 self.http
@@ -130,6 +152,8 @@ impl ApiClient {
     }
 
     pub async fn post_json(&self, url: &str, body: &Value) -> Result<Value, SpotifyError> {
+        #[cfg(test)]
+        let url = &self.local(url);
         let resp = self
             .send_auth(|token| {
                 self.http

@@ -1,6 +1,7 @@
-# Fly Wave 0.2.4
+# Fly Wave 0.2.5
 
 ## What’s new
 
-- Las novedades de cada versión se leen completas, sin cortarse.
-- Con todo lo de la 0.2.3: la música sigue al cambiar de audífonos y el aleatorio responde al momento.
+- Si el reproductor de Spotify se cierra o falla, la música ya no se pierde: sigue donde iba.
+- Las listas largas cargan completas, y tus ajustes se recuperan si su archivo se daña.
+- Instalar ya no pide programas extra, y desinstalar funciona aunque Fly Wave esté abierto.

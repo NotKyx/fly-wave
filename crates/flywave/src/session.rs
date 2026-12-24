@@ -2,9 +2,8 @@ use super::*;
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
-fn saved_extras() -> Option<Extras> {
-    let bytes = std::fs::read(extras_path()).ok()?;
-    serde_json::from_slice(&bytes).ok()
+pub fn saved_extras() -> Option<Extras> {
+    user_data::load_settings(&extras_path())
 }
 /// What the settings say about updates before anyone signs in.
 pub fn manual_updates() -> bool {
@@ -252,13 +251,10 @@ impl Desk {
     /// `live` connects this computer to Spotify Connect, which most tests avoid.
     pub fn open_session(s: AuthSession, live: bool) -> Self {
         let prefs = user_data::load_preferences();
-        let mut extra: Extras = std::fs::read(extras_path())
-            .ok()
-            .and_then(|x| serde_json::from_slice(&x).ok())
-            .unwrap_or_else(|| Extras {
-                lyric_size: 1,
-                ..Default::default()
-            });
+        let mut extra: Extras = saved_extras().unwrap_or_else(|| Extras {
+            lyric_size: 1,
+            ..Default::default()
+        });
         let language_first = extra.language.is_none();
         if language_first {
             extra.language = Some(crate::i18n::Language::detect());
@@ -523,15 +519,12 @@ impl Desk {
             return;
         }
         self.gather();
-        user_data::save_preferences(&self.prefs);
-        if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let path = extras_path();
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+        let prefs = user_data::save_preferences(&self.prefs);
+        let extras = user_data::save_settings(&extras_path(), &self.extra);
+        // Otherwise it is tried again in a few seconds.
+        if prefs.is_ok() && extras.is_ok() {
+            self.mark_saved();
         }
-        self.mark_saved();
     }
     /// Changes the language everywhere at once, also in what Spotify wrote.
     pub fn change_language(&mut self, next: Language) {
@@ -576,9 +569,8 @@ impl Desk {
         self.movie.clear(ctx);
         self.art.clear(ctx);
         self.extra.history.clear();
-        if let Ok(b) = serde_json::to_vec(&self.extra) {
-            let _ = std::fs::write(extras_path(), b);
-        }
+        let _ = user_data::save_settings(&extras_path(), &self.extra);
+        user_data::forget_backup(&extras_path());
     }
     pub fn reload(&mut self, r: Route) {
         if r == Route::Settings {

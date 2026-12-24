@@ -17,11 +17,16 @@ $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROF
 $flags = foreach ($rule in "$env:USERPROFILE=~", "$cargo=cargo", "$root=fly-wave") {
     '--remap-path-prefix'; $rule
 }
+# Con las piezas de Visual C++ dentro. Windows no las trae de serie, y sin
+# ellas no abre ni el instalador.
+$flags += '-C', 'target-feature=+crt-static'
 $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
 Push-Location -LiteralPath $root
 try {
     cargo build --release --locked -p flywave
     if ($LASTEXITCODE) { throw 'No compiló.' }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$root/target/release/FlyWave.exe"))
+    if ($text -match '(?i)(vcruntime|msvcp)\d+\w*\.dll') { throw "El programa necesita $($Matches[0]), que muchos Windows no tienen." }
     & (Join-Path $PSScriptRoot 'package-windows.ps1') | Out-Null
     $name = "FlyWave-$version-windows-x86_64.exe"
     $env:CARGO_ENCODED_RUSTFLAGS = $null
@@ -31,4 +36,4 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $null
     Pop-Location
 }
-Get-ChildItem -LiteralPath "$root/dist/windows" -Filter "FlyWave-$version-*" | Format-Table Name, Length
+Get-ChildItem -LiteralPath "$root/dist/windows" -Filter "FlyWave-*" | Where-Object { $_.Name -like "FlyWave-$version-*" -or $_.Name -eq "FlyWave-Setup.exe" } | Format-Table Name, Length

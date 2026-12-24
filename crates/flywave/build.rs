@@ -9,6 +9,13 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // Windows N has no Media Foundation, which only plays the short videos
+    // behind songs. Loaded when first used, the app opens without it.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for arg in ["/DELAYLOAD:mfplat.dll", "/DELAYLOAD:mfreadwrite.dll", "delayimp.lib"] {
+            println!("cargo:rustc-link-arg-bins={arg}");
+        }
+    }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir");
     let icon = std::path::Path::new(&manifest)
         .join("../../assets/flywave.ico")

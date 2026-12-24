@@ -296,6 +296,8 @@ fn remove_installed() -> Result<()> {
     }
     let locations = Locations::user(desktop_selected())?;
     let helper = folder(&FOLDERID_System)?.join(r"WindowsPowerShell\v1.0\powershell.exe");
+    // Open or in the tray, it would keep its file, and the folder with it.
+    crate::instance::close_running(Some(&exe)).map_err(io::Error::other)?;
     let retired = exe.with_file_name(format!("{}.uninstall", uuid::Uuid::new_v4()));
     fs::rename(&exe, &retired)?;
     // The running image stays locked until this window exits. Pass paths as

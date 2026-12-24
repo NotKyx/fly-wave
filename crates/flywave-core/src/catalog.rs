@@ -2104,7 +2104,14 @@ pub async fn load_artist_first_year(
     min_year(v.pointer("/data/artistUnion/discography/all").unwrap_or(&v))
 }
 
-async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track> {
+/// Songs in the order of `uris`, with a stand-in for each that Spotify does
+/// not have. `whole` gives up instead when it is only a bad moment: stand-ins
+/// would look like songs that are gone, and more requests would not help.
+async fn fetch_tracks_concurrent(
+    api: &ApiClient,
+    uris: &[String],
+    whole: bool,
+) -> Result<Vec<Track>, SpotifyError> {
     let mut tracks: Vec<Option<Track>> = Vec::with_capacity(uris.len());
     for chunk in uris.chunks(12) {
         let mut handles = Vec::new();
@@ -2116,26 +2123,25 @@ async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track>
                 let res = match pf.get_track(&uri2).await {
                     Ok(v) => {
                         let t = v.pointer("/data/trackUnion").unwrap_or(&v);
-                        Some(parse_track(t, &uri2))
+                        Ok(parse_track(t, &uri2))
                     }
-                    Err(_) => None,
+                    Err(e) => Err(e),
                 };
                 (i, res)
             }));
         }
-        let mut chunk_out: Vec<Option<Option<Track>>> = vec![None; chunk.len()];
+        let mut chunk_out: Vec<Option<Track>> = vec![None; chunk.len()];
         for h in handles {
             if let Ok((i, res)) = h.await {
-                if i < chunk_out.len() {
-                    chunk_out[i] = Some(res);
+                match res {
+                    Err(e) if whole && e.is_temporary() => return Err(e),
+                    res => chunk_out[i] = res.ok(),
                 }
             }
         }
-        for out in chunk_out {
-            tracks.push(out.flatten());
-        }
+        tracks.append(&mut chunk_out);
     }
-    tracks
+    Ok(tracks
         .into_iter()
         .enumerate()
         .map(|(i, t)| {
@@ -2147,7 +2153,7 @@ async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track>
                 ..Default::default()
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Canonical Spotify artwork for the Liked Songs collection, used by both
@@ -2290,6 +2296,17 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
     items.len()
 }
 
+/// One part of a long list. A single hiccup must not cost the whole list.
+async fn fetch_part(pf: &Pathfinder, name: &str, variables: Value) -> Result<Value, SpotifyError> {
+    match pf.web(name, variables.clone()).await {
+        Err(e) if e.is_temporary() => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            pf.web(name, variables).await
+        }
+        result => result,
+    }
+}
+
 async fn fetch_graphql_playlist_page(
     pf: &Pathfinder,
     uri: &str,
@@ -2299,18 +2316,18 @@ async fn fetch_graphql_playlist_page(
     let mut offset = 0u64;
     let mut page: Option<PlaylistPage> = None;
     loop {
-        let v = pf
-            .web(
-                "fetchPlaylist",
-                serde_json::json!({
-                    "uri": gql_uri,
-                    "offset": offset,
-                    "limit": limit,
-                    "enableWatchFeedEntrypoint": false,
-                    "includeEpisodeContentRatingsV2": false
-                }),
-            )
-            .await?;
+        let v = fetch_part(
+            pf,
+            "fetchPlaylist",
+            serde_json::json!({
+                "uri": gql_uri,
+                "offset": offset,
+                "limit": limit,
+                "enableWatchFeedEntrypoint": false,
+                "includeEpisodeContentRatingsV2": false
+            }),
+        )
+        .await?;
         let pl = v
             .pointer("/data/playlistV2")
             .filter(|p| p.get("__typename").and_then(|t| t.as_str()) == Some("Playlist"))
@@ -2352,12 +2369,8 @@ async fn fetch_graphql_library_tracks(pf: &Pathfinder) -> Result<Vec<Track>, Spo
     let mut offset = 0u64;
     let mut tracks = Vec::new();
     loop {
-        let v = pf
-            .web(
-                "fetchLibraryTracks",
-                serde_json::json!({ "offset": offset, "limit": limit }),
-            )
-            .await?;
+        let variables = serde_json::json!({ "offset": offset, "limit": limit });
+        let v = fetch_part(pf, "fetchLibraryTracks", variables).await?;
         let page = v
             .pointer("/data/me/library/tracks")
             .ok_or_else(|| SpotifyError::Status {
@@ -2417,17 +2430,30 @@ pub async fn load_liked_songs_for(
         Ok::<PlaylistPage, SpotifyError>(parse_playlist_page(&v, COLLECTION_TRACKS_URI))
     };
     let (tracks_res, meta_res) = tokio::join!(fetch_graphql_library_tracks(&pf), meta_fut);
-    if let (Ok(tracks), Ok(mut page)) = (tracks_res, meta_res) {
-        page.tracks = tracks;
-        page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
-        page.total_tracks = page.total_tracks.max(page.tracks.len() as u64);
-        if page.art.sources.is_empty() {
-            page.art = liked_songs_art();
-        }
-        normalize_playlist_owner(&mut page, viewer);
-        return Ok(page);
+    match tracks_res {
+        Ok(tracks) => Ok(liked_page(tracks, meta_res.ok(), viewer)),
+        Err(e) if e.is_temporary() => Err(e),
+        Err(_) => load_playlist_for(sp, api, COLLECTION_TRACKS_URI, viewer).await,
     }
-    load_playlist_for(sp, api, COLLECTION_TRACKS_URI, viewer).await
+}
+
+/// The songs are what counts: without `meta` only the cover is the usual one.
+fn liked_page(tracks: Vec<Track>, meta: Option<PlaylistPage>, viewer: Option<&str>) -> PlaylistPage {
+    let mut page = meta.unwrap_or_else(|| PlaylistPage {
+        uri: COLLECTION_TRACKS_URI.into(),
+        title: "Liked Songs".into(),
+        owner: viewer.unwrap_or_default().into(),
+        owner_id: viewer.unwrap_or_default().into(),
+        ..Default::default()
+    });
+    page.tracks = tracks;
+    page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
+    page.total_tracks = page.total_tracks.max(page.tracks.len() as u64);
+    if page.art.sources.is_empty() {
+        page.art = liked_songs_art();
+    }
+    normalize_playlist_owner(&mut page, viewer);
+    page
 }
 
 /// Like [`load_playlist`], but maps the owner field to `"You"` when it matches
@@ -2439,9 +2465,14 @@ pub async fn load_playlist_for(
     viewer: Option<&str>,
 ) -> Result<PlaylistPage, SpotifyError> {
     let pf = Pathfinder::new(api.clone());
-    if let Ok(mut page) = fetch_graphql_playlist_page(&pf, uri).await {
-        normalize_playlist_owner(&mut page, viewer);
-        return Ok(page);
+    match fetch_graphql_playlist_page(&pf, uri).await {
+        Ok(mut page) => {
+            normalize_playlist_owner(&mut page, viewer);
+            return Ok(page);
+        }
+        // The way below asks for every song by itself, which is worse then.
+        Err(e) if e.is_temporary() => return Err(e),
+        Err(_) => {}
     }
     let id = playlist_id_from_uri(uri);
     let v = sp.playlist_v2_json(id).await?;
@@ -2459,7 +2490,7 @@ pub async fn load_playlist_for(
                 .collect()
         })
         .unwrap_or_default();
-    page.tracks = fetch_tracks_concurrent(api, &uris).await;
+    page.tracks = fetch_tracks_concurrent(api, &uris, true).await?;
     page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
     page.total_tracks = page.total_tracks.max(page.tracks.len() as u64);
     if page.art.sources.is_empty() {
@@ -3316,7 +3347,7 @@ pub async fn save_recent_searches(
 
 /// Resolves arbitrary track URIs concurrently (used for Liked Songs etc.).
 pub async fn load_tracks(api: &ApiClient, uris: &[String]) -> Vec<Track> {
-    fetch_tracks_concurrent(api, uris).await
+    fetch_tracks_concurrent(api, uris, false).await.unwrap_or_default()
 }
 
 /// Resolves the autoplay continuation for `context_uri` after
@@ -3371,6 +3402,95 @@ pub async fn load_autoplay(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bad_moment_is_not_a_missing_song() {
+        let status = |status| SpotifyError::Status { status, body: String::new() };
+        for later in [401, 408, 429, 500, 503] {
+            assert!(status(later).is_temporary(), "{later}");
+        }
+        // 200 is an answer without the list, 0 a query nobody knows.
+        for never in [0, 200, 400, 403, 404] {
+            assert!(!status(never).is_temporary(), "{never}");
+        }
+    }
+
+    /// A list of 600 songs, sent in two parts. The first `cuts` requests for
+    /// the second part lose the connection. Notes the offset of each request,
+    /// or `None` for anything else.
+    fn cut_list(cuts: usize) -> (ApiClient, std::sync::mpsc::Receiver<Option<u64>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut cuts = cuts;
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let (mut line, mut size) = (String::new(), 0);
+                while stream.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; size];
+                stream.read_exact(&mut body).unwrap();
+                let asked: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let offset = asked["variables"]["offset"].as_u64();
+                if tx.send(offset).is_err() {
+                    return;
+                }
+                if offset == Some(500) && cuts > 0 {
+                    cuts -= 1;
+                    continue;
+                }
+                let from = offset.unwrap_or(0);
+                let items: Vec<_> = (from..(from + 500).min(600))
+                    .map(|n| json!({ "uid": n.to_string(), "itemV2": { "data": {
+                        "__typename": "Track", "uri": format!("spotify:track:{n}"), "name": n.to_string(),
+                    }}}))
+                    .collect();
+                let answer = json!({ "data": { "playlistV2": {
+                    "__typename": "Playlist", "name": "Long",
+                    "content": { "totalCount": 600, "items": items },
+                }}})
+                .to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                let _ = stream.get_mut().write_all((head + &answer).as_bytes());
+            }
+        });
+        (ApiClient::for_host(host), rx)
+    }
+
+    #[tokio::test]
+    async fn a_long_list_survives_a_cut_or_says_so() {
+        let load = |api: ApiClient| async move {
+            load_playlist_for(&SpClient::new(api.clone()), &api, "spotify:playlist:long", None).await
+        };
+        // Once: asked again, and nothing is missing.
+        let (api, asked) = cut_list(1);
+        let page = load(api).await.unwrap();
+        assert_eq!(page.tracks.len(), 600);
+        assert!(page.tracks.iter().enumerate().all(|(n, t)| t.title == n.to_string()));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(0), Some(500), Some(500)]);
+        // For good: an error, without asking for each song by itself.
+        let (api, asked) = cut_list(usize::MAX);
+        assert!(load(api).await.is_err_and(|e| e.is_temporary()));
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(0), Some(500), Some(500)]);
+    }
+
+    #[test]
+    fn liked_songs_show_without_their_cover() {
+        let songs = || vec![Track { duration_ms: 1000, ..Default::default() }; 3];
+        let page = liked_page(songs(), None, Some("ana"));
+        assert_eq!((page.tracks.len(), page.total_tracks, page.total_ms), (3, 3, 3000));
+        assert_eq!((page.uri.as_str(), page.owner.as_str()), (COLLECTION_TRACKS_URI, "You"));
+        assert!(!page.art.sources.is_empty());
+        let meta = PlaylistPage { title: "Mine".into(), total_tracks: 9, ..Default::default() };
+        let page = liked_page(songs(), Some(meta), None);
+        assert_eq!((page.title.as_str(), page.total_tracks), ("Mine", 9));
+    }
 
     #[test]
     fn parses_home_sections_and_cards() {

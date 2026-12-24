@@ -213,10 +213,7 @@ pub fn format_duration_long(ms: u64) -> String {
 }
 
 fn stored_language() -> Option<Language> {
-    let path = flywave_core::user_data::data_dir().join("interface.json");
-    let bytes = std::fs::read(path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    serde_json::from_value(value.get("language")?.clone()).ok()
+    crate::session::saved_extras()?.language
 }
 
 /// Called once when the app starts, before the login screen is drawn.
