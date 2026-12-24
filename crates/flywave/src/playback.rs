@@ -42,6 +42,10 @@ pub struct Movie {
     pub start: f64,
     pub last_visible: f64,
     pub token: u64,
+    /// The listener wants this song's video and is waiting to see it.
+    pub asked: bool,
+    /// The pointer is on the video button: the press is likely to follow.
+    pub near: bool,
     pub meta_retry_at: f64,
     pub meta_failures: u32,
     pub video_retry_at: f64,
@@ -73,6 +77,11 @@ impl Movie {
         self.last = 0;
         self.video_retry_at = 0.;
         self.video_failures = 0;
+    }
+    /// Whether asking for the video of this song makes sense: there is one, or
+    /// nobody has looked yet, which is so while Canvas is off.
+    pub fn may_exist(&self, uri: &str) -> bool {
+        self.uri == uri && self.available != Some(false)
     }
     pub fn next_token(&mut self) -> u64 {
         self.token = self.token.wrapping_add(1).max(1);
@@ -1115,6 +1124,18 @@ mod tests {
         assert_eq!(displayed_progress(250, 1000, None), 0.25);
         assert_eq!(displayed_progress(999, 1000, None), 0.75);
         assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
+    }
+    #[test]
+    fn a_video_can_be_asked_for_until_there_is_none() {
+        let mut m = Movie { uri: "a".into(), ..Default::default() };
+        assert!(m.may_exist("a"), "nobody looked");
+        assert!(!m.may_exist("b"));
+        m.meta_failed(1.);
+        assert!(m.may_exist("a"), "it can still be there");
+        m.meta_loaded(canvas::CanvasInfo::default());
+        assert!(m.may_exist("a"));
+        m.meta_missing();
+        assert!(!m.may_exist("a"));
     }
     #[test]
     fn canvas_metadata_errors_are_retried_not_cached_missing() {

@@ -1950,7 +1950,12 @@ impl Desk {
                         self.movie.meta_task = None;
                         match result {
                             Ok(Some(info)) => self.movie.meta_loaded(info),
-                            Ok(None) => self.movie.meta_missing(),
+                            Ok(None) => {
+                                self.movie.meta_missing();
+                                if std::mem::take(&mut self.movie.asked) {
+                                    ctx.toast(Some(Icon::Info), tr("This song has no Canvas."))
+                                }
+                            }
                             Err(()) => self.movie.meta_failed(ctx.time),
                         }
                     }
@@ -2156,9 +2161,10 @@ impl Desk {
             && !uri.is_empty();
         // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
         // depend on the first request completing. Failures are retried instead of cached as
-        // "unavailable", which used to last until the next track change.
+        // "unavailable", which used to last until the next track change. With Canvas off, only
+        // where its button is.
         if can_canvas
-            && self.extra.canvas
+            && (self.extra.canvas || self.v.expanded)
             && self.movie.available.is_none()
             && self.movie.meta_task.is_none()
             && self.movie.meta_due(ctx.time)
@@ -2167,9 +2173,11 @@ impl Desk {
             self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned(), token));
         }
         let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
-        if !visible || !self.extra.canvas {
+        // The download starts as the pointer reaches the button, not with the press.
+        let wanted = self.extra.canvas || self.v.expanded && self.movie.near;
+        if !visible || !wanted {
             // Let the closing animation finish and avoid decoding again on a quick reopen.
-            if !self.extra.canvas || ctx.time - self.movie.last_visible > 1. {
+            if !wanted || ctx.time - self.movie.last_visible > 1. {
                 self.movie.release_video(ctx);
             }
             return;

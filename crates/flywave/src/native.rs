@@ -250,6 +250,18 @@ fn windows_decodes_a_clip() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "a measurement; set FLYWAVE_CLIP to an MP4 and run it with --release"]
+fn how_long_a_clip_takes() {
+    let clip = std::fs::read(std::env::var_os("FLYWAVE_CLIP").expect("a clip")).unwrap();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        let frames = decode_canvas(clip.clone()).unwrap();
+        println!("{} pictures, all after {:?}", frames.len(), start.elapsed());
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn padded_frames() {
     assert_eq!(layout(1080, 1920, 3133440), Some((1088, 1920)));
     assert_eq!(layout(1080, 1920, 42), None);

@@ -481,3 +481,56 @@ async fn likes_go_on_while_minimized() {
     desk.finish_edits();
     assert!(desk.saved(&a) && !desk.saved(&b));
 }
+
+/// The video button works with Canvas off, and says when there is no video.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and the demo session"]
+async fn the_video_button_turns_canvas_on() {
+    use rust_glass::input::Event as E;
+    let mut host = Headless::new(1280, 800, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    let light = glow(&mut host.ctx);
+    let desk = Desk::new(AuthSession::from_default().await.ok().expect("demo session"));
+    assert_eq!(desk.jobs.user, "");
+    let mut app = Show(desk, light, false);
+    app.0.news = None;
+    app.0.extra.player_settled = true;
+    app.0.extra.canvas = false;
+    app.0.v.expanded = true;
+    for _ in 0..40 { host.step(&mut app, 0.05, &[]); }
+    assert!(app.0.movie.available.is_none());
+    let press = |host: &mut Headless, app: &mut Show| {
+        for e in [E::PointerMoved(vec2(1060., 74.)), E::PointerDown, E::PointerUp] {
+            host.step(app, 0.05, &[e]);
+        }
+    };
+    press(&mut host, &mut app);
+    assert!(app.0.extra.canvas, "the button does nothing");
+    assert!(app.0.v.expanded && app.0.v.stage.mode == 0 && app.0.movie.asked);
+    // Spotify's answer, instead of the network that isn't there.
+    let answer = |host: &mut Headless, app: &mut Show, found| {
+        let m = &mut app.0.movie;
+        let token = m.next_token();
+        m.meta_task = Some(tokio::spawn(async {}));
+        app.0.jobs.send(Event::Canvas(m.uri.clone(), token, Ok(found)));
+        for _ in 0..5 { host.step(app, 0.05, &[]); }
+    };
+    answer(&mut host, &mut app, None);
+    assert!(app.0.movie.available == Some(false) && !app.0.movie.asked);
+    // Now it is known: off again, the button no longer answers.
+    app.0.extra.canvas = false;
+    press(&mut host, &mut app);
+    assert!(!app.0.extra.canvas);
+    // With a video, reaching for the button is enough to fetch it. Not to show it.
+    host.step(&mut app, 0.05, &[E::PointerMoved(vec2(640., 660.))]);
+    host.step(&mut app, 0.05, &[]);
+    answer(&mut host, &mut app, Some(canvas::CanvasInfo::default()));
+    assert!(app.0.movie.available == Some(true) && app.0.movie.task.is_none());
+    host.step(&mut app, 0.05, &[E::PointerMoved(vec2(1060., 74.))]);
+    host.step(&mut app, 0.05, &[]);
+    assert!(app.0.movie.near && app.0.movie.task.is_some() && !app.0.extra.canvas);
+    host.step(&mut app, 0.05, &[E::PointerMoved(vec2(640., 660.))]);
+    host.step(&mut app, 0.05, &[]);
+    assert!(app.0.movie.task.is_none(), "it goes on without a reason");
+}

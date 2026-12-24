@@ -250,7 +250,7 @@ impl Desk {
                 Icon::Photo,
                 tr("Canvas"),
                 self.extra.canvas && self.v.stage.mode == 0 && canvas_ready && !scrolled,
-                canvas_ready,
+                self.movie.may_exist(&song.uri) && !ui.ctx.software_renderer(),
             ),
             (
                 Icon::User,
@@ -272,15 +272,20 @@ impl Desk {
         {
             let b = rect(r - (5 - n) as f32 * 43., top.top(), 40., 40.);
             let clicked = ui.add_enabled(enabled, |ui| icon(ui, n, b, i, s, on));
+            if n == 1 {
+                self.movie.near = enabled && ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
+            }
             if clicked {
                 match n {
                     0 => {
                         self.extra.canvas = false;
+                        self.movie.asked = false;
                         self.show_mode(0, ui.ctx.time);
                         scroll_to(ui, "now", vec2(0., 0.));
                     }
                     1 => {
                         self.extra.canvas = true;
+                        self.movie.asked = !canvas_ready;
                         self.show_mode(0, ui.ctx.time);
                         scroll_to(ui, "now", vec2(0., 0.));
                     }
