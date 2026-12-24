@@ -308,6 +308,12 @@ impl SpClient {
 /// must never be selected for playback; their audio can have extra intro/outro.
 fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
     let media = v.get("media")?.as_object()?;
+    // Not every video says that it is one, but the song it belongs to does.
+    let videos: Vec<&str> = media
+        .values()
+        .filter_map(|entry| entry.get("video_version_uri")?.as_str())
+        .collect();
+    let mut audio = None;
     let mut fallback = None;
     for (key, entry) in media {
         let item = entry.get("item").unwrap_or(entry);
@@ -320,14 +326,19 @@ fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
             .and_then(Value::as_str)
             .filter(|u| !u.is_empty())
             .unwrap_or(key.as_str());
-        if kind == "AUDIO" {
-            return (resolved != uri).then(|| resolved.to_string());
+        if videos.contains(&key.as_str()) || videos.contains(&resolved) {
+            continue;
         }
-        if fallback.is_none() {
+        if kind == "AUDIO" {
+            if resolved == uri {
+                return None;
+            }
+            audio.get_or_insert(resolved);
+        } else if fallback.is_none() || resolved == uri {
             fallback = Some(resolved);
         }
     }
-    fallback.filter(|r| *r != uri).map(str::to_string)
+    audio.or(fallback).filter(|r| *r != uri).map(str::to_string)
 }
 
 /// Parses the JSON returned by `/context-resolve/v1/autoplay`.
@@ -409,6 +420,40 @@ mod tests {
         assert_eq!(
             ctx.tracks,
             vec!["spotify:track:t1", "spotify:track:t2", "spotify:track:t3"]
+        );
+    }
+
+    #[test]
+    fn a_music_video_without_a_type_is_not_played() {
+        // Known by its key in one entry and by its own address in another.
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:a": {"item": {"metadata": {"uri": "spotify:track:clip"}}},
+                "spotify:track:b": {"item": {"metadata": {"uri": "spotify:track:a"}}},
+                "spotify:track:song": {"video_version_uri": "spotify:track:a"}
+            }
+        });
+        assert_eq!(
+            playback_audio_uri(&v, "spotify:track:asked").as_deref(),
+            Some("spotify:track:song")
+        );
+    }
+
+    #[test]
+    fn the_song_asked_for_is_kept_when_it_can_play() {
+        let audio = |uri: &str| serde_json::json!({"item": {"track_type": "AUDIO", "metadata": {"uri": uri}}});
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:other": audio("spotify:track:other"),
+                "spotify:track:song": audio("spotify:track:song")
+            }
+        });
+        assert_eq!(playback_audio_uri(&v, "spotify:track:song"), None);
+        assert_eq!(playback_audio_uri(&v, "spotify:track:other"), None);
+        // Another edition only when this one is not there.
+        assert_eq!(
+            playback_audio_uri(&v, "spotify:track:gone").as_deref(),
+            Some("spotify:track:other")
         );
     }
 
