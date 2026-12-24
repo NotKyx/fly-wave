@@ -927,6 +927,19 @@ impl Media {
                         .as_ref()
                         .map_or_else(|| p.snapshot().is_playing(), |r| r.playing);
                     if let Some(cmd) = command(event.Button()?, playing) {
+                        if let Some(remote) = remote.as_mut().filter(|r| r.waiting) {
+                            use crate::tray::{press, Command};
+                            match cmd {
+                                PlayerCommand::Next => press(Command::Next),
+                                PlayerCommand::Previous => press(Command::Previous),
+                                PlayerCommand::Stop if !remote.playing => (),
+                                _ => {
+                                    remote.playing ^= true;
+                                    press(Command::Toggle)
+                                }
+                            }
+                            return Ok(());
+                        }
                         match cmd {
                             PlayerCommand::Next => dir.store(1, Ordering::Relaxed),
                             PlayerCommand::Previous => dir.store(-1, Ordering::Relaxed),
@@ -952,6 +965,7 @@ impl Media {
                     if let Some(e) = args.as_ref() {
                         let ms = e.RequestedPlaybackPosition()?.Duration.max(0) as u64 / 10000;
                         match &*REMOTE.lock().unwrap_or_else(|e| e.into_inner()) {
+                            Some(remote) if remote.waiting => (),
                             Some(remote) => remote.seek(ms),
                             None => p.seek_ms(ms.min(p.snapshot().duration_ms)),
                         }
@@ -977,7 +991,12 @@ impl Media {
             }
             return Ok(());
         };
-        let status = if a.is_playing() {
+        // Windows offers "pause" only for what it takes to be playing.
+        let coming = || {
+            let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner());
+            remote.as_ref().is_some_and(|r| r.waiting && r.playing)
+        };
+        let status = if a.is_playing() || coming() {
             Status::Playing
         } else {
             Status::Paused

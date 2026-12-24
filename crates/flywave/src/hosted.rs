@@ -100,6 +100,39 @@ fn request_over(before: Option<(bool, u64)>, now: Spot) -> bool {
     before.is_some() && (now.first || !now.inside)
 }
 
+/// Whether Spotify has this song. Files on this computer look alike, but only
+/// the app can play them, and their names stay here.
+pub fn ours(uri: &str) -> bool {
+    uri.starts_with("spotify:") && !local_files::is_local_uri(uri)
+}
+
+/// Whether another device than `here` plays.
+fn elsewhere(connect: &connect::ConnectState, here: &str) -> bool {
+    connect.connected
+        && connect.cluster.as_ref().is_some_and(|c| {
+            !c.active_device_id.is_empty()
+                && c.active_device_id != here
+                && c.player.is_active_playing()
+        })
+}
+
+/// A paused song that Soloist does not have, because it began again or was
+/// still getting ready. It goes there when the listener presses play.
+pub struct Parked {
+    pub shown: Arc<PlayerState>,
+    pub track: Track,
+    pub command: Value,
+}
+
+/// What a press of play or pause does to a song on its way to Soloist.
+#[derive(Debug, PartialEq)]
+enum Press {
+    Nothing,
+    Park,
+    Pause,
+    Play,
+}
+
 /// A song on its way to Soloist: shown as loading until Spotify confirms it.
 #[derive(Clone)]
 pub struct Starting {
@@ -111,6 +144,108 @@ pub struct Starting {
     pub sent: Option<(Value, u8)>,
     /// When Soloist was asked to become the active device.
     pub woken: Option<Instant>,
+    /// When the listener chose it.
+    chosen: Instant,
+    /// It was already here, and goes on from its place.
+    again: bool,
+    pub position_ms: u64,
+    upcoming: Arc<Vec<flywave_player::UpcomingItem>>,
+    /// Pause was pressed after it was sent, and when Soloist was last told.
+    pub pause: bool,
+    told: Option<Instant>,
+    /// Next was pressed before anyone here knew which song that is.
+    skip: bool,
+}
+
+impl Starting {
+    fn new(track: Track, command: Value) -> Self {
+        Self {
+            position_ms: command["options"]["seek_to"].as_u64().unwrap_or(0),
+            track,
+            at: Instant::now(),
+            command: Some(command),
+            sent: None,
+            woken: None,
+            chosen: Instant::now(),
+            again: false,
+            upcoming: Default::default(),
+            pause: false,
+            told: None,
+            skip: false,
+        }
+    }
+    fn press(&self, now: Instant) -> Press {
+        // The second press of a double click.
+        let twice = now.saturating_duration_since(self.chosen) < Duration::from_millis(400);
+        if self.pause {
+            Press::Play
+        } else if twice && !self.again {
+            Press::Nothing
+        } else if self.command.is_some() {
+            Press::Park
+        } else {
+            Press::Pause
+        }
+    }
+    /// The process it was sent to is gone: it waits for the next one.
+    fn take_back(&mut self) {
+        let sent = self.sent.take().map(|(command, _)| command);
+        self.command = self.command.take().or(sent);
+        self.at = Instant::now();
+        self.woken = None;
+        self.told = None;
+        self.again = true;
+    }
+    /// Whether to tell Soloist to pause. The song before this one may be what
+    /// plays, so once is not enough.
+    fn hush(&mut self, sound: soloist::Sound, now: Instant) -> bool {
+        let wait = Duration::from_millis(500);
+        let due = self.pause
+            && sound == soloist::Sound::Playing
+            && self.told.is_none_or(|t| now.saturating_duration_since(t) >= wait);
+        if due {
+            self.told = Some(now);
+        }
+        due
+    }
+    /// Whether Soloist has it, going by the player itself: the servers can
+    /// still name the same song from before it began again.
+    fn landed(&self, sound: soloist::Sound) -> bool {
+        self.command.is_none()
+            && (!self.pause || sound == soloist::Sound::Paused)
+            && (!self.again || self.pause || sound == soloist::Sound::Playing)
+    }
+    /// Whether to send it once more. A Soloist that began again can be the
+    /// active device from before, while the song never got there.
+    fn missed(&self, active: bool, sound: soloist::Sound) -> bool {
+        !self.pause && (!active || self.again && silent(sound))
+    }
+    /// Whether to keep it for later when it does not get to Soloist: it was
+    /// already here, or the listener paused it.
+    fn stays(&self, active: bool, sound: soloist::Sound) -> bool {
+        let quiet = !active || silent(sound);
+        self.again && self.command.is_some() || (self.again || self.pause) && quiet
+    }
+    /// Whether a refused request is the end of it. Soloist may only be new to
+    /// the servers, and then it is sent again.
+    pub fn refused(&self) -> bool {
+        self.command.is_none() && !self.again && !self.pause
+    }
+}
+
+fn silent(sound: soloist::Sound) -> bool {
+    matches!(sound, soloist::Sound::Idle | soloist::Sound::Paused)
+}
+
+/// The same list from its next song, if that is `uri`.
+fn next_in_list(mut command: Value, uri: &str) -> Option<Value> {
+    let place = command["options"]["skip_to"]["track_index"].as_u64()? as usize + 1;
+    let next = &command["context"]["pages"][0]["tracks"][place];
+    let uid = next["uid"].clone();
+    (next["uri"] == uri).then_some(())?;
+    command["options"]["skip_to"] = json!({ "track_index": place, "track_uid": uid });
+    command["options"]["seek_to"] = json!(0);
+    Some(command)
 }
 
 pub struct Selection<'a> {
@@ -158,7 +293,7 @@ fn context_command(context: &str, from: Option<&str>, mut options: Value) -> Val
 
 /// The places of the songs to send from a list, in order and with `index`.
 fn list_part(tracks: &[Track], index: usize, shuffle: bool) -> Vec<usize> {
-    let ours = |i: &usize| tracks[*i].uri.starts_with("spotify:");
+    let ours = |i: &usize| ours(&tracks[*i].uri);
     if !shuffle {
         let first = index.saturating_sub(LIST_BEFORE);
         return (first..tracks.len()).take(LIST_LIMIT).filter(ours).collect();
@@ -248,6 +383,7 @@ impl Desk {
     pub fn set_soloist(&mut self, on: bool) {
         self.pause_active();
         self.v.starting = None;
+        self.v.parked = None;
         self.extra.soloist = Some(on);
         if on {
             self.extra.no_connect = false;
@@ -260,7 +396,7 @@ impl Desk {
         self.save();
     }
     /// Applies a new output or quality. Soloist reads both when it starts, so
-    /// what plays continues in the new process from the same place.
+    /// the song continues in the new process from the same place.
     pub fn refresh_soloist(&mut self) {
         if self.hosted() {
             let config = Self::soloist_config(&self.extra, &self.prefs, self.local.volume);
@@ -274,22 +410,172 @@ impl Desk {
         }
     }
     fn restart_soloist(&mut self, order: impl FnOnce(&soloist::Soloist)) {
-        let again = (self.playing_here() && self.audio.is_playing())
-            .then(|| self.resume_command(0))
-            .flatten();
+        self.keep_song(false);
         order(&self.soloist);
-        if let Some((track, command)) = again {
-            self.v.starting = Some(Starting {
-                track,
-                at: Instant::now(),
-                command: Some(command),
-                sent: None,
-                woken: None,
-            });
+        if self.v.starting.is_some() || self.v.parked.is_some() {
             // Not this process: it is about to stop.
             self.v.soloist.state = soloist::State::Starting;
             self.v.soloist_hold = Some(Instant::now());
         }
+    }
+    /// Keeps the song of a Soloist that ends, for the next one: to go on at
+    /// once or, if it was paused, when the listener wants. `gone`: it ended by
+    /// itself, and Spotify's servers may have said so before it was noticed.
+    fn keep_song(&mut self, gone: bool) {
+        if let Some(start) = self.v.starting.as_mut() {
+            start.take_back();
+            if start.pause {
+                self.park_starting();
+            }
+            return;
+        }
+        if self.v.parked.is_some() {
+            return;
+        }
+        let shown = if self.playing_here() && self.audio.now_playing.is_some() {
+            self.audio.clone()
+        } else {
+            let last = self.v.last_here.take();
+            let last = last.filter(|(at, _)| gone && at.elapsed() < Duration::from_secs(10));
+            let taken = self.local.is_playing()
+                || self.v.files_last.is_some()
+                || elsewhere(&self.v.connect, &self.v.soloist.device_id);
+            let Some((_, shown)) = last.filter(|_| !taken) else {
+                return;
+            };
+            self.audio = shown.clone();
+            shown
+        };
+        let Some((track, command)) = self.resume_command(0) else {
+            return;
+        };
+        if shown.is_playing() {
+            let mut start = Starting::new(track, command);
+            start.again = true;
+            start.upcoming = shown.upcoming.clone();
+            self.v.starting = Some(start);
+        } else {
+            self.park(track, command, &shown);
+        }
+    }
+    fn park(&mut self, track: Track, command: Value, shown: &PlayerState) {
+        let mut shown = shown.clone();
+        (shown.playing, shown.paused, shown.audio_loading) = (false, true, false);
+        self.v.parked = Some(Parked { shown: Arc::new(shown), track, command });
+    }
+    fn park_starting(&mut self) {
+        let shown = self.starting_state(&self.local);
+        let Some(start) = self.v.starting.take() else {
+            return;
+        };
+        let command = start.command.or(start.sent.map(|(command, _)| command));
+        if let Some((command, shown)) = command.zip(shown) {
+            self.park(start.track, command, &shown);
+        }
+    }
+    /// Plays the parked song. `false` when there is none.
+    fn unpark(&mut self) -> bool {
+        let Some(p) = self.v.parked.take() else {
+            return false;
+        };
+        self.v.started = true;
+        self.v.modes = (p.shown.context_uri != dj::URI)
+            .then(|| Modes::new(p.shown.shuffle, p.shown.repeat));
+        self.send_hosted(p.track, p.command);
+        if let Some(start) = self.v.starting.as_mut() {
+            start.again = true;
+            start.upcoming = p.shown.upcoming.clone();
+        }
+        true
+    }
+    /// Pauses a song on its way to Soloist. `false` when there is none.
+    pub fn pause_starting(&mut self) -> bool {
+        let Some(start) = self.v.starting.as_mut() else {
+            return false;
+        };
+        // The song before it can still be heard, and has to stop first.
+        if start.command.is_some() && self.v.soloist.sound != soloist::Sound::Playing {
+            self.park_starting();
+        } else {
+            start.pause = true;
+        }
+        true
+    }
+    /// Play or pause for a song that Soloist does not play yet. `false` when
+    /// there is none.
+    pub fn toggle_waiting(&mut self) -> bool {
+        if self.unpark() {
+            return true;
+        }
+        let Some(start) = self.v.starting.as_mut() else {
+            return false;
+        };
+        match start.press(Instant::now()) {
+            Press::Nothing => {}
+            Press::Play => {
+                start.pause = false;
+                if start.told.take().is_some() && start.command.is_none() {
+                    self.connect.set_paused(&self.v.soloist.device_id, false);
+                }
+            }
+            Press::Park | Press::Pause => {
+                self.pause_starting();
+            }
+        }
+        true
+    }
+    /// Next, and going on from a pause, for a song that Soloist does not play
+    /// yet. `false` leaves the press to what plays.
+    pub fn skip_waiting(&mut self, step: i8) -> bool {
+        if step <= 0 {
+            return self.v.starting.as_ref().is_some_and(|s| s.pause) && self.toggle_waiting();
+        }
+        let (command, upcoming) = if let Some(s) = &self.v.starting {
+            let sent = s.sent.as_ref().map(|(command, _)| command);
+            (s.command.as_ref().or(sent).cloned(), s.upcoming.clone())
+        } else if let Some(p) = &self.v.parked {
+            (Some(p.command.clone()), p.shown.upcoming.clone())
+        } else {
+            return false;
+        };
+        if let Some(next) = upcoming.first() {
+            let same = command.and_then(|c| next_in_list(c, &next.track.uri));
+            let modes = Modes::new(self.audio.shuffle, self.audio.repeat);
+            let (track, command) = if let Some(command) = same {
+                self.v.modes = (self.v.sent.uri != dj::URI).then_some(modes);
+                (next.track.clone(), command)
+            } else if let Some(next) = self.resume_command(1) {
+                next
+            } else {
+                return false;
+            };
+            self.v.started = true;
+            self.send_hosted(track, command);
+            if let Some(start) = self.v.starting.as_mut() {
+                start.upcoming = Arc::new(upcoming[1..].to_vec());
+            }
+            return true;
+        }
+        if self.v.sent.uri == dj::URI {
+            return false;
+        }
+        // In shuffle only Soloist knows what comes next.
+        if !self.unpark() && self.v.starting.as_ref().is_some_and(|s| s.pause) {
+            self.toggle_waiting();
+        }
+        if let Some(start) = self.v.starting.as_mut() {
+            start.skip = true;
+        }
+        true
+    }
+    /// Moves within a parked song. `false` when there is none.
+    pub fn seek_parked(&mut self, ms: u64) -> bool {
+        let Some(p) = self.v.parked.as_mut() else {
+            return false;
+        };
+        p.command["options"]["seek_to"] = json!(ms);
+        Arc::make_mut(&mut p.shown).position_ms = ms;
+        true
     }
     /// Returns whether the clipboard had a key.
     pub fn paste_soloist_key(&mut self, ctx: &mut Context) -> bool {
@@ -339,11 +625,23 @@ impl Desk {
             return false;
         };
         self.send_hosted(track, command);
+        // Known here already, for going on from a pause before it plays.
+        if s.uri == dj::URI || !self.audio.shuffle {
+            let next = s.tracks.iter().enumerate().skip(s.index + 1);
+            let next = next.filter(|(_, t)| ours(&t.uri)).take(64);
+            let next = next.map(|(i, t)| flywave_player::UpcomingItem {
+                source: flywave_player::UpcomingSource::Context(i),
+                track: t.clone(),
+            });
+            if let Some(start) = self.v.starting.as_mut() {
+                start.upcoming = Arc::new(next.collect());
+            }
+        }
         true
     }
     fn selection_command(&mut self, s: &Selection) -> Option<(Track, Value)> {
         let track = s.tracks.get(s.index)?;
-        if !self.hosted() || !track.uri.starts_with("spotify:") {
+        if !self.hosted() || !ours(&track.uri) {
             return None;
         }
         let (shuffle, repeat) = (self.audio.shuffle, self.audio.repeat);
@@ -389,13 +687,9 @@ impl Desk {
         if (l.is_playing() || l.audio_loading) && !words {
             self.player.send(PlayerCommand::SetPaused(true));
         }
-        self.v.starting = Some(Starting {
-            track,
-            at: Instant::now(),
-            command: Some(command),
-            sent: None,
-            woken: None,
-        });
+        self.v.parked = None;
+        self.v.files_last = None;
+        self.v.starting = Some(Starting::new(track, command));
         self.v.soloist_notice = !self.flush_hosted();
     }
     /// Sends what waits for Soloist. Returns whether nothing waits any more.
@@ -404,7 +698,13 @@ impl Desk {
             return self.v.starting.as_ref().is_none_or(|s| s.command.is_none());
         }
         let id = self.v.soloist.device_id.clone();
-        if let Some(start) = self.v.starting.as_mut() {
+        // While Soloist was away the listener went on with another device.
+        if self.v.starting.as_ref().is_some_and(|s| s.again && s.command.is_some())
+            && elsewhere(&self.v.connect, &id)
+        {
+            self.v.starting = None;
+        }
+        if let Some(start) = self.v.starting.as_mut().filter(|s| !s.pause) {
             // Spotify's servers can take many seconds to list a Soloist that has
             // only just signed in. It becomes the active device by itself, and
             // from then on they know it.
@@ -451,7 +751,7 @@ impl Desk {
                 Some(Page::Album(l)) => l.tracks.len(),
                 _ => 0,
             };
-            if one.uri.starts_with("spotify:") {
+            if ours(&one.uri) {
                 if let Some(context) = self.own_context(&a.context_uri, count) {
                     let command = context_command(
                         &context,
@@ -479,6 +779,12 @@ impl Desk {
     }
     /// Plays what is on screen but not in Soloist yet. `false` when that is not the case.
     pub fn resume_hosted(&mut self, ahead: usize) -> bool {
+        // What comes after it is only known once it plays.
+        let alone = |p: &Parked| ahead == 0 || p.shown.upcoming.is_empty();
+        if self.v.parked.as_ref().is_some_and(alone) {
+            self.seek_parked(0);
+            return self.unpark();
+        }
         if !self.hosted() || self.remote_target().is_some() {
             return false;
         }
@@ -493,6 +799,11 @@ impl Desk {
     /// Shuffle and repeat in Soloist, also for a song on its way there.
     /// `false` when the listener controls something else.
     pub fn set_modes_hosted(&mut self, shuffle: bool, repeat: RepeatMode) -> bool {
+        if let Some(p) = self.v.parked.as_mut() {
+            let shown = Arc::make_mut(&mut p.shown);
+            (shown.shuffle, shown.repeat) = (shuffle, repeat);
+            return true;
+        }
         if !self.hosted() || !(self.v.starting.is_some() || self.playing_here()) {
             return false;
         }
@@ -652,6 +963,9 @@ impl Desk {
     }
     /// Goes to a song in the queue. `false` when this is not possible here.
     pub fn play_upcoming_hosted(&mut self, position: usize) -> bool {
+        if self.v.starting.is_some() {
+            return true; // The queue is still the one from before.
+        }
         if self.resume_hosted(position + 1) {
             return true;
         }
@@ -702,6 +1016,12 @@ impl Desk {
         });
         if !held {
             self.v.soloist_hold = None;
+            // It ended by itself, or as asked.
+            if self.hosted()
+                && soloist::ended(&self.v.soloist, &status, self.v.starting.is_some())
+            {
+                self.keep_song(true);
+            }
             if self.v.soloist.device_id != status.device_id {
                 self.v.soloist = status;
                 let mut state = self.connect.snapshot();
@@ -739,6 +1059,12 @@ impl Desk {
             self.player.set_volume(volume);
         }
         self.flush_hosted();
+        if self.v.parked.is_some()
+            && (!held && self.v.soloist.sound == soloist::Sound::Playing
+                || elsewhere(&self.v.connect, &self.v.soloist.device_id))
+        {
+            self.v.parked = None;
+        }
         if self.v.soloist.astray
             && self.v.soloist.state == soloist::State::Ready
             && self.v.starting.is_none()
@@ -766,11 +1092,11 @@ impl Desk {
                 let message = self.soloist_message();
                 ctx.toast(Some(Icon::Info), message);
             } else if self.v.soloist.state == S::Offline {
-                self.v.starting = None;
+                self.drop_starting();
                 let message = self.soloist_message();
                 ctx.toast(Some(Icon::Wifi), message);
             } else {
-                self.v.starting = None;
+                self.drop_starting();
                 self.open_guide();
             }
         }
@@ -793,7 +1119,16 @@ impl Desk {
         }
         // Sends the song again when Soloist did not become the active device.
         let active = self.v.soloist.active;
-        if let Some(start) = self.v.starting.as_mut().filter(|_| !active) {
+        let sound = self.v.soloist.sound;
+        if let Some(start) = self.v.starting.as_mut() {
+            if start.hush(sound, Instant::now()) {
+                self.connect.set_paused(&self.v.soloist.device_id, true);
+            }
+            if start.pause && start.command.is_some() && sound != soloist::Sound::Playing {
+                self.park_starting();
+            }
+        }
+        if let Some(start) = self.v.starting.as_mut().filter(|s| s.missed(active, sound)) {
             if let Some((command, times)) = start.sent.as_mut() {
                 if *times < 5 && start.at.elapsed() > Duration::from_millis(1800) {
                     *times += 1;
@@ -803,15 +1138,18 @@ impl Desk {
                 }
             }
         }
-        let confirmed = self.v.starting.as_ref().is_some_and(|start| {
+        let late = self.v.starting.as_ref().is_some_and(|start| {
             let limit = if start.command.is_some() { 60 } else { 12 };
-            if start.at.elapsed() > Duration::from_secs(limit) {
-                return true;
-            }
+            start.at.elapsed() > Duration::from_secs(limit)
+        });
+        if late {
+            self.drop_starting();
+        }
+        let confirmed = self.v.starting.as_ref().is_some_and(|start| {
             let Some(cluster) = self.v.connect.cluster.as_ref() else {
                 return false;
             };
-            start.command.is_none()
+            start.landed(sound)
                 && active
                 && cluster.active_device_id == self.v.soloist.device_id
                 // The same song can still be the one of the list before.
@@ -821,8 +1159,8 @@ impl Desk {
                     || cluster.player.context_uri == self.v.sent.context
                         && start.at.elapsed() > Duration::from_millis(1500))
         });
-        if confirmed {
-            self.v.starting = None;
+        if confirmed && self.v.starting.take().is_some_and(|s| s.skip && !s.pause) {
+            self.connect.skip(&self.v.soloist.device_id, 1);
         }
         self.modes_tick();
         // After the DJ's words the app's own player has nothing more to play.
@@ -857,6 +1195,22 @@ impl Desk {
             );
         }
     }
+    /// Gives up on a song that did not get to Soloist. One that was already
+    /// here, or that the listener paused, stays to be played later.
+    fn drop_starting(&mut self) {
+        let own = &self.v.soloist;
+        let Some(start) = self.v.starting.as_ref() else {
+            return;
+        };
+        if start.stays(own.active, own.sound) {
+            self.park_starting();
+            return;
+        }
+        if start.pause {
+            self.connect.set_paused(&self.v.soloist.device_id, true);
+        }
+        self.v.starting = None;
+    }
     pub fn soloist_message(&self) -> &'static str {
         use soloist::State as S;
         match self.v.soloist.state {
@@ -884,6 +1238,9 @@ impl Desk {
             s.duration_ms = start.track.duration_ms;
             s.context_uri = self.v.sent.uri.clone();
             s.context_label = self.v.sent.label.clone();
+            s.position_ms = start.position_ms;
+            s.upcoming = start.upcoming.clone();
+            s.paused = start.pause;
         } else if self.dj.introducing()
             && (!self.dj.speaking() || local.context_uri != VOICE)
         {
@@ -895,7 +1252,7 @@ impl Desk {
             return None;
         }
         s.context_revision = self.audio.context_revision;
-        s.audio_loading = true;
+        s.audio_loading = !s.paused;
         s.shuffle = self.audio.shuffle;
         s.repeat = self.audio.repeat;
         s.volume = local.volume;
@@ -1003,6 +1360,101 @@ mod tests {
     }
 
     #[test]
+    fn a_song_on_its_way_can_be_paused() {
+        use soloist::Sound;
+        let command = context_command("spotify:album:a", None, options(42_000));
+        let mut s = Starting::new(song("spotify:track:a"), command.clone());
+        let at = |ms| s.chosen + Duration::from_millis(ms);
+        let (soon, later, next) = (at(200), at(900), at(1500));
+        assert_eq!(s.position_ms, 42_000);
+        assert_eq!(s.press(soon), Press::Nothing, "a double click");
+        // Not sent yet: it stays here, and Soloist hears nothing of it.
+        assert_eq!(s.press(later), Press::Park);
+        s.sent = s.command.take().map(|c| (c, 1));
+        assert_eq!(s.press(later), Press::Pause);
+        assert!(!s.hush(Sound::Playing, later), "nobody asked for silence");
+        s.pause = true;
+        assert!(!s.hush(Sound::Loading, later));
+        assert!(s.hush(Sound::Playing, later));
+        assert!(!s.hush(Sound::Playing, later));
+        assert!(s.hush(Sound::Playing, next), "that was the song before");
+        assert_eq!(s.press(next), Press::Play);
+        // Soloist ended: the same command, from the same place, once more.
+        s.take_back();
+        assert_eq!(s.command, Some(command));
+        assert!(s.sent.is_none() && s.woken.is_none() && s.again);
+        s.pause = false;
+        assert_eq!(s.press(soon), Press::Park, "it was here before");
+    }
+
+    #[test]
+    fn a_song_that_was_here_is_not_lost() {
+        use soloist::Sound::*;
+        let new = || Starting::new(song("spotify:track:a"), json!({}));
+        let sent = |again, pause| {
+            let mut s = new();
+            s.sent = s.command.take().map(|c| (c, 1));
+            (s.again, s.pause) = (again, pause);
+            s
+        };
+        // The servers may not list a Soloist that has just begun again.
+        assert!(sent(false, false).refused());
+        assert!(!sent(true, false).refused() && !sent(false, true).refused());
+        assert!(!new().refused());
+        // After too long without an answer.
+        assert!(!sent(false, false).stays(false, Idle));
+        assert!(sent(true, false).stays(false, Idle) && sent(true, false).stays(true, Idle));
+        assert!(!sent(true, false).stays(true, Playing), "it plays");
+        assert!(sent(false, true).stays(false, Idle));
+        assert!(!new().stays(false, Idle));
+        // The servers name the same song as before the restart.
+        assert!(!sent(true, false).landed(Idle) && !sent(true, false).landed(Paused));
+        assert!(sent(true, false).landed(Playing) && sent(true, true).landed(Paused));
+        // Active from before, but silent: the song never got there.
+        assert!(sent(true, false).missed(true, Paused) && sent(true, false).missed(true, Idle));
+        assert!(!sent(true, false).missed(true, Loading), "it is coming");
+        assert!(!sent(false, false).missed(true, Idle) && sent(false, false).missed(false, Idle));
+        assert!(!sent(true, true).missed(false, Idle), "the listener wants silence");
+        assert!(sent(false, false).landed(Idle));
+        assert!(!sent(false, true).landed(Playing) && sent(false, true).landed(Paused));
+        assert!(!new().landed(Playing));
+    }
+
+    #[test]
+    fn next_before_it_plays_stays_in_the_list() {
+        let tracks: Vec<Track> = (0..500).map(|i| song(&format!("spotify:track:{i}"))).collect();
+        let first = list_command("x", &tracks, 80, false, options(9000));
+        let next = next_in_list(first.clone(), "spotify:track:81").unwrap();
+        assert_eq!(next["context"], first["context"], "the whole list goes along");
+        let place = next["options"]["skip_to"]["track_index"].as_u64().unwrap() as usize;
+        let sent = &next["context"]["pages"][0]["tracks"][place];
+        assert_eq!(sent["uri"], "spotify:track:81");
+        assert_eq!(next["options"]["skip_to"]["track_uid"], sent["uid"]);
+        assert_eq!(next["options"]["seek_to"], 0);
+        assert!(next_in_list(first, "spotify:track:90").is_none());
+        let end = list_command("x", &tracks[..2], 1, false, options(0));
+        assert!(next_in_list(end, "spotify:track:2").is_none());
+        let album = context_command("spotify:album:a", Some("spotify:track:1"), options(0));
+        assert!(next_in_list(album, "spotify:track:2").is_none());
+    }
+
+    #[test]
+    fn a_kept_song_gives_way_to_another_device() {
+        let mut state = connect::ConnectState { connected: true, ..Default::default() };
+        assert!(!elsewhere(&state, "here"));
+        let mut cluster = connect::ClusterView::default();
+        cluster.player.is_playing = true;
+        for (id, other) in [("", false), ("here", false), ("phone", true)] {
+            cluster.active_device_id = id.into();
+            state.cluster = Some(cluster.clone());
+            assert_eq!(elsewhere(&state, "here"), other, "{id}");
+        }
+        cluster.player.is_paused = true;
+        state.cluster = Some(cluster);
+        assert!(!elsewhere(&state, "here"));
+    }
+
+    #[test]
     fn a_playlist_starts_from_the_chosen_song() {
         let c = context_command(
             "spotify:playlist:a",
@@ -1021,7 +1473,7 @@ mod tests {
     #[test]
     fn own_lists_leave_out_local_files_and_keep_the_place() {
         let tracks = [
-            song("rustify:local:x"),
+            song("spotify:local:x"),
             song("spotify:track:a"),
             song("spotify:track:a"),
             song("spotify:track:c"),
@@ -1073,7 +1525,7 @@ mod tests {
         let mut tracks: Vec<Track> = (0..3000)
             .map(|i| song(&format!("spotify:track:{i}")))
             .collect();
-        tracks[7] = song("rustify:local:x");
+        tracks[7] = song("spotify:local:x");
         let send = |index| {
             let c = list_command("x", &tracks, index, true, options(0));
             let sent = c["context"]["pages"][0]["tracks"].as_array().unwrap().clone();
@@ -1093,7 +1545,7 @@ mod tests {
             for next in (index..3000).take(LIST_AFTER).filter(|&i| i != 7) {
                 assert!(different.contains(&format!("spotify:track:{next}")));
             }
-            assert!(sent.iter().all(|s| s.starts_with("spotify:")));
+            assert!(sent.iter().all(|s| ours(s)));
             for third in 0..3 {
                 let n = sent.iter().filter(|s| place(s) / 1000 == third).count();
                 assert!(n > 60, "{n} songs from part {third} of the list");

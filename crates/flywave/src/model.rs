@@ -596,6 +596,12 @@ pub struct View {
     pub sent_serial: u64,
     pub modes: Option<hosted::Modes>,
     pub starting: Option<hosted::Starting>,
+    pub parked: Option<hosted::Parked>,
+    /// What Soloist played when it was last seen as the active device.
+    pub last_here: Option<(Instant, Arc<PlayerState>)>,
+    /// Since when a file on this computer is what the listener chose, with
+    /// Soloist quiet but still Spotify's active device.
+    pub files_last: Option<Instant>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

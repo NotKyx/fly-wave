@@ -619,8 +619,10 @@ impl Desk {
                             }
                         }
                         if action(ui, tr("Add to queue"), Icon::Queue, false) {
-                            self.queue_track_active(&t, false);
-                            ui.ctx.toast(Some(Icon::Check), tr("Added to queue"))
+                            match self.queue_track_active(&t, false) {
+                                Ok(()) => ui.ctx.toast(Some(Icon::Check), tr("Added to queue")),
+                                Err(why) => ui.ctx.toast(Some(Icon::Info), why),
+                            }
                         }
                     });
                     if self.current(&e.uri) {

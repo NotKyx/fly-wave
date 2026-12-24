@@ -115,6 +115,28 @@ fn playing_delay(position_ms: u64, duration_ms: u64, starting: bool) -> u64 {
     (250 - position_ms % 250).max(20)
 }
 
+/// Whether Soloist and the servers' last word agree that it is the player.
+fn plays_on(cluster: &connect::ClusterView, own: &soloist::Status) -> bool {
+    own.active && !own.device_id.is_empty() && cluster.active_device_id == own.device_id
+}
+
+#[test]
+fn soloist_is_the_player_only_when_both_say_so() {
+    let cluster = |id: &str| connect::ClusterView {
+        active_device_id: id.into(),
+        ..Default::default()
+    };
+    let own = |active, id: &str| soloist::Status {
+        active,
+        device_id: id.into(),
+        ..Default::default()
+    };
+    assert!(plays_on(&cluster("a"), &own(true, "a")));
+    assert!(!plays_on(&cluster("a"), &own(false, "a")), "it ended");
+    assert!(!plays_on(&cluster("phone"), &own(true, "a")));
+    assert!(!plays_on(&cluster(""), &own(true, "")));
+}
+
 #[test]
 fn the_end_of_a_song_is_watched_closely() {
     assert_eq!(playing_delay(60_000, 200_000, false), 250);
@@ -906,17 +928,30 @@ impl Desk {
         (!self.v.connect_remote.is_empty()).then_some(self.v.connect_remote.as_str())
     }
     fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
-        if self.dj.introducing() {
+        if self.dj.introducing() || self.v.parked.is_some() {
             return None;
         }
-        if self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
+        if self.extra.no_connect || !self.v.connect.enabled {
             return None;
         }
         let cluster = self.v.connect.cluster.as_ref()?;
+        let own = Some(&self.v.soloist).filter(|s| self.hosted() && plays_on(cluster, s));
+        // Soloist goes on without the servers, and takes orders directly.
+        if !self.v.connect.connected && own.is_none() {
+            return None;
+        }
         if !cluster.active_is_remote(&self.extra.connect_id) {
             return None;
         }
         if local.is_playing() || local.audio_loading {
+            return None;
+        }
+        // A paused file stays the one to go on with.
+        if self.v.files_last.is_some()
+            && !own.map_or(cluster.player.is_active_playing(), |s| {
+                s.sound == soloist::Sound::Playing
+            })
+        {
             return None;
         }
         // Opens with nothing: servers keep the last song of a device that went
@@ -938,6 +973,9 @@ impl Desk {
         self.v.sounded = sounding(cluster, own);
     }
     pub fn pause_active(&mut self) {
+        if self.v.parked.is_some() || self.pause_starting() {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.set_paused(&id, true);
         } else {
@@ -945,6 +983,9 @@ impl Desk {
         }
     }
     pub fn seek_active(&mut self, ms: u64) {
+        if self.seek_parked(ms) {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.seek(&id, ms);
         } else {
@@ -1002,10 +1043,28 @@ impl Desk {
         };
         self.set_repeat_active(mode);
     }
-    pub fn queue_track_active(&mut self, track: &Track, next: bool) {
+    /// Adds a song to the queue, or says why it cannot be there.
+    pub fn queue_track_active(
+        &mut self,
+        track: &Track,
+        next: bool,
+    ) -> std::result::Result<(), &'static str> {
+        let mixed = tr("Files on this computer and songs from Spotify can’t share a queue.");
+        let file = local_files::is_local_uri(&track.uri);
+        let waiting = self.v.parked.is_some() || self.v.starting.is_some();
+        if file && (waiting || self.remote_target().is_some()) {
+            return Err(mixed);
+        }
+        if waiting {
+            return Err(tr("Start the music first, then add songs to the queue."));
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.queue(&id, &track.uri, next);
-        } else if self.hosted() && track.uri.starts_with("spotify:") {
+        } else if self.hosted() && hosted::ours(&track.uri) {
+            let song = self.local.now_playing.as_ref();
+            if self.local.is_playing() && song.is_some_and(|t| local_files::is_local_uri(&t.uri)) {
+                return Err(mixed);
+            }
             // Nothing plays in Soloist, so there is no queue to add to.
             self.single(track);
         } else if next {
@@ -1013,6 +1072,7 @@ impl Desk {
         } else {
             self.player.add_to_queue(track.clone());
         }
+        Ok(())
     }
     pub fn connect_transfer(&mut self, ctx: &mut Context, from: &str, to: &str, paused: bool) {
         if !self.v.connect.connected {
@@ -1163,6 +1223,10 @@ impl Desk {
             // What is heard, which the equalizer delays a little.
             let position = spot.position_at(now).saturating_sub(self.fx.late_ms());
             state.position_ms = if duration > 0 { position.min(duration) } else { position };
+        } else if let Some(own) = own.filter(|_| !self.v.connect.connected) {
+            // The servers' last word is old, but not whether it sounds.
+            state.playing = own.sound != soloist::Sound::Paused && state.now_playing.is_some();
+            state.paused = own.sound == soloist::Sound::Paused;
         }
         state.duration_ms = duration;
         state.volume = volume.clamp(0., 1.);
@@ -1182,7 +1246,7 @@ impl Desk {
             let error = snapshot.error.clone();
             self.v.connect = snapshot;
             if error_changed {
-                if self.v.starting.as_ref().is_some_and(|s| s.command.is_none()) {
+                if self.v.starting.as_ref().is_some_and(hosted::Starting::refused) {
                     self.v.starting = None;
                 }
                 if let Some(message) = error {
@@ -1268,7 +1332,7 @@ impl Desk {
         match timer {
             SleepTimer::Minutes { until, minutes } => {
                 if Instant::now() >= until {
-                    if self.audio.is_playing() {
+                    if self.audio.is_playing() || self.v.starting.is_some() {
                         self.pause_active();
                     }
                     ended = true;
@@ -1425,15 +1489,25 @@ impl Desk {
             return;
         }
         self.leave_hosted();
+        // The songs around a file are for Soloist, which cannot take turns.
+        let (tracks, start) = if self.hosted() {
+            let file = |t: &&Track| !hosted::ours(&t.uri);
+            let place = tracks[..start].iter().filter(file).count();
+            (tracks.iter().filter(file).cloned().collect(), place)
+        } else {
+            (tracks, start)
+        };
         self.player
             .play_context(label.into(), uri.into(), tracks, start)
     }
     /// Files on this computer play in the app: Soloist makes room for them.
     fn leave_hosted(&mut self) {
-        self.v.starting = None;
-        if self.playing_here() && self.audio.is_playing() {
+        let coming = self.v.starting.take().is_some();
+        self.v.parked = None;
+        if self.playing_here() && (coming || self.audio.is_playing()) {
             self.pause_active();
         }
+        self.v.files_last = self.hosted().then(Instant::now);
     }
     pub fn single(&mut self, t: &Track) {
         if self.track_blocked(t) {
@@ -1479,12 +1553,16 @@ impl Desk {
             self.player.toggle_pause();
             return;
         }
+        // Before the device: it can still be the player that is starting again.
+        if self.hosted() && self.toggle_waiting() {
+            return;
+        }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             let pause = self.audio.is_playing();
             self.connect.set_paused(&id, pause);
             return;
         }
-        if self.v.starting.is_some() || !self.local.is_playing() && self.resume_hosted(0) {
+        if !self.local.is_playing() && self.resume_hosted(0) {
             return;
         }
         if self.audio.now_playing.is_some() {
@@ -1549,9 +1627,21 @@ impl Desk {
         self.local = local.clone();
         self.note_sound();
         self.v.connect_remote = self.active_remote_id(local.as_ref()).unwrap_or_default();
+        // Something else plays by now. Right after the file was chosen that is
+        // only the song before it.
+        if !self.v.connect_remote.is_empty()
+            && self.v.files_last.is_some_and(|t| t.elapsed() > Duration::from_secs(5))
+        {
+            self.v.files_last = None;
+        }
         let starting = self.starting_state(local.as_ref());
         let audio = if let Some(state) = starting {
             Arc::new(state)
+        } else if let Some(parked) = self.v.parked.as_mut() {
+            if parked.shown.volume != local.volume {
+                Arc::make_mut(&mut parked.shown).volume = local.volume;
+            }
+            parked.shown.clone()
         } else {
             match self.v.connect.cluster.as_ref() {
                 Some(cluster) if !self.v.connect_remote.is_empty() => {
@@ -1565,9 +1655,16 @@ impl Desk {
                 _ => local,
             }
         };
-        media::set_remote(self.remote_target().map(|id| {
+        if self.v.starting.is_none() && self.playing_here() && audio.now_playing.is_some() {
+            self.v.last_here = Some((Instant::now(), audio.clone()));
+        }
+        let coming = self.v.starting.as_ref().map(|s| !s.pause);
+        let waiting = coming.or(self.v.parked.as_ref().map(|_| false));
+        let target = self.remote_target().or(waiting.map(|_| ""));
+        media::set_remote(target.map(|id| {
+            let playing = waiting.unwrap_or(audio.is_playing());
             self.connect
-                .keys(id, audio.is_playing(), audio.duration_ms)
+                .keys(id, playing, audio.duration_ms, waiting.is_some())
         }));
         audio
     }
@@ -1916,6 +2013,7 @@ impl Desk {
             || !self.art.idle()
             || self.v.pending_play.is_some()
             || self.v.history_loading
+            || self.v.starting.is_some()
             || self.audio.audio_loading;
         let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
             20

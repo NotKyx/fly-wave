@@ -1014,6 +1014,12 @@ impl Runner {
                 s.pid = None;
                 s.spot = None;
                 s.format.clear();
+                s.active = false;
+                s.sound = Sound::Idle;
+                // Nothing takes a song until the next one is ready.
+                if s.state == State::Ready {
+                    s.state = State::Starting;
+                }
             }
             if started.elapsed() > Duration::from_secs(120) {
                 crashes = 0;
@@ -1328,6 +1334,9 @@ impl Runner {
                 if lost > 3 {
                     return End::Crashed { refused };
                 }
+                // If it ended, that shows in a moment; asking a closed port
+                // for an answer takes seconds.
+                std::thread::sleep(Duration::from_millis(100));
             }
             if updated && idle {
                 return End::Updated;
@@ -1448,6 +1457,11 @@ impl Runner {
     }
 }
 
+/// Whether the process that had a song is gone. `sending`: one was on its way.
+pub fn ended(before: &Status, now: &Status, sending: bool) -> bool {
+    before.pid.is_some() && now.pid != before.pid && (sending || before.sound != Sound::Idle)
+}
+
 /// Whether to move to another output. One that is gone is left at once; one
 /// that is back has to stay for a moment, as wireless ones come and go.
 fn strayed(started_with: bool, there: bool, looks: &mut u32) -> bool {
@@ -1473,6 +1487,19 @@ mod tests {
         assert!(!strayed(false, false, looks), "it was gone again");
         assert!(!strayed(false, true, looks) && !strayed(false, true, looks));
         assert!(strayed(false, true, looks));
+    }
+
+    #[test]
+    fn a_player_that_ends_leaves_its_song() {
+        let playing = Status { pid: Some(7), sound: Sound::Playing, ..Default::default() };
+        let paused = Status { sound: Sound::Paused, ..playing.clone() };
+        let quiet = Status { sound: Sound::Idle, ..playing.clone() };
+        let gone = Status::default();
+        let next = Status { pid: Some(8), ..Default::default() };
+        assert!(ended(&playing, &gone, false) && ended(&paused, &next, false));
+        assert!(!ended(&playing, &playing, false));
+        assert!(!ended(&quiet, &gone, false) && ended(&quiet, &gone, true));
+        assert!(!ended(&gone, &next, true), "it was noticed already");
     }
 
     fn scratch() -> PathBuf {

@@ -827,6 +827,7 @@ impl Desk {
                 self.pause_active();
             }
             self.v.starting = None;
+            self.v.parked = None;
             self.v.started = true;
             self.dj.spoken(time, &voice);
             voice.title = tr("DJ is speaking").into();

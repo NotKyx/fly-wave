@@ -856,6 +856,7 @@ pub struct Receiver {
 pub struct Keys {
     target: String,
     pub playing: bool,
+    pub waiting: bool,
     duration_ms: u64,
     commands: tokio::sync::mpsc::UnboundedSender<Request>,
     near: Near,
@@ -1128,12 +1129,18 @@ impl Receiver {
         self.seen = true;
         Some(self.state.borrow_and_update().clone())
     }
-    /// The state, if it is new and has no error the window still has to show.
+    /// The state, if it is new. An error the window still has to show is left
+    /// for `changed`, which then returns this state again.
     pub fn unseen(&mut self, error_seq: u64) -> Option<ConnectState> {
-        if !self.state.has_changed().unwrap_or(false) || self.state.borrow().error_seq != error_seq {
+        if !self.state.has_changed().unwrap_or(false) {
             return None;
         }
-        Some(self.state.borrow_and_update().clone())
+        let mut state = self.state.borrow_and_update().clone();
+        if state.error_seq != error_seq {
+            self.seen = false;
+            state.error_seq = error_seq;
+        }
+        Some(state)
     }
     fn command(&self, target: &str, command: Value) {
         if target.is_empty() {
@@ -1180,10 +1187,12 @@ impl Receiver {
             json!({"endpoint": "skip_next", "track": {"uri": uri, "uid": uid}}),
         );
     }
-    pub fn keys(&self, target: &str, playing: bool, duration_ms: u64) -> Keys {
+    /// `waiting`: the song is not in the player yet, so the app decides.
+    pub fn keys(&self, target: &str, playing: bool, duration_ms: u64, waiting: bool) -> Keys {
         Keys {
             target: target.into(),
             playing,
+            waiting,
             duration_ms,
             commands: self.commands.clone(),
             near: self.near.clone(),
@@ -1557,6 +1566,28 @@ mod tests {
         assert_eq!(active(), "tv");
         publish_cluster(&tx, &at(5, "new"), "me", Some("Ready")); // a new connection
         assert_eq!(active(), "new");
+    }
+
+    #[test]
+    fn an_error_does_not_hide_what_comes_after_it() {
+        let (tx, state) = watch::channel(ConnectState::default());
+        let mut r = Receiver {
+            near: None,
+            enabled: watch::channel(true).0,
+            commands: tokio::sync::mpsc::unbounded_channel().0,
+            state,
+            seen: true,
+        };
+        assert!(r.unseen(0).is_none());
+        set_error(&tx, "Rate limited");
+        assert_eq!(r.unseen(0).unwrap().error_seq, 0);
+        set_status(&tx, "Ready");
+        assert_eq!(r.unseen(0).unwrap().status, "Ready");
+        assert!(r.unseen(0).is_none());
+        // The window opens: the error is still there to show, once.
+        let shown = r.changed().unwrap();
+        assert_eq!((shown.error_seq, shown.error.as_deref()), (1, Some("Rate limited")));
+        assert!(r.changed().is_none() && r.unseen(1).is_none());
     }
 
     #[test]

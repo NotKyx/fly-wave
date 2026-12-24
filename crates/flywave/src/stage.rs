@@ -93,6 +93,9 @@ impl Desk {
             }
             return;
         }
+        if self.hosted() && self.skip_waiting(step) {
+            return;
+        }
         if step > 0 && self.dj_hosted_skip() {
             return;
         }
@@ -869,7 +872,7 @@ impl Desk {
                 if resp.clicked() {
                     if let Some(id) = self.remote_target().map(str::to_owned) {
                         self.connect.skip(&id, 1);
-                    } else if !self.resume_hosted(1) {
+                    } else if self.v.starting.is_none() && !self.resume_hosted(1) {
                         self.player.play_upcoming(0);
                     }
                 }

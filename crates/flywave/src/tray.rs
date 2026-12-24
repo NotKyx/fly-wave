@@ -15,6 +15,12 @@ pub fn next() -> Option<Command> {
     imp::next()
 }
 
+/// A media key that the app has to look at first.
+#[cfg(windows)]
+pub fn press(command: Command) {
+    imp::push(command)
+}
+
 pub fn status(tip: &str, playing: bool) {
     imp::status(tip, playing)
 }
@@ -877,7 +883,7 @@ mod imp {
         }
     }
 
-    fn push(command: Command) {
+    pub fn push(command: Command) {
         if let Ok(mut queue) = QUEUE.lock() {
             if queue.len() < 8 {
                 queue.push_back(command);
