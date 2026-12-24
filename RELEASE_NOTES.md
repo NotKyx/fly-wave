@@ -1,7 +1,7 @@
-# Fly Wave 0.2.2
+# Fly Wave 0.2.3
 
 ## What’s new
 
-- Nueva apariencia oscura y tamaño de la interfaz a tu gusto, de 70 % a 130 %.
-- Aguanta mejor los cortes de internet y se recupera sola.
-- El DJ se abre desde Guardados y se ven portadas y dueños de listas que faltaban.
+- La música sigue al desenchufar o cambiar de audífonos.
+- El aleatorio y repetir responden al momento, y el aleatorio mezcla mucho mejor las listas largas.
+- Preparada para cortarse menos cuando el PC está muy ocupado.
