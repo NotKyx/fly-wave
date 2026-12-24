@@ -11,7 +11,7 @@
 ![Windows 10 y 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 ![Estado: en pruebas](https://img.shields.io/badge/estado-en%20pruebas-f5a623)
 
-[**Descargar Fly Wave**](https://github.com/NotKyx/fly-wave/releases/latest) · [Instalación](#instalación) · [Preguntas frecuentes](#preguntas-frecuentes) · [Reportar un problema](CONTRIBUTING.md)
+[**Descargar Fly Wave**](#descargar) · [Instalación](#instalación) · [Preguntas frecuentes](#preguntas-frecuentes) · [Reportar un problema](CONTRIBUTING.md)
 
 <img src="docs/img/inicio.webp" width="880" alt="Inicio de Fly Wave, con mezclas, artistas, la biblioteca a la izquierda y los controles abajo">
 
@@ -19,6 +19,31 @@
 
 > [!IMPORTANT]
 > **Fly Wave está en pruebas y mejora constante.** Necesita una cuenta **Spotify Premium**. Es independiente: no está afiliado a Spotify AB ni cuenta con su respaldo.
+
+## Descargar
+
+<div align="center">
+<table>
+<tr>
+<td align="center" width="300">
+<br>
+<img src="docs/img/windows.svg" width="64" height="64" alt="">
+<br><br>
+<b>Windows</b>
+<br>
+<sub>10 y 11 · 64 bits · Instalador</sub>
+<br><br>
+<a href="https://github.com/NotKyx/fly-wave/releases/latest/download/FlyWave-Setup.exe"><img src="docs/img/descargar.svg" width="190" alt="Descargar Fly Wave para Windows"></a>
+<br><br>
+<a href="#instalación">Cómo se instala</a>
+<br><br>
+</td>
+</tr>
+</table>
+
+<a href="https://github.com/NotKyx/fly-wave/releases/latest">Novedades y versión portable</a> · <a href="https://github.com/NotKyx/fly-wave/releases">Versiones anteriores</a>
+
+</div>
 
 ## Tu música, con mucha menos memoria
 
@@ -77,7 +102,7 @@ En tu PC las cifras pueden cambiar.
 
 ## Instalación
 
-1. Descarga `FlyWave-<versión>-windows-x86_64-Setup.exe` desde la [última versión](https://github.com/NotKyx/fly-wave/releases/latest) y ejecútalo.
+1. Pulsa el botón [**Descargar**](#descargar) y abre el archivo, que queda en tu carpeta **Descargas**.
 2. Inicia sesión en la página de Spotify que se abre.
 3. Si tu cuenta lo necesita, un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, espera la descarga y elige «Fly Wave» una vez desde el Spotify de tu móvil. Después ya no hace falta el móvil.
 
@@ -106,6 +131,31 @@ Spotify no deja que muchos reproductores independientes suenen por su cuenta. Fl
 <summary><b>En el móvil no aparece «Fly Wave»</b></summary>
 
 El móvil y el PC deben estar en la misma wifi. Si usas una VPN, desactívala mientras vinculas. Si aparece «No disponible», pon una canción normal en el móvil, no el DJ, y vuelve a intentarlo.
+</details>
+
+<details>
+<summary><b>Al abrirlo dice que falta <code>VCRUNTIME140.dll</code></b></summary>
+
+Solo pasa hasta la versión 0.2.4: las siguientes ya lo llevan dentro. Lo más fácil es descargar la [última versión](https://github.com/NotKyx/fly-wave/releases/latest). Si aún te sale:
+
+1. Descarga [Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) de Microsoft.
+2. Ábrelo y elige **Instalar**.
+3. Reinicia el PC si lo pide y abre Fly Wave otra vez.
+
+No descargues archivos `.dll` sueltos de otras páginas: pueden traer virus.
+</details>
+
+<details>
+<summary><b>Falta <code>mfplat.dll</code> o no se ven los vídeos cortos de las canciones</b></summary>
+
+Primero mira que **Canvas** esté activado en Ajustes. Si lo está, puede que tu Windows sea una edición «N», que viene sin las piezas de vídeo. Lo ves en **Configuración → Sistema → Información**, en «Edición». Para añadirlas:
+
+1. Abre **Configuración → Aplicaciones → Características opcionales**. En Windows 11 puede estar en **Sistema**.
+2. Elige **Agregar una característica** o **Ver características**.
+3. Busca **Media Feature Pack** (o «Paquete de características multimedia») e instálalo.
+4. Reinicia el PC, aunque no lo pida.
+
+Más detalles en la [página de Microsoft](https://support.microsoft.com/es-es/windows/experience/platform-variants/media-feature-pack-for-windows-n).
 </details>
 
 <details>

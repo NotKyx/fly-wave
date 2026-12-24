@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 52" role="img" aria-label="Descargar" font-family="'Segoe UI',system-ui,-apple-system,Roboto,'Helvetica Neue',Arial,sans-serif">
+<path d="M20 0H212Q220 0 220 8V32Q220 52 200 52H8Q0 52 0 44V20Q0 0 20 0Z" fill="#65ded5"/>
+<path d="M50 15V30M43 24L50 31L57 24M41 37H59" fill="none" stroke="#06181e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="74" y="33" font-size="20" font-weight="700" fill="#06181e">Descargar</text>
+</svg>
