@@ -293,20 +293,44 @@ fn context_command(context: &str, from: Option<&str>, mut options: Value) -> Val
 
 /// The places of the songs to send from a list, in order and with `index`.
 fn list_part(tracks: &[Track], index: usize, shuffle: bool) -> Vec<usize> {
-    let ours = |i: &usize| ours(&tracks[*i].uri);
+    let mut part: Vec<usize> = (0..tracks.len())
+        .filter(|&i| ours(&tracks[i].uri))
+        .collect();
     if !shuffle {
-        let first = index.saturating_sub(LIST_BEFORE);
-        return (first..tracks.len()).take(LIST_LIMIT).filter(ours).collect();
+        // A list that fits goes whole, to have its first songs when it repeats.
+        let place = part.partition_point(|&i| i < index);
+        let first = place
+            .saturating_sub(LIST_BEFORE)
+            .min(part.len().saturating_sub(LIST_LIMIT));
+        return part.into_iter().skip(first).take(LIST_LIMIT).collect();
     }
     // Soloist only shuffles what it gets. Its keys are new every time.
     use std::hash::BuildHasher;
     let chance = std::collections::hash_map::RandomState::new();
-    let mut part: Vec<usize> = (0..tracks.len()).filter(ours).collect();
     let follows = |i| (index..index + LIST_AFTER).contains(&i);
     part.sort_by_cached_key(|&i| (!follows(i), chance.hash_one(i)));
     part.truncate(LIST_LIMIT);
     part.sort_unstable();
     part
+}
+
+/// Whether the song at `index` is also earlier in the list. Spotify is told
+/// only which song to start from, and would take that one.
+fn repeated(tracks: &[Track], index: usize) -> bool {
+    tracks[..index].iter().any(|t| t.uri == tracks[index].uri)
+}
+
+/// Where a song is in its list. Of several copies, the one before `next`.
+fn place_of(tracks: &[Track], uri: &str, next: Option<&str>) -> Option<usize> {
+    let copies = || (0..tracks.len()).filter(|&i| tracks[i].uri == uri);
+    copies()
+        .find(|i| tracks.get(i + 1).map(|t| t.uri.as_str()) == next)
+        .or_else(|| copies().next())
+}
+
+/// The place in the whole list that `list_command` names a song after.
+pub fn place_named(uid: &str) -> Option<usize> {
+    uid.strip_prefix("fw")?.parse().ok()
 }
 
 /// Plays exactly these songs, in this order. `shuffle` only chooses them.
@@ -602,20 +626,32 @@ impl Desk {
     /// that gives the same songs in the same order as the screen.
     fn own_context(&self, uri: &str, count: usize) -> Option<String> {
         let sort = self.playlist_sort_for(uri, uri == LIKED);
+        // Spotify would also play the artists that are blocked here.
+        let whole = match self.pages.get(&Route::item(uri)).map(AsRef::as_ref) {
+            Some(Page::List(l)) => Some(&l.tracks),
+            Some(Page::Album(a)) => Some(&a.tracks),
+            _ => None,
+        }
+        .is_none_or(|all| all.len() == count && !all.iter().any(|t| self.track_blocked(t)));
+        if !whole {
+            return None;
+        }
         if uri == LIKED {
             return (sort == PlaylistSortSetting::new(PlaylistSort::Added)
                 && !self.jobs.user.is_empty())
             .then(|| format!("spotify:user:{}:collection", self.jobs.user));
         }
-        if !known_context(uri) || sort != PlaylistSortSetting::default() {
-            return None;
-        }
-        let whole = match self.pages.get(&Route::item(uri)).map(AsRef::as_ref) {
-            Some(Page::List(l)) => l.tracks.len() == count,
-            Some(Page::Album(a)) => a.tracks.len() == count,
-            _ => true,
+        (known_context(uri) && sort == PlaylistSortSetting::default()).then(|| uri.to_owned())
+    }
+    /// The songs of a loaded list as `start` plays them.
+    fn page_songs(&self, uri: &str) -> Option<Vec<Track>> {
+        let mut all = match self.pages.get(&Route::item(uri))?.as_ref() {
+            Page::List(l) => self.playlist_tracks_ordered(l),
+            Page::Album(a) => a.tracks.clone(),
+            _ => return None,
         };
-        whole.then(|| uri.to_owned())
+        all.retain(|t| !self.track_blocked(t));
+        Some(all)
     }
 
     /// Starts a selection through Soloist. `false` leaves it to the local
@@ -656,7 +692,10 @@ impl Desk {
                 track.uri.clone(),
                 context_command(&track.uri, None, options),
             )
-        } else if let Some(context) = self.own_context(s.uri, s.tracks.len()) {
+        } else if let Some(context) = self
+            .own_context(s.uri, s.tracks.len())
+            .filter(|_| shuffle || !repeated(s.tracks, s.index))
+        {
             let command = context_command(&context, Some(&track.uri), options);
             (context, command)
         } else {
@@ -740,19 +779,27 @@ impl Desk {
         let index = ahead.min(tracks.len().checked_sub(1)?);
         let position_ms = if ahead == 0 { a.position_ms } else { 0 };
         if known_context(&a.context_uri) || a.context_uri == LIKED {
-            // Only the song and the address matter: Spotify has the rest.
             let one = tracks[index].clone();
-            let count = match self
-                .pages
-                .get(&Route::item(&a.context_uri))
-                .map(AsRef::as_ref)
-            {
-                Some(Page::List(l)) => l.tracks.len(),
-                Some(Page::Album(l)) => l.tracks.len(),
-                _ => 0,
-            };
+            let next = tracks.get(index + 1).map(|t| t.uri.as_str());
+            let all = self.page_songs(&a.context_uri).unwrap_or_default();
+            // Songs the listener queued are only in what comes next.
+            let queued = a
+                .upcoming
+                .iter()
+                .any(|u| matches!(u.source, flywave_player::UpcomingSource::UserQueue(_)))
+                && self.own_context(&a.context_uri, all.len()).is_none();
+            if let Some(index) = place_of(&all, &one.uri, next).filter(|_| !queued) {
+                return self.selection_command(&Selection {
+                    label: &a.context_label,
+                    uri: &a.context_uri,
+                    tracks: &all,
+                    index,
+                    position_ms,
+                });
+            }
+            // Only the song and the address matter: Spotify has the rest.
             if ours(&one.uri) {
-                if let Some(context) = self.own_context(&a.context_uri, count) {
+                if let Some(context) = self.own_context(&a.context_uri, all.len()) {
                     let command = context_command(
                         &context,
                         Some(&one.uri),
@@ -1163,6 +1210,7 @@ impl Desk {
             self.connect.skip(&self.v.soloist.device_id, 1);
         }
         self.modes_tick();
+        self.skip_blocked();
         // After the DJ's words the app's own player has nothing more to play.
         let l = &self.local;
         if l.context_uri == VOICE
@@ -1194,6 +1242,27 @@ impl Desk {
                 ),
             );
         }
+    }
+    /// Goes past an artist blocked in the middle of a list, which Soloist has
+    /// already. Asked for again if the song is still there after a while.
+    fn skip_blocked(&mut self) {
+        let a = self.audio.clone();
+        let Some(song) = a.now_playing.as_ref().filter(|t| self.track_blocked(t)) else {
+            return;
+        };
+        let waits = self.v.blocked_skip.as_ref().is_some_and(|(uri, at)| {
+            *uri == song.uri && at.elapsed() < Duration::from_secs(4)
+        });
+        if waits
+            || !self.playing_here()
+            || self.v.starting.is_some()
+            || !a.is_playing()
+            || a.upcoming.iter().all(|u| self.track_blocked(&u.track))
+        {
+            return;
+        }
+        self.v.blocked_skip = Some((song.uri.clone(), Instant::now()));
+        self.skip(1);
     }
     /// Gives up on a song that did not get to Soloist. One that was already
     /// here, or that the listener paused, stays to be played later.
@@ -1489,6 +1558,8 @@ mod tests {
         assert_eq!(sent.len(), 3);
         assert_eq!(c["options"]["skip_to"]["track_index"], 1);
         assert_eq!(c["options"]["skip_to"]["track_uid"], sent[1]["uid"]);
+        assert_eq!(place_named(sent[1]["uid"].as_str().unwrap()), Some(2));
+        assert_eq!(place_named("a1b2"), None);
         assert!(c["context"]["url"].is_null());
     }
 
@@ -1502,6 +1573,28 @@ mod tests {
         assert_eq!(sent.len(), LIST_LIMIT);
         let place = c["options"]["skip_to"]["track_index"].as_u64().unwrap() as usize;
         assert_eq!(sent[place]["uri"], "spotify:track:2000");
+    }
+
+    #[test]
+    fn a_list_that_fits_goes_whole() {
+        let tracks: Vec<Track> = (0..1000)
+            .map(|i| song(&format!("spotify:track:{i}")))
+            .collect();
+        // Its first songs have to be there when it repeats.
+        assert_eq!(list_part(&tracks[..120], 80, false), (0..120).collect::<Vec<_>>());
+        assert_eq!(list_part(&tracks, 980, false), (600..1000).collect::<Vec<_>>());
+        assert_eq!(list_part(&tracks, 200, false), (150..550).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_chosen_copy_of_a_song_plays() {
+        let tracks = ["a", "b", "c", "a", "d"].map(|s| song(&format!("spotify:track:{s}")));
+        assert!(repeated(&tracks, 3) && !repeated(&tracks, 0) && !repeated(&tracks, 4));
+        let place = |next| place_of(&tracks, "spotify:track:a", next);
+        assert_eq!(place(Some("spotify:track:d")), Some(3));
+        assert_eq!(place(Some("spotify:track:b")), Some(0));
+        assert_eq!(place(Some("spotify:track:z")), Some(0));
+        assert_eq!(place_of(&tracks, "spotify:track:z", None), None);
     }
 
     #[test]

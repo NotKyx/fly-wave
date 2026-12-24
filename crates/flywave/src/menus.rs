@@ -1293,6 +1293,8 @@ impl Desk {
                             .iter()
                             .any(|u| !self.track_blocked(&u.track));
                         if has_next {
+                            let song = self.audio.now_playing.as_ref().map(|t| t.uri.clone());
+                            self.v.blocked_skip = song.map(|uri| (uri, std::time::Instant::now()));
                             self.skip(1);
                         } else if self.audio.is_playing() {
                             self.pause_active();

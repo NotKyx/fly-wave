@@ -82,6 +82,8 @@ fn asset_name(version: &str) -> String {
 fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent(format!("FlyWave/{CURRENT_VERSION}"))
+        // The size of a download is compared with the one announced.
+        .no_gzip()
         .https_only(!cfg!(debug_assertions))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(seconds))

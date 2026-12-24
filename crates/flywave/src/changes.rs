@@ -20,6 +20,8 @@ use Change::*;
 pub struct Undo {
     pages: Pages,
     keys: Vec<Route>,
+    /// Pages that were not there yet and whose loading the change stopped.
+    pub cut: Vec<Route>,
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
@@ -233,8 +235,11 @@ impl Desk {
             );
         }
         let mut old = Pages::new();
+        let mut cut = Vec::new();
         for r in &keys {
-            self.loading.remove(r);
+            if self.loading.remove(r).is_some() && !self.pages.contains_key(r) {
+                cut.push(r.clone());
+            }
             if let Some(p) = self.pages.get_mut(r) {
                 old.insert(r.clone(), p.clone());
                 c.preview(Arc::make_mut(p), r == &Route::library())
@@ -262,6 +267,7 @@ impl Desk {
         self.pending = Some(Undo {
             pages: old,
             keys,
+            cut,
             delete: if let Delete(u) = &c {
                 Some(u.clone())
             } else {
@@ -280,7 +286,7 @@ impl Desk {
         });
     }
     pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, &'static str>) {
-        let Some(undo) = self.pending.take() else {
+        let Some(mut undo) = self.pending.take() else {
             return;
         };
         let mut add_after: Option<(String, Track)> = None;
@@ -302,6 +308,7 @@ impl Desk {
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));
+                    undo.cut.retain(|r| r.uri() != u);
                     if self.route.uri() == u {
                         self.go(Route::library())
                     }
@@ -316,7 +323,7 @@ impl Desk {
             }
         }
         for k in undo.keys {
-            if k == Route::library() || self.pages.contains_key(&k) {
+            if k == Route::library() || self.pages.contains_key(&k) || undo.cut.contains(&k) {
                 self.reload(k)
             }
         }

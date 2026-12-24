@@ -264,6 +264,22 @@ pub fn playlist_sort_label(key: PlaylistSort, liked: bool) -> &'static str {
         PlaylistSort::Duration => tr("Duration"),
     }
 }
+/// Where a list starts that was asked for before all of it was there.
+pub enum StartAt {
+    Row(usize, String),
+    /// Any song: a number from which to choose it.
+    Any(usize),
+}
+impl StartAt {
+    pub fn place(&self, tracks: &[Track]) -> usize {
+        match self {
+            Self::Any(n) => n % tracks.len().max(1),
+            Self::Row(row, uri) if tracks.get(*row).is_some_and(|t| t.uri == *uri) => *row,
+            Self::Row(_, uri) => tracks.iter().position(|t| t.uri == *uri).unwrap_or(0),
+        }
+    }
+}
+
 pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Vec<usize> {
     let mut order: Vec<usize> = (0..tracks.len()).collect();
     if setting.key == PlaylistSort::Custom || tracks.len() < 2 {
@@ -516,6 +532,11 @@ pub struct View {
     pub snapshot_ready: bool,
     pub last_presence: Option<(String, bool, i64)>,
     pub pending_play: Option<Route>,
+    /// Where `pending_play` starts, when not with the first song.
+    pub pending_at: Option<StartAt>,
+    /// The first songs of the open list while the rest loads. Only to look at:
+    /// a list in `pages` is always whole.
+    pub preview: Option<(Route, Arc<Page>)>,
     pub started: bool,
     /// Something played since the app opened, here or on another device.
     pub sounded: bool,
@@ -592,6 +613,14 @@ pub struct View {
     pub soloist_rested: Option<Instant>,
     pub soloist_apart: Option<std::time::Instant>,
     pub soloist_warned: bool,
+    /// The last song skipped because of a blocked artist, and when.
+    pub blocked_skip: Option<(String, Instant)>,
+    /// When each page was last asked for.
+    pub asked_at: HashMap<Route, Instant>,
+    /// Pages being brought up to date while the old version is on screen.
+    pub refreshing: HashMap<Route, u64>,
+    /// Pages that changed on Spotify while something else had to end first.
+    pub outdated: HashSet<Route>,
     pub sent: hosted::Sent,
     pub sent_serial: u64,
     pub modes: Option<hosted::Modes>,

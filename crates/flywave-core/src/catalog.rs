@@ -2307,27 +2307,48 @@ async fn fetch_part(pf: &Pathfinder, name: &str, variables: Value) -> Result<Val
     }
 }
 
+fn playlist_part(uri: &str, offset: u64, limit: u64) -> Value {
+    serde_json::json!({
+        "uri": gql_playlist_uri(uri),
+        "offset": offset,
+        "limit": limit,
+        "enableWatchFeedEntrypoint": false,
+        "includeEpisodeContentRatingsV2": false
+    })
+}
+
+/// The first songs of a playlist, to look at while the whole of it loads.
+/// Nothing for a short one, which is there as soon, or when it fails. Without
+/// the length of the list and its row ids, which only the whole list has.
+pub async fn load_playlist_start(pf: &Pathfinder, uri: &str, viewer: Option<&str>) -> Option<PlaylistPage> {
+    let v = pf.web("fetchPlaylist", playlist_part(uri, 0, 50)).await.ok()?;
+    let pl = v.pointer("/data/playlistV2")?;
+    if pl["__typename"] != "Playlist" {
+        return None;
+    }
+    let mut page = graphql_playlist_meta(pl, uri);
+    let count = parse_graphql_playlist_page(pl, &mut page) as u64;
+    if page.tracks.is_empty() || page.total_tracks <= count {
+        return None;
+    }
+    page.uids.clear();
+    if page.art.sources.is_empty() {
+        let first = page.tracks.iter().find(|t| !t.art.sources.is_empty());
+        page.art = first.map(|t| t.art.clone()).unwrap_or_default();
+    }
+    normalize_playlist_owner(&mut page, viewer);
+    Some(page)
+}
+
 async fn fetch_graphql_playlist_page(
     pf: &Pathfinder,
     uri: &str,
 ) -> Result<PlaylistPage, SpotifyError> {
-    let gql_uri = gql_playlist_uri(uri);
     let limit = 500u64;
     let mut offset = 0u64;
     let mut page: Option<PlaylistPage> = None;
     loop {
-        let v = fetch_part(
-            pf,
-            "fetchPlaylist",
-            serde_json::json!({
-                "uri": gql_uri,
-                "offset": offset,
-                "limit": limit,
-                "enableWatchFeedEntrypoint": false,
-                "includeEpisodeContentRatingsV2": false
-            }),
-        )
-        .await?;
+        let v = fetch_part(pf, "fetchPlaylist", playlist_part(uri, offset, limit)).await?;
         let pl = v
             .pointer("/data/playlistV2")
             .filter(|p| p.get("__typename").and_then(|t| t.as_str()) == Some("Playlist"))
@@ -3446,7 +3467,8 @@ mod tests {
                     continue;
                 }
                 let from = offset.unwrap_or(0);
-                let items: Vec<_> = (from..(from + 500).min(600))
+                let limit = asked["variables"]["limit"].as_u64().unwrap_or(500);
+                let items: Vec<_> = (from..(from + limit).min(600))
                     .map(|n| json!({ "uid": n.to_string(), "itemV2": { "data": {
                         "__typename": "Track", "uri": format!("spotify:track:{n}"), "name": n.to_string(),
                     }}}))
@@ -3478,6 +3500,15 @@ mod tests {
         let (api, asked) = cut_list(usize::MAX);
         assert!(load(api).await.is_err_and(|e| e.is_temporary()));
         assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(0), Some(500), Some(500)]);
+    }
+
+    #[tokio::test]
+    async fn the_start_of_a_long_list_comes_alone() {
+        let (api, asked) = cut_list(0);
+        let page = load_playlist_start(&Pathfinder::new(api), "spotify:playlist:long", None).await.unwrap();
+        assert_eq!((page.tracks.len(), page.total_tracks), (50, 600));
+        assert!(page.uids.is_empty() && page.total_ms == 0);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(0)]);
     }
 
     #[test]

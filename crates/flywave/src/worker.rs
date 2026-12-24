@@ -27,6 +27,10 @@ pub enum Event {
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
     ConnectTracks(Vec<String>, Vec<Track>),
+    /// The first songs of a list that is still loading.
+    Preview(Route, u64, Arc<Page>),
+    /// Spotify said then that this page has changed.
+    Elsewhere(Route, Instant),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -163,6 +167,16 @@ impl Jobs {
                 .map_err(|_| tr("Request timed out. Try again."))
                 .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
             j.send(Event::Page(r, id, data));
+        });
+    }
+    pub fn preview(&self, r: Route, id: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let user = (!j.user.is_empty()).then_some(j.user.as_str());
+            if let Some(page) = load_playlist_start(&pf, r.uri(), user).await {
+                j.send(Event::Preview(r, id, Arc::new(Page::List(page))));
+            }
         });
     }
     pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {

@@ -229,12 +229,26 @@ impl Desk {
         }
         if self.current(&ts[idx].uri)
             && self.audio.context_uri == u
-            && self.audio.context_index == idx
+            // The player has the list without the blocked artists.
+            && self.audio.context_index == session::place_left(ts, idx, |t| self.track_blocked(t))
         {
             self.toggle()
         } else {
             self.start(name, u, ts, idx)
         }
+    }
+    /// Whether the current song is the one in row `i`, and not another copy of
+    /// it. Without knowing which one plays, any copy will do.
+    fn plays_at(&self, u: &str, ts: &[Track], order: Option<&[usize]>, i: usize) -> bool {
+        if self.audio.context_uri != u {
+            return true;
+        }
+        let song = |row: usize| order.map_or(Some(row), |o| o.get(row).copied()).and_then(|j| ts.get(j));
+        let rows = 0..order.map_or(ts.len(), <[usize]>::len);
+        // The player has the list without the blocked artists.
+        rows.filter(|&row| self.extra.blocked_artists.is_empty() || song(row).is_some_and(|t| !self.track_blocked(t)))
+            .nth(self.audio.context_index)
+            .is_none_or(|row| row == i || song(row).is_none_or(|t| !self.current(&t.uri)))
     }
     pub fn tracks(
         &mut self,
@@ -351,7 +365,7 @@ impl Desk {
                 .right_targets
                 .push((b, Menu::track(t.clone(), source.clone())));
             let (r, _) = hit(ui, id, b, &t.title);
-            let on = self.current(&t.uri);
+            let on = self.current(&t.uri) && self.plays_at(u, ts, order, i);
             let inside = r.hovered
                 || ui
                     .ctx

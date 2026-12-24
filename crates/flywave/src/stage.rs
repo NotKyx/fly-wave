@@ -111,6 +111,14 @@ impl Desk {
             self.player.next()
         }
     }
+    /// Goes to the first song in the queue, wherever the music plays.
+    fn play_up_next(&mut self) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.skip(&id, 1);
+        } else if self.v.starting.is_none() && !self.resume_hosted(1) {
+            self.player.play_upcoming(0);
+        }
+    }
     pub fn show_mode(&mut self, mode: usize, now: f64) {
         if mode != self.v.stage.mode {
             self.v.stage.mode_since = now;
@@ -870,11 +878,7 @@ impl Desk {
                     }
                 }
                 if resp.clicked() {
-                    if let Some(id) = self.remote_target().map(str::to_owned) {
-                        self.connect.skip(&id, 1);
-                    } else if self.v.starting.is_none() && !self.resume_hosted(1) {
-                        self.player.play_upcoming(0);
-                    }
+                    self.play_up_next();
                 }
                 if resp.secondary_clicked && !artist_menu {
                     self.popup(ui.ctx, Menu::track(t.clone(), None));
@@ -1600,7 +1604,7 @@ impl Desk {
                     WHITE,
                 );
                 if hit(ui, "next", b, &item.track.title).0.clicked() {
-                    self.player.play_upcoming(0)
+                    self.play_up_next()
                 }
             }
         })

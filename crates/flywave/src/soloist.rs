@@ -561,6 +561,7 @@ fn download(app: &Path) -> Result<Build> {
     std::fs::create_dir_all(app).map_err(|_| "Soloist could not be saved")?;
     let response = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(180))
+        .no_gzip()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()

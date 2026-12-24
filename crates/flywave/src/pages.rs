@@ -319,12 +319,12 @@ impl Desk {
                 } else {
                     item_title(&l.uri, &l.title)
                 };
-                let meta = format!(
-                    "{}   ·   {}   ·   {}",
-                    label(&l.owner),
-                    song_count(l.total_tracks as u64),
-                    format_duration_long(l.total_ms)
-                );
+                let mut meta =
+                    format!("{}   ·   {}", label(&l.owner), song_count(l.total_tracks as u64));
+                // Not known until the whole list is there.
+                if self.v.preview.as_ref().is_none_or(|(r, _)| r != route) {
+                    meta += &format!("   ·   {}", format_duration_long(l.total_ms));
+                }
                 self.hero(
                     ui,
                     if liked {
@@ -1062,6 +1062,7 @@ impl Desk {
         own: bool,
     ) {
         let on = self.audio.is_context_active(u);
+        let busy = self.v.pending_play.as_ref().is_some_and(|r| r.uri() == u);
         let a = row(ui, 58.);
         if !ts.is_empty() {
             if play(
@@ -1069,7 +1070,7 @@ impl Desk {
                 "context",
                 sub(a, 0., 4., 50., 50.),
                 on && self.audio.is_playing(),
-                on && self.audio.audio_loading,
+                busy || on && self.audio.audio_loading,
             ) {
                 if on {
                     self.toggle()
@@ -1105,6 +1106,10 @@ impl Desk {
                         self.start(name, u, &ordered, ui.ctx.frame as usize % ordered.len())
                     } else {
                         self.start(name, u, ts, ui.ctx.frame as usize % ts.len())
+                    }
+                    // Still loading: from all of its songs, not from the first ones.
+                    if self.v.pending_play.is_some() {
+                        self.v.pending_at = Some(StartAt::Any(ui.ctx.frame as usize));
                     }
                 }
             }

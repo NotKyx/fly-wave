@@ -308,3 +308,129 @@ async fn what_each_page_costs() {
     });
     run("full screen, lyrics", &mut |a, t| a.0.show_mode(1, t));
 }
+
+/// A long list shows its first songs, and plays only once all are there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and an empty LOCALAPPDATA; uses no account"]
+async fn a_list_fills_in() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    struct Bare(Desk, ImageId);
+    impl App for Bare {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            self.0.tick(ctx);
+            self.0.shell(ctx, self.1);
+        }
+    }
+    let mut host = Headless::new(1280, 800, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    let light = glow(&mut host.ctx);
+    let session = AuthSession::from_default().await.ok().expect("demo session");
+    let fresh = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        desk.news = None;
+        desk.extra.player_settled = true;
+        desk.player.set_auto_advance(false);
+        Bare(desk, light)
+    };
+    let mut app = fresh();
+    let uri = "spotify:playlist:demo";
+    let route = Route::item(uri);
+    // Every song twice in a row.
+    let page = |n: usize, start: bool| {
+        let tracks: Vec<_> = (0..n).map(|i| Track { uri: format!("spotify:track:demo{}", i / 2), ..song(i % 12) }).collect();
+        Arc::new(Page::List(PlaylistPage {
+            uri: uri.into(), title: "Para volar bajo".into(), owner: "Fly Labs".into(), total_tracks: 300,
+            uids: if start { Vec::new() } else { (0..n).map(|i| i.to_string()).collect() },
+            total_ms: if start { 0 } else { 60_000_000 }, tracks, ..Default::default()
+        }))
+    };
+    let shot = |host: &Headless, name: &str| {
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(1280, 800, host.pixels()).unwrap().save(PathBuf::from(dir).join(name)).unwrap();
+        }
+    };
+    let open = |app: &mut Bare| {
+        app.0.pages.remove(&route);
+        app.0.errors.clear();
+        app.0.go(Route::library());
+        app.0.go(route.clone());
+        // The network is not there: the answers are given here.
+        app.0.serial += 1;
+        let id = app.0.serial;
+        app.0.loading.insert(route.clone(), id);
+        id
+    };
+    let send = |app: &mut Bare, e: Event| app.0.jobs.tx.send(e).unwrap();
+    let step = |host: &mut Headless, app: &mut Bare| {
+        for _ in 0..12 { host.step(app, 0.05, &[]); }
+    };
+
+    // Row 8 of the first songs: the second copy of its song.
+    let id = open(&mut app);
+    send(&mut app, Event::Preview(route.clone(), id - 1, page(50, true)));
+    step(&mut host, &mut app);
+    assert!(app.0.shown(&route).is_none(), "of another request");
+    send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
+    step(&mut host, &mut app);
+    assert!(app.0.shown(&route).is_some() && !app.0.pages.contains_key(&route));
+    shot(&host, "lista-parcial.png");
+    let Some(Page::List(l)) = app.0.shown(&route).as_deref().cloned() else { panic!() };
+    let entered = app.0.v.entered;
+    app.0.play_index("Para volar bajo", uri, &l.tracks, 7);
+    step(&mut host, &mut app);
+    assert!(app.0.v.pending_play.is_some() && app.0.player.snapshot().context_uri != uri);
+    send(&mut app, Event::Page(route.clone(), id, Ok(page(300, false))));
+    step(&mut host, &mut app);
+    assert!(app.0.v.pending_play.is_none() && app.0.v.preview.is_none());
+    assert_eq!(app.0.v.entered, entered, "it came in twice");
+    shot(&host, "lista-entera.png");
+    let state = app.0.player.snapshot();
+    assert_eq!((state.context_uri.as_str(), state.context_index, state.context_len), (uri, 7, 300));
+    // Any song of the whole list, mixed also if the mode was lost meanwhile.
+    // Without a network the player is still busy with the song before.
+    let mut app = fresh();
+    let id = open(&mut app);
+    send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
+    step(&mut host, &mut app);
+    app.0.start("Para volar bajo", uri, &l.tracks, 3);
+    app.0.v.pending_at = Some(StartAt::Any(299));
+    app.0.player.set_shuffle(false);
+    step(&mut host, &mut app);
+    shot(&host, "lista-espera.png");
+    assert!(app.0.v.pending_play.is_some() && !app.0.player.snapshot().shuffle);
+    send(&mut app, Event::Page(route.clone(), id, Ok(page(300, false))));
+    step(&mut host, &mut app);
+    // The player hears of it on its own thread.
+    let start = Instant::now();
+    while !app.0.player.snapshot().shuffle || app.0.player.snapshot().context_index != 299 {
+        assert!(start.elapsed().as_secs() < 10, "not mixed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let state = app.0.player.snapshot();
+    assert_eq!(state.now_playing.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:demo149"));
+
+    // What comes late stays out.
+    send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
+    step(&mut host, &mut app);
+    assert!(app.0.v.preview.is_none());
+
+    // A change while the rest loads: the whole list is asked for again.
+    let id = open(&mut app);
+    send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
+    step(&mut host, &mut app);
+    app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), song(0)));
+    assert!(!app.0.loading.contains_key(&route));
+    app.0.start("Para volar bajo", uri, &l.tracks, 3);
+    app.0.finish_change(&mut host.ctx, Ok(None));
+    assert!(app.0.loading.contains_key(&route) && app.0.v.pending_play.is_some());
+
+    // If the rest never comes, the few songs do not pass for the list.
+    let id = open(&mut app);
+    send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
+    step(&mut host, &mut app);
+    send(&mut app, Event::Page(route.clone(), id, Err("Request timed out. Try again.")));
+    step(&mut host, &mut app);
+    assert!(app.0.shown(&route).is_none());
+}

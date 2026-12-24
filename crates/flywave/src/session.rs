@@ -533,6 +533,7 @@ impl Desk {
         i18n::set(next);
         // The main pages stay on screen until their new version arrives.
         let mut again: Vec<Route> = self.loading.drain().map(|(r, _)| r).collect();
+        self.v.preview = None;
         self.errors.clear();
         let liked = Route::item(LIKED);
         self.pages.retain(|r, _| {
@@ -584,7 +585,28 @@ impl Desk {
         self.serial += 1;
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
+        self.v.asked_at.insert(r.clone(), Instant::now());
         self.jobs.load(r, self.serial)
+    }
+    /// Asks again for a list that other devices may have changed since. The
+    /// one on screen stays until the new one arrives, and if it does not.
+    pub fn refresh_old(&mut self, r: &Route) {
+        let age = self.v.asked_at.get(r).map(Instant::elapsed);
+        if may_be_old(r, age) {
+            self.refresh(r);
+        }
+    }
+    /// Whether it could be asked for, or did not have to be.
+    fn refresh(&mut self, r: &Route) -> bool {
+        if !self.pages.contains_key(r) {
+            return true;
+        }
+        if self.pending.is_some() || self.loading.contains_key(r) {
+            return false;
+        }
+        self.reload(r.clone());
+        self.v.refreshing.insert(r.clone(), self.serial);
+        true
     }
     /// After a page failed for want of a network, waits for it. A page that
     /// fails again with the network there is left to the listener.
@@ -636,6 +658,29 @@ impl Desk {
             self.v.expanded = false
         }
     }
+    /// The page as far as it is there.
+    pub fn shown(&self, r: &Route) -> Option<Arc<Page>> {
+        let preview = || self.v.preview.as_ref().filter(|(p, _)| p == r).map(|(_, p)| p);
+        self.pages.get(r).or_else(preview).cloned()
+    }
+    /// Asks for the first songs of a list whose loading takes longer.
+    fn preview(&mut self, r: &Route) {
+        let list = r.uri().starts_with("spotify:playlist:");
+        // In another order these would not be the first ones.
+        let plain = self.playlist_sort_for(r.uri(), false) == PlaylistSortSetting::default();
+        if let Some(id) = self.loading.get(r).filter(|_| list && plain && self.shown(r).is_none()) {
+            self.jobs.preview(r.clone(), *id);
+        }
+    }
+    fn page_enters(&mut self, now: f64) {
+        self.v.loading_out_from = self.v.loading_since.map_or(0., |t| {
+            let v = ((now - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+            1. - (1. - v).powi(3)
+        });
+        self.v.entered = now;
+        self.v.page_in_at = now;
+        self.v.loading_done = Some(now);
+    }
     pub fn switch(&mut self, r: Route) {
         self.v.loading_done = None;
         self.v.menu = None;
@@ -651,7 +696,7 @@ impl Desk {
             String::new()
         };
         let old_route = self.route.clone();
-        let old_page = self.pages.get(&old_route).cloned();
+        let old_page = self.shown(&old_route);
         let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
         let leave_home = matches!(old_route, Route::Home(_)) && !matches!(r, Route::Home(_));
         if !keep_home_nav {
@@ -693,6 +738,8 @@ impl Desk {
             self.jobs.cache(false, self.hosted())
         }
         self.ensure(&r);
+        self.preview(&r);
+        self.refresh_old(&r);
         self.route = r;
         // Refresh Home in the background while the user is on another page,
         // so returning to it never swaps the visible feed in place.
@@ -1196,7 +1243,9 @@ impl Desk {
         state.context_label = context_label;
         state.context_len = remote.index_track as usize + 1 + upcoming.len();
         state.context_revision = cluster.changed_timestamp_ms.max(0) as u64;
-        state.context_index = remote.index_track as usize;
+        // In a list of the app's own, each song says its place itself.
+        let place = sent.and_then(|_| hosted::place_named(&remote.track.uid));
+        state.context_index = place.unwrap_or(remote.index_track as usize);
         state.shuffle = remote.shuffle;
         state.repeat = remote.repeat();
         if let Some(modes) = self.v.modes.filter(|_| here) {
@@ -1452,6 +1501,14 @@ impl Desk {
         if ts.is_empty() {
             return;
         }
+        // Not the few songs that are there so far: the list, once it is whole.
+        let route = Route::item(uri);
+        if !self.pages.contains_key(&route) && self.shown(&route).is_some() {
+            self.dj.cancel();
+            self.v.pending_at = ts.get(idx).map(|t| StartAt::Row(idx, t.uri.clone()));
+            self.v.pending_play = Some(route);
+            return;
+        }
         let tracks: Vec<Track> = if self.extra.blocked_artists.is_empty() {
             ts.to_vec()
         } else {
@@ -1466,10 +1523,7 @@ impl Desk {
         if tracks.is_empty() {
             return;
         }
-        let start = ts
-            .get(idx)
-            .and_then(|t| tracks.iter().position(|x| x.uri == t.uri))
-            .unwrap_or(0);
+        let start = place_left(ts, idx, |t| self.track_blocked(t));
         let selection = hosted::Selection {
             label,
             uri,
@@ -1533,6 +1587,7 @@ impl Desk {
             return;
         }
         self.v.pending_play = Some(r.clone());
+        self.v.pending_at = None;
         if self.errors.contains_key(&r) {
             self.reload(r.clone())
         } else {
@@ -1572,10 +1627,12 @@ impl Desk {
         let Some(r) = self.v.pending_play.clone() else {
             return;
         };
-        if self.loading.contains_key(&r) {
+        let cut = self.pending.as_ref().is_some_and(|undo| undo.cut.contains(&r));
+        if (cut || self.loading.contains_key(&r)) && !self.pages.contains_key(&r) {
             return;
         }
         self.v.pending_play = None;
+        let at = self.v.pending_at.take();
         let p = self.pages.get(&r).cloned();
         let data = match p.as_deref() {
             Some(Page::List(l)) => Some((
@@ -1593,7 +1650,12 @@ impl Desk {
             None => None,
         };
         if let Some((l, u, ts)) = data.filter(|x| !x.2.is_empty()) {
-            self.start(&l, &u, &ts, 0)
+            if matches!(at, Some(StartAt::Any(_))) {
+                // What plays meanwhile may have brought its own mode back.
+                self.player.set_shuffle(true);
+                Arc::make_mut(&mut self.audio).shuffle = true;
+            }
+            self.start(&l, &u, &ts, at.map_or(0, |at| at.place(&ts)))
         } else {
             ctx.toast(
                 Some(Icon::Info),
@@ -1733,6 +1795,14 @@ impl Desk {
                         continue;
                     }
                     self.loading.remove(&r);
+                    let refreshed = self.v.refreshing.remove(&r) == Some(id);
+                    if refreshed && result.is_err() && self.pages.contains_key(&r) {
+                        // Nobody asked for it: the page stays as it was.
+                        if r == self.route {
+                            self.v.loading_since = None;
+                        }
+                        continue;
+                    }
                     match result {
                         Ok(p) => {
                             self.v.net_retried.remove(&r);
@@ -1799,16 +1869,8 @@ impl Desk {
                                 self.v.edit_when_ready = None;
                             }
                             if r == self.route {
-                                if !self.pages.contains_key(&r) {
-                                    let out = self.v.loading_since.map_or(0., |t| {
-                                        let v =
-                                            ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
-                                        1. - (1. - v).powi(3)
-                                    });
-                                    self.v.entered = ctx.time;
-                                    self.v.page_in_at = ctx.time;
-                                    self.v.loading_done = Some(ctx.time);
-                                    self.v.loading_out_from = out;
+                                if self.shown(&r).is_none() {
+                                    self.page_enters(ctx.time)
                                 }
                                 self.v.loading_since = None;
                             }
@@ -1821,6 +1883,7 @@ impl Desk {
                             } else {
                                 Vec::new()
                             };
+                            self.v.preview.take_if(|(shown, _)| *shown == r);
                             self.pages.insert(r, p);
                             for facet in facets {
                                 if facet != self.route
@@ -1848,6 +1911,7 @@ impl Desk {
                                 self.v.loading_done = Some(ctx.time);
                                 self.v.loading_out_from = out;
                             }
+                            self.v.preview.take_if(|(shown, _)| *shown == r);
                             self.errors.insert(r.clone(), e);
                             self.await_net(&r);
                         }
@@ -1953,6 +2017,22 @@ impl Desk {
                         ctx.request_repaint();
                     }
                 }
+                Event::Preview(r, id, page) => {
+                    // The whole list may have come first, or another page.
+                    if r == self.route && self.loading.get(&r) == Some(&id) && self.shown(&r).is_none() {
+                        if matches!(page.as_ref(), Page::List(l) if l.owner != "You") {
+                            self.check_saved(r.uri())
+                        }
+                        self.page_enters(ctx.time);
+                        self.v.preview = Some((r, page));
+                    }
+                }
+                Event::Elsewhere(r, at) => {
+                    // A page asked for since then has the change already.
+                    if self.v.asked_at.get(&r).is_none_or(|asked| *asked < at) {
+                        self.v.outdated.insert(r);
+                    }
+                }
                 Event::ConnectTracks(requested, tracks) => {
                     self.v.connect_fetching.clear();
                     for track in tracks {
@@ -1967,6 +2047,11 @@ impl Desk {
                         self.v.remote_tracks.clear();
                     }
                 }
+            }
+        }
+        for r in std::mem::take(&mut self.v.outdated) {
+            if !self.refresh(&r) {
+                self.v.outdated.insert(r);
             }
         }
         self.art.trim(ctx);
@@ -2092,8 +2177,29 @@ impl Desk {
     }
 }
 
+/// Where the song at `idx` is once the blocked ones are out. One that is out
+/// itself gives way to the next, and after the last to the first.
+pub fn place_left(tracks: &[Track], idx: usize, blocked: impl Fn(&Track) -> bool) -> usize {
+    let left = |part: &[Track]| part.iter().filter(|t| !blocked(t)).count();
+    let place = left(&tracks[..idx.min(tracks.len())]);
+    if place < left(tracks) {
+        place
+    } else {
+        0
+    }
+}
+/// Whether a page loaded this long ago is worth asking for again. Only the
+/// listener's own lists change on other devices.
+fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
+    let list = matches!(r, Route::Library(_))
+        || r.uri() == LIKED
+        || r.uri().starts_with("spotify:playlist:");
+    list && age.is_none_or(|t| t >= Duration::from_secs(5 * 60))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{may_be_old, place_left, Duration, Route, Track, LIKED};
     use super::{ahead, moved_on, connect, merge_search_history, soloist, sounding, RecentItem};
 
     fn recent(uri: &str) -> RecentItem {
@@ -2104,6 +2210,46 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_list_starts_where_it_was_asked_to() {
+        let tracks = ["a", "b", "a", "c"].map(|uri| Track {
+            uri: uri.into(),
+            ..Default::default()
+        });
+        let row = |n, uri: &str| crate::StartAt::Row(n, uri.into()).place(&tracks);
+        assert_eq!(row(2, "a"), 2, "not the first copy");
+        assert_eq!(row(0, "c"), 3, "the list changed meanwhile");
+        assert_eq!(row(1, "gone"), 0);
+        assert_eq!(crate::StartAt::Any(7).place(&tracks), 3);
+        assert_eq!(crate::StartAt::Any(7).place(&[]), 0);
+    }
+
+    #[test]
+    fn a_repeated_song_keeps_its_place() {
+        let tracks = ["a", "x", "b", "a", "c", "x"].map(|uri| Track {
+            uri: uri.into(),
+            ..Default::default()
+        });
+        assert_eq!(place_left(&tracks, 3, |_| false), 3, "not the first copy");
+        let blocked = |t: &Track| t.uri == "x";
+        assert_eq!(place_left(&tracks, 3, blocked), 2);
+        assert_eq!(place_left(&tracks, 1, blocked), 1, "the next one");
+        assert_eq!(place_left(&tracks, 5, blocked), 0, "nothing after it");
+        assert_eq!(place_left(&tracks, 9, |_| false), 0);
+    }
+
+    #[test]
+    fn only_own_lists_are_asked_for_again() {
+        let (new, old) = (Some(Duration::from_secs(60)), Some(Duration::from_secs(600)));
+        let list = Route::item("spotify:playlist:a");
+        for r in [Route::library(), Route::item(LIKED), list] {
+            assert!(may_be_old(&r, old) && !may_be_old(&r, new));
+        }
+        for r in [Route::home(), Route::Files, Route::item("spotify:album:a")] {
+            assert!(!may_be_old(&r, old));
+        }
+    }
 
     #[test]
     fn a_new_song_shows_before_the_servers_tell() {

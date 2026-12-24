@@ -181,6 +181,8 @@ impl FlyWave {
                 d.v.prev_page = None;
                 d.v.loading_done = None;
                 d.v.loading_since = None;
+                let route = d.route.clone();
+                d.refresh_old(&route);
             } else {
                 self.login_since = None;
                 // No more waiting for the network behind someone's back.

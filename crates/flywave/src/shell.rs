@@ -146,7 +146,7 @@ impl Desk {
         let a = ctx.screen;
         let w = a.width();
         let h = a.height();
-        let p = self.pages.get(&self.route).cloned();
+        let p = self.shown(&self.route);
         let color = self
             .audio
             .now_playing

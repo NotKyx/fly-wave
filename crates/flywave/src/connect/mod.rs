@@ -568,6 +568,7 @@ impl Link {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("app-platform", HeaderValue::from_static("Win32"));
         let http = reqwest::Client::builder()
+            .no_gzip()
             .timeout(Duration::from_secs(8))
             .pool_idle_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
@@ -806,6 +807,11 @@ enum Request {
         target: String,
         command: Value,
     },
+    /// Puts a song right after the current one.
+    PlayNext {
+        target: String,
+        uri: String,
+    },
     Transfer {
         from: String,
         to: String,
@@ -815,6 +821,45 @@ enum Request {
         target: String,
         raw: u32,
     },
+}
+
+/// The page that a message from Spotify says has changed, here or on another
+/// device.
+fn changed_page(uri: &str) -> Option<Route> {
+    if uri.starts_with("hm://collection/collection/") {
+        return Some(Route::item(LIKED));
+    }
+    let list = uri.strip_prefix("hm://playlist/v2/")?;
+    if list.starts_with("user/") && list.ends_with("/rootlist") {
+        return Some(Route::library());
+    }
+    let id = list.strip_prefix("playlist/")?;
+    state::valid_id(id).then(|| Route::item(&format!("spotify:playlist:{id}")))
+}
+
+/// What puts `uri` before everything else that comes next. Soloist ignores the
+/// "play_as_next_in_queue" that its messages name.
+fn play_next_command(uri: &str, player: &RemoteState) -> Value {
+    // After no other song in the queue, its end is also its start.
+    if player.next_tracks.iter().all(|t| t.provider != "queue") {
+        return json!({"endpoint": "add_to_queue", "track": {"uri": uri}});
+    }
+    let track = |t: &ProvidedTrack| {
+        json!({"uri": t.uri, "uid": t.uid, "provider": t.provider, "metadata": t.metadata})
+    };
+    let mut next = vec![json!({
+        "uri": uri,
+        "uid": "",
+        "provider": "queue",
+        "metadata": {"is_queued": "true"},
+    })];
+    next.extend(player.next_tracks.iter().map(track));
+    json!({
+        "endpoint": "set_queue",
+        "next_tracks": next,
+        "prev_tracks": player.prev_tracks.iter().map(track).collect::<Vec<_>>(),
+        "queue_revision": player.queue_revision,
+    })
 }
 
 /// The player on this computer, when it takes commands itself.
@@ -1215,12 +1260,19 @@ impl Receiver {
         );
     }
     pub fn queue(&self, target: &str, uri: &str, next: bool) {
+        if target.is_empty() {
+            return;
+        }
+        if next {
+            let _ = self.commands.send(Request::PlayNext {
+                target: target.into(),
+                uri: uri.into(),
+            });
+            return;
+        }
         self.command(
             target,
-            json!({
-                "endpoint": if next { "play_as_next_in_queue" } else { "add_to_queue" },
-                "track": { "uri": uri }
-            }),
+            json!({"endpoint": "add_to_queue", "track": {"uri": uri}}),
         );
     }
     pub fn transfer(&self, from: &str, to: &str, paused: bool) {
@@ -1405,10 +1457,17 @@ impl Link {
                 Some("pong") => ping = None,
                 Some("ping") => self.send(json!({"type":"pong"})).await?,
                 Some("message") => {
-                    let Some(uri) = v["uri"]
-                        .as_str()
-                        .and_then(|u| u.strip_prefix("hm://connect-state/v1/"))
-                    else {
+                    let uri = v["uri"].as_str().unwrap_or_default();
+                    if let Some(route) = changed_page(uri) {
+                        let (jobs, at) = (jobs.clone(), Instant::now());
+                        tokio::spawn(async move {
+                            // The page can be a little behind the message.
+                            tokio::time::sleep(Duration::from_millis(1500)).await;
+                            jobs.send(Event::Elsewhere(route, at));
+                        });
+                        continue;
+                    }
+                    let Some(uri) = uri.strip_prefix("hm://connect-state/v1/") else {
                         continue;
                     };
                     let Some(bytes) = payload(&v["payloads"][0]) else {
@@ -1527,6 +1586,20 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
                 Err(e) => set_error(view, e),
             }
         }
+        Request::PlayNext { target, uri } => {
+            // From what the servers have now: the queue goes back whole.
+            let result = match client.cluster().await {
+                Ok(c) if c.active_device_id == target => {
+                    let command = play_next_command(&uri, &c.player_state);
+                    client.send_command(&target, &command).await
+                }
+                Ok(_) => Err("Connect request failed"),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                set_error(view, e);
+            }
+        }
         Request::Transfer { from, to, paused } => match client.transfer(&from, &to, paused).await {
             Ok(()) => {
                 if let Ok(cluster) = client.cluster().await {
@@ -1607,6 +1680,45 @@ mod tests {
         // Anything else goes out as it is, and takes nothing with it.
         let (_, after) = latest(Request::Refresh, || panic!("read ahead"));
         assert!(after.is_none());
+    }
+
+    #[test]
+    fn a_song_to_play_next_goes_before_the_queue() {
+        let track = |uri: &str, provider: &str| ProvidedTrack {
+            uri: uri.into(),
+            uid: format!("{uri}1"),
+            provider: provider.into(),
+            ..Default::default()
+        };
+        let mut player = RemoteState {
+            next_tracks: vec![track("b", "context")],
+            queue_revision: "7".into(),
+            ..Default::default()
+        };
+        assert_eq!(play_next_command("new", &player)["endpoint"], "add_to_queue");
+        player.next_tracks.insert(0, track("a", "queue"));
+        player.prev_tracks.push(track("z", "context"));
+        let c = play_next_command("new", &player);
+        assert_eq!((&c["endpoint"], &c["queue_revision"]), (&json!("set_queue"), &json!("7")));
+        let next: Vec<_> = c["next_tracks"].as_array().unwrap().iter()
+            .map(|t| (t["uri"].as_str().unwrap(), t["provider"].as_str().unwrap())).collect();
+        assert_eq!(next, [("new", "queue"), ("a", "queue"), ("b", "context")]);
+        assert_eq!(c["next_tracks"][1]["uid"], "a1");
+        assert_eq!(c["prev_tracks"][0]["uri"], "z");
+    }
+
+    #[test]
+    fn a_change_on_the_phone_names_its_page() {
+        let id = "37i9dQZF1DXcBWIGoYBM5M";
+        let list = format!("hm://playlist/v2/playlist/{id}");
+        assert_eq!(changed_page(&list), Some(Route::item(&format!("spotify:playlist:{id}"))));
+        for uri in ["hm://collection/collection/me/json", "hm://collection/collection/me"] {
+            assert_eq!(changed_page(uri), Some(Route::item(LIKED)));
+        }
+        assert_eq!(changed_page("hm://playlist/v2/user/me/rootlist"), Some(Route::library()));
+        for uri in ["hm://playlist/v2/list/liked-songs-artist/x", "hm://playlist/v2/playlist/", "hm://connect-state/v1/cluster"] {
+            assert_eq!(changed_page(uri), None);
+        }
     }
 
     #[test]

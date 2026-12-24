@@ -249,6 +249,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn answers_come_compressed() {
+        use std::io::{Read, Write};
+        // {"ok":true}
+        const ZIPPED: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 171, 86, 202, 207, 86, 178, 42, 41, 42, 77, 173, 5, 0, 144, 95, 212, 167, 11, 0, 0, 0];
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", ZIPPED.len());
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(ZIPPED).unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let v = ApiClient::for_host(host).get_json("https://spotify.test/a").await.unwrap();
+        assert_eq!(v["ok"], true);
+        assert!(asked.join().unwrap().contains("accept-encoding: gzip"));
+    }
+
+    #[tokio::test]
     #[ignore = "uses the current Spotify session"]
     async fn live_home_language() {
         let session = AuthSession::from_default().await.expect("session");
