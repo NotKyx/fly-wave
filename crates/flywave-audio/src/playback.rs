@@ -9,6 +9,30 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
+/// How much sound waits decoded, for when the computer is busy. Volume, pause
+/// and equalizer come after it, so it delays none of them.
+const RESERVE_SECS: usize = 1;
+
+/// Asks Windows to run this thread on time, as it does for sound.
+fn raise_output_thread() {
+    #[cfg(windows)]
+    {
+        use windows::{core::w, Win32::System::Threading::AvSetMmThreadCharacteristicsW};
+        let mut task = 0;
+        // SAFETY: a constant name and a local number. It ends with the thread.
+        let _ = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) };
+    }
+}
+
+/// The decoder shares a lock with the output, which must not wait for it.
+fn raise_decoder_thread() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::*;
+        // SAFETY: changes only the calling thread.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    }
+}
 
 /// How much sound a volume lets through: half a decibel per percent, as in
 /// Spotify's own player, and a straight line to silence below 10%.
@@ -91,11 +115,12 @@ fn run_stream_producer(
     out_rate: u32,
     out_channels: u16,
 ) {
+    raise_decoder_thread();
     let src_rate = reader.rate as u64;
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
     let dst_rate = out_rate as u64;
-    let limit = (out_rate as usize / 4).max(1) * dst_ch;
+    let limit = (out_rate as usize * RESERVE_SECS).max(1) * dst_ch;
     let mut generation = 0;
     let mut phase = 0;
     let rates = Resampler::new(reader.rate, out_rate);
@@ -283,10 +308,14 @@ impl Player {
         let eq_rt = eq.clone();
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_channels as usize);
+        let mut raised = false;
         let stream = device
             .build_output_stream(
                 config,
                 move |output: &mut [f32], _| {
+                    if !std::mem::replace(&mut raised, true) {
+                        raise_output_thread();
+                    }
                     fx.begin_buffer();
                     let frames = output.len() / out_channels as usize;
                     let out_ch = out_channels as usize;
@@ -362,7 +391,7 @@ impl Player {
         })
     }
 
-    /// Decode and resample on a worker, buffering at most 250 ms of output.
+    /// Decode and resample on a worker, buffering at most `RESERVE_SECS` of output.
     pub fn play_stream(data: Arc<Vec<u8>>, duration_ms: u64) -> Result<Self, String> {
         Self::play_stream_on(data, duration_ms, None)
     }
@@ -406,7 +435,7 @@ impl Player {
         let shared = Arc::new(StreamShared {
             queue: Mutex::new(StreamQueue {
                 samples: VecDeque::with_capacity(
-                    (out_rate as usize / 4).max(1) * out_channels as usize,
+                    (out_rate as usize * RESERVE_SECS).max(1) * out_channels as usize,
                 ),
                 ..Default::default()
             }),
@@ -424,10 +453,14 @@ impl Player {
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
+        let mut raised = false;
         let stream = device
             .build_output_stream(
                 config,
                 move |output: &mut [f32], _| {
+                    if !std::mem::replace(&mut raised, true) {
+                        raise_output_thread();
+                    }
                     fx.begin_buffer();
                     let frames = output.len() / out_ch;
                     let playing_now = sh.playing.load(Ordering::Relaxed);
@@ -462,7 +495,7 @@ impl Player {
                     if q.eof && q.samples.is_empty() && playing_now {
                         sh.finished.store(true, Ordering::Relaxed);
                     }
-                    let low = (out_rate as usize / 8) * out_ch;
+                    let low = (out_rate as usize * RESERVE_SECS * 3 / 4) * out_ch;
                     if before > low && q.samples.len() <= low {
                         sh.wake.notify_one();
                     }
@@ -651,6 +684,42 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_of_sound_waits_for_the_output() {
+        // Three seconds of silence: 16 bits, mono, 8 kHz.
+        let bytes = 3 * 8000 * 2u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(16000u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 0);
+        let reader = StreamDecoder::open(Box::new(std::io::Cursor::new(wav)), "wav").unwrap();
+        let shared = Arc::new(StreamShared {
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            position_out: AtomicU64::new(0),
+            playing: AtomicBool::new(true),
+            finished: AtomicBool::new(false),
+            volume: AtomicU32::new(0),
+            gain: AtomicU32::new(0),
+            eq: Arc::new(EqShared::new()),
+        });
+        let theirs = shared.clone();
+        let decoder = thread::spawn(move || run_stream_producer(reader, theirs, 48_000, 2));
+        let waiting = || shared.queue.lock().unwrap().samples.len();
+        let start = Instant::now();
+        while waiting() < 96_000 && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(waiting(), 96_000, "and no more than that");
+        shared.queue.lock().unwrap().stop = true;
+        shared.wake.notify_one();
+        decoder.join().unwrap();
+    }
 
     #[test]
     fn only_errors_that_end_the_stream_count_as_a_lost_output() {

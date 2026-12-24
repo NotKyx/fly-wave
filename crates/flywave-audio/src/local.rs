@@ -80,7 +80,7 @@ impl StreamDecoder {
         self.rate
     }
 
-    fn open(source: Box<dyn MediaSource>, ext: &str) -> Result<Self, String> {
+    pub(crate) fn open(source: Box<dyn MediaSource>, ext: &str) -> Result<Self, String> {
         Self::probe(MediaSourceStream::new(source, Default::default()), ext)
     }
 

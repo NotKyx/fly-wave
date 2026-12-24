@@ -170,6 +170,7 @@ fn work(shared: &Shared, eq: Arc<EqShared>) {
 mod windows_route {
     use super::*;
     use std::collections::VecDeque;
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
     use windows::core::*;
     use windows::Win32::{
         Foundation::*,
@@ -301,6 +302,41 @@ mod windows_route {
             }
         }
         Ok(found)
+    }
+
+    /// Looks for the player's sessions on a thread of its own. Windows takes
+    /// some milliseconds to answer, more when it is busy, and the thread that
+    /// moves the sound has few to spare.
+    struct Lookout {
+        ask: SyncSender<()>,
+        answers: Receiver<Answer>,
+    }
+    struct Answer(Result<Vec<Found>>);
+    // SAFETY: both threads are in the multithreaded apartment, whose objects
+    // may be used from any of its threads.
+    unsafe impl Send for Answer {}
+    impl Lookout {
+        fn new(pids: Vec<u32>) -> Self {
+            let (ask, asked) = sync_channel(1);
+            let (tell, answers) = sync_channel(1);
+            std::thread::spawn(move || {
+                let _com = Com::new();
+                // Ends when the other side does.
+                while asked.recv().is_ok() && tell.send(Answer(sessions(&pids))).is_ok() {}
+            });
+            Self { ask, answers }
+        }
+        fn ask(&self) {
+            let _ = self.ask.try_send(());
+        }
+        /// What was found since the last time, if there is an answer.
+        fn answer(&self) -> Result<Option<Vec<Found>>> {
+            match self.answers.try_recv() {
+                Ok(Answer(found)) => found.map(Some),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => Err(E_FAIL.into()),
+            }
+        }
     }
 
     fn is_low(level: f32) -> bool {
@@ -512,6 +548,7 @@ mod windows_route {
             let (mut looked, mut last) = (Instant::now(), Instant::now());
             let (mut fade, step) = (0f32, 1. / (0.03 * rate as f32));
             let mut told = false;
+            let lookout = Lookout::new(pids);
             let result = (|| -> Result<()> {
                 loop {
                     if changed.load(Ordering::Acquire) {
@@ -521,7 +558,9 @@ mod windows_route {
                     let rest = Duration::from_millis(if speaking { 800 } else { 5000 });
                     if looked.elapsed() > rest {
                         looked = Instant::now();
-                        let now = sessions(&pids)?;
+                        lookout.ask();
+                    }
+                    if let Some(now) = lookout.answer()? {
                         // The player ended or went to another output.
                         let elsewhere = now.iter().any(|s| s.active && s.output != output);
                         if elsewhere || !now.iter().any(|s| s.output == output) {

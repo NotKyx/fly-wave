@@ -1131,6 +1131,13 @@ impl Runner {
         if let Some(on) = self.config.normalize.filter(|_| normalizes(&build.version)) {
             command.args(["--volume-normalization", if on { "normal" } else { "off" }]);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Ahead of what fills the processor, such as a game: it needs
+            // little, but on time. No window, and above normal priority.
+            command.creation_flags(0x0800_0000 | 0x0000_8000);
+        }
         let mut child = command.spawn().ok()?;
         let refused = Arc::new(AtomicBool::new(false));
         if let Some(out) = child.stdout.take() {
