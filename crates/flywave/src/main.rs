@@ -34,6 +34,8 @@ mod soloist;
 mod demo;
 #[cfg(test)]
 mod smoke;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -104,6 +106,10 @@ impl FlyWave {
             tray::set_visible(shown);
         }
     }
+    fn sync_taskbar(&self) {
+        #[cfg(windows)]
+        taskbar::sync(self.desk.as_ref().map(Desk::taskbar_state).unwrap_or_default());
+    }
     /// Takes what the sign-in task found, also while the window is hidden.
     fn pump_auth(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
@@ -157,6 +163,11 @@ impl FlyWave {
                 tray::Command::Previous => {
                     if let Some(d) = self.desk.as_mut() {
                         d.skip(-1)
+                    }
+                }
+                tray::Command::Like => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.like_playing()
                     }
                 }
             }
@@ -214,6 +225,8 @@ impl FlyWave {
                 r.clear()
             }
         }
+        #[cfg(windows)]
+        taskbar::shutdown();
         tray::shutdown();
     }
     fn connect(&mut self, device: bool) {
@@ -404,7 +417,8 @@ impl App for FlyWave {
         !cfg!(windows)
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(400))
+        // A button pressed in the taskbar doesn't wait for the next look.
+        Some(Duration::from_millis(if tray::waiting() { 0 } else { 400 }))
     }
     fn minimized_update(&mut self) {
         self.sync_tray_visibility();
@@ -417,6 +431,7 @@ impl App for FlyWave {
             .is_some_and(|w| w.is_visible() != Some(false))
             .then_some(0.);
         if let Some(d) = &mut self.desk {
+            d.finish_edits();
             d.hosted_tick(None);
             d.audio = d.current_audio();
             d.dj_hosted_tick(None);
@@ -427,6 +442,7 @@ impl App for FlyWave {
             d.sync_discord();
             d.sync_tray();
         }
+        self.sync_taskbar();
         if matches!(self.update_tick(clock), updater::Tick::Restart) {
             self.shutdown();
             std::process::exit(0);
@@ -446,6 +462,8 @@ impl App for FlyWave {
     }
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
+        #[cfg(windows)]
+        taskbar::init(w.clone());
         tray::init(w.clone());
         let screen = w.clone();
         soloist::on_change(move || screen.request_redraw());
@@ -498,6 +516,7 @@ impl App for FlyWave {
             let reduce = ctx.theme.reduce_motion;
             self.updater.show(ctx, reduce);
         }
+        self.sync_taskbar();
         match self.update_tick(Some(ctx.time)) {
             updater::Tick::Nothing => {}
             updater::Tick::Say(icon, text) => ctx.toast(Some(icon), text),
@@ -645,6 +664,8 @@ struct Desk {
     media: Option<media::Media>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
+    /// What arrived while the window was minimized.
+    held: std::collections::VecDeque<Event>,
     player: Player,
     /// Brings the equalizer to what Soloist plays.
     fx: flywave_player::SoundRoute,

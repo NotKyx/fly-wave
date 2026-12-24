@@ -7,6 +7,9 @@ pub enum Command {
     Toggle,
     Next,
     Previous,
+    /// From the buttons in the taskbar.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Like,
     #[cfg_attr(windows, allow(dead_code))]
     Quit,
 }
@@ -15,7 +18,12 @@ pub fn next() -> Option<Command> {
     imp::next()
 }
 
-/// A media key that the app has to look at first.
+/// Whether a command is still waiting.
+pub fn waiting() -> bool {
+    imp::waiting()
+}
+
+/// From a media key or a taskbar button.
 #[cfg(windows)]
 pub fn press(command: Command) {
     imp::push(command)
@@ -77,6 +85,9 @@ mod imp {
     pub fn init(_window: std::sync::Arc<rust_glass::winit::window::Window>) {}
     pub fn next() -> Option<Command> {
         None
+    }
+    pub fn waiting() -> bool {
+        false
     }
     pub fn status(_tip: &str, _playing: bool) {}
     pub fn set_visible(_visible: bool) {}
@@ -386,6 +397,9 @@ mod imp {
     pub fn next() -> Option<Command> {
         QUEUE.lock().ok()?.pop_front()
     }
+    pub fn waiting() -> bool {
+        QUEUE.lock().is_ok_and(|queue| !queue.is_empty())
+    }
     fn refresh_menu() {
         let Some(conn) = CONN.get() else { return };
         let rev = REV.fetch_add(1, Ordering::Relaxed) + 1;
@@ -623,6 +637,9 @@ mod imp {
 
     pub fn next() -> Option<Command> {
         QUEUE.lock().ok()?.pop_front()
+    }
+    pub fn waiting() -> bool {
+        QUEUE.lock().is_ok_and(|queue| !queue.is_empty())
     }
 
     fn sync_visibility(tray: &MacTray) {
@@ -967,6 +984,9 @@ mod imp {
 
     pub fn next() -> Option<Command> {
         QUEUE.lock().ok()?.pop_front()
+    }
+    pub fn waiting() -> bool {
+        QUEUE.lock().is_ok_and(|queue| !queue.is_empty())
     }
 
     pub fn status(tip: &str, playing: bool) {

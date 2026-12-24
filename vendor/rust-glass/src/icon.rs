@@ -122,7 +122,7 @@ icons! {
 
 impl Icon {
     /// Coverage mask of `px` by `px` pixels.
-    pub(crate) fn rasterize(self, px: u32) -> (Vec<u8>, u32, u32) {
+    pub fn rasterize(self, px: u32) -> (Vec<u8>, u32, u32) {
         let n = px.max(1);
         let mut out = vec![0u8; (n * n) as usize];
         let scale = Transform::scale(n as f32 / 24.0, n as f32 / 24.0);

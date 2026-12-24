@@ -423,7 +423,7 @@ async fn a_list_fills_in() {
     app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), song(0)));
     assert!(!app.0.loading.contains_key(&route));
     app.0.start("Para volar bajo", uri, &l.tracks, 3);
-    app.0.finish_change(&mut host.ctx, Ok(None));
+    app.0.finish_change(Ok(None));
     assert!(app.0.loading.contains_key(&route) && app.0.v.pending_play.is_some());
 
     // If the rest never comes, the few songs do not pass for the list.
@@ -433,4 +433,51 @@ async fn a_list_fills_in() {
     send(&mut app, Event::Page(route.clone(), id, Err("Request timed out. Try again.")));
     step(&mut host, &mut app);
     assert!(app.0.shown(&route).is_none());
+}
+
+/// The taskbar's heart with the window minimized: nothing is drawn meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the demo session"]
+async fn likes_go_on_while_minimized() {
+    let desk = &mut Desk::new(AuthSession::from_default().await.ok().expect("demo session"));
+    assert_eq!(desk.jobs.user, "");
+    let plays = |desk: &mut Desk, n: usize| {
+        let mut state = (*desk.audio).clone();
+        state.now_playing = Some(song(n));
+        desk.audio = Arc::new(state);
+    };
+    let liked = Route::item(LIKED);
+    let (a, b) = (song(0).uri, song(1).uri);
+    desk.likes.clear();
+    desk.pages.remove(&liked);
+    plays(desk, 0);
+    #[cfg(windows)]
+    assert_eq!(desk.playing_liked(), None, "nobody knows yet");
+    desk.like_playing();
+    assert!(desk.pending.is_none() && desk.likes.is_empty());
+
+    desk.pages.insert(liked.clone(), Arc::new(Page::List(PlaylistPage {
+        uri: LIKED.into(), ..Default::default()
+    })));
+    desk.like_playing();
+    assert!(desk.pending.is_some() && desk.saved(&a));
+    // Whatever else arrives keeps its place for the window.
+    desk.jobs.send(Event::Saved("first".into(), 0, true));
+    desk.jobs.send(Event::Changed(Ok(None)));
+    desk.jobs.send(Event::Saved("second".into(), 0, true));
+    desk.finish_edits();
+    assert!(desk.pending.is_none() && desk.saved(&a));
+    let held: Vec<_> = desk.held.iter().filter_map(|e| match e {
+        Event::Saved(u, ..) => Some(u.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(held, ["first", "second"]);
+
+    // The next song at once. The one that fails goes back.
+    plays(desk, 1);
+    desk.like_playing();
+    assert!(desk.pending.is_some() && desk.saved(&b));
+    desk.jobs.send(Event::Changed(Err("no")));
+    desk.finish_edits();
+    assert!(desk.saved(&a) && !desk.saved(&b));
 }

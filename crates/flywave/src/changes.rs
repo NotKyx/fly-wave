@@ -221,9 +221,14 @@ impl Change {
 }
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
-        if self.pending.is_some() {
+        if !self.begin_change(c) {
             ctx.toast(Some(Icon::Clock), tr("Wait for the current edit to finish"));
-            return;
+        }
+    }
+    /// Shows the change and sends it, unless another one is still on its way.
+    fn begin_change(&mut self, c: Change) -> bool {
+        if self.pending.is_some() {
+            return false;
         }
         let mut keys = c.keys();
         if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
@@ -284,13 +289,16 @@ impl Desk {
                 .map_err(|_| tr("Couldn’t save changes. Refreshing from Spotify."));
             j.send(Event::Changed(result));
         });
+        true
     }
-    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, &'static str>) {
-        let Some(mut undo) = self.pending.take() else {
-            return;
-        };
+    /// Returns what to tell the listener, if the window is there to show it.
+    pub fn finish_change(
+        &mut self,
+        res: Result<Option<String>, &'static str>,
+    ) -> Option<(Icon, &'static str)> {
+        let mut undo = self.pending.take()?;
         let mut add_after: Option<(String, Track)> = None;
-        match res {
+        let said = match res {
             Err(msg) => {
                 self.v.create_add_track = None;
                 if let Some((u, value)) = undo.membership {
@@ -301,10 +309,9 @@ impl Desk {
                 {
                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                 }
-                ctx.toast(Some(Icon::Warning), msg)
+                (Icon::Warning, msg)
             }
             Ok(new) => {
-                ctx.toast(Some(Icon::Check), undo.message);
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));
@@ -320,38 +327,65 @@ impl Desk {
                         self.go(Route::item(&u))
                     }
                 }
+                (Icon::Check, undo.message)
             }
-        }
+        };
         for k in undo.keys {
             if k == Route::library() || self.pages.contains_key(&k) || undo.cut.contains(&k) {
                 self.reload(k)
             }
         }
         if let Some((u, track)) = add_after {
-            self.change(ctx, Change::Add(u, track));
+            self.begin_change(Change::Add(u, track));
+        }
+        Some(said)
+    }
+    /// Whether the song that plays is liked, if that is known and can change.
+    #[cfg(windows)]
+    pub fn playing_liked(&self) -> Option<bool> {
+        let t = self.audio.now_playing.as_ref()?;
+        let known = t.uri.starts_with("spotify:episode:")
+            || t.uri.starts_with("spotify:track:")
+                && self.pages.contains_key(&Route::item(LIKED));
+        (t.narration.is_none() && known).then(|| self.saved(&t.uri))
+    }
+    /// The same as the heart in the player, also with the window minimized.
+    pub fn like_playing(&mut self) {
+        let Some(t) = self.audio.now_playing.clone().filter(|t| t.narration.is_none()) else {
+            return;
+        };
+        if let Some(change) = self.liking(&t) {
+            self.begin_change(change);
         }
     }
     pub fn like(&mut self, ctx: &mut Context, t: &Track) {
-        if t.uri.starts_with("spotify:episode:") {
-            self.change(
-                ctx,
-                Save(
-                    LibraryItem {
-                        uri: t.uri.clone(),
-                        name: t.title.clone(),
-                        art: t.art.clone(),
-                        ..Default::default()
-                    },
-                    !self.saved(&t.uri),
-                ),
-            )
+        if let Some(change) = self.liking(t) {
+            self.change(ctx, change)
         } else if t.uri.starts_with("spotify:track:") {
-            if !self.pages.contains_key(&Route::item(LIKED)) {
-                self.reload(Route::item(LIKED));
-                ctx.toast(Some(Icon::Clock), tr("Refreshing Liked Songs"));
-                return;
-            }
-            self.change(ctx, Like(t.clone(), !self.saved(&t.uri)))
+            self.reload(Route::item(LIKED));
+            ctx.toast(Some(Icon::Clock), tr("Refreshing Liked Songs"));
+        }
+    }
+    /// The change that likes it or takes the like away. A song has none until
+    /// Liked Songs is there.
+    fn liking(&self, t: &Track) -> Option<Change> {
+        let on = !self.saved(&t.uri);
+        if t.uri.starts_with("spotify:episode:") {
+            Some(Save(
+                LibraryItem {
+                    uri: t.uri.clone(),
+                    name: t.title.clone(),
+                    art: t.art.clone(),
+                    ..Default::default()
+                },
+                on,
+            ))
+        } else if t.uri.starts_with("spotify:track:")
+            && self.pages.contains_key(&Route::item(LIKED))
+        {
+            Some(Like(t.clone(), on))
+        } else {
+            None
         }
     }
 }

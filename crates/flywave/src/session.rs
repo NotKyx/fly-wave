@@ -335,6 +335,7 @@ impl Desk {
             media: None,
             jobs,
             rx,
+            held: Default::default(),
             player,
             fx,
             audio: audio.clone(),
@@ -1482,6 +1483,27 @@ impl Desk {
             p.clear()
         }
     }
+    /// With the window minimized only edits are finished, so that the next one
+    /// can go out. The rest waits, in order, for the window.
+    pub fn finish_edits(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Changed(result) => {
+                    self.finish_change(result);
+                }
+                other => self.held.push_back(other),
+            }
+        }
+    }
+    #[cfg(windows)]
+    pub fn taskbar_state(&self) -> taskbar::State {
+        taskbar::State {
+            ready: true,
+            song: self.audio.now_playing.is_some(),
+            playing: self.audio.is_playing(),
+            liked: self.playing_liked(),
+        }
+    }
     pub fn sync_tray(&mut self) {
         let a = &self.audio;
         let tip = match a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
@@ -1744,7 +1766,9 @@ impl Desk {
         ctx.theme.reduce_motion = self.extra.reduce;
         self.extra.apply_look(ctx);
         for _ in 0..10 {
-            let Ok(evt) = self.rx.try_recv() else { break };
+            let Some(evt) = self.held.pop_front().or_else(|| self.rx.try_recv().ok()) else {
+                break;
+            };
             match evt {
                 Event::Outputs(list) => self.v.outputs = Some(list),
                 Event::Account(plan, market) => {
@@ -1949,7 +1973,11 @@ impl Desk {
                     self.v.history_loading = false;
                     self.v.history_at = ctx.time;
                 }
-                Event::Changed(result) => self.finish_change(ctx, result),
+                Event::Changed(result) => {
+                    if let Some((icon, text)) = self.finish_change(result) {
+                        ctx.toast(Some(icon), text)
+                    }
+                }
                 Event::Picked(Some(path)) => self.add_folder(path),
                 Event::Picked(None) => (),
                 Event::Scanned(ok) => {
