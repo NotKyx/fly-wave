@@ -1279,6 +1279,20 @@ fn highlights() -> impl Iterator<Item = &'static str> {
         .take(3)
 }
 
+/// Top and height of each point, centred between the title and the button.
+fn news_rows(texts: &[f32]) -> Vec<(f32, f32)> {
+    let heights = texts.iter().map(|h| h.max(32.));
+    let total = heights.clone().sum::<f32>() + (texts.len() as f32 - 1.) * 8.;
+    let mut y = 217. - total * 0.5;
+    heights
+        .map(|height| {
+            let row = (y, height);
+            y += height + 8.;
+            row
+        })
+        .collect()
+}
+
 fn pending_news(dir: &Path, current: &str) -> bool {
     let path = dir.join("last-version");
     match fs::read_to_string(&path) {
@@ -1371,19 +1385,18 @@ impl News {
                     t,
                     false,
                 );
-                let first = 201. - (highlights().count() as f32 - 1.) * 20.;
-                for (i, line) in highlights().enumerate() {
-                    let y = first + i as f32 * 40.;
+                let width = a.width() - 62.;
+                let style = TextStyle::new(15.).weight(Weight::Medium).wrap(width);
+                let heights: Vec<f32> =
+                    highlights().map(|line| ui.layout_text(line, &style).size.y).collect();
+                let rows = news_rows(&heights);
+                for (i, (line, (y, height))) in highlights().zip(rows).enumerate() {
                     ui.painter()
-                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, ACCENT);
-                    text(
-                        ui,
-                        sub(a, 56., y, a.width() - 62., 32.),
-                        line,
-                        15.,
-                        Weight::Medium,
-                        WHITE,
-                    );
+                        .icon(sub(a, 22., y, 24., height).center(), 17., Icon::Check, ACCENT);
+                    let top = y + (height - heights[i]) * 0.5;
+                    ui.in_rect(("news", i), sub(a, 56., top, width, heights[i] + 2.), |ui| {
+                        ui.styled_text(line, style, text_color());
+                    });
                 }
                 done |= update_primary(
                     ui,
@@ -1433,6 +1446,19 @@ mod tests {
         assert!(include_str!("../../../RELEASE_NOTES.md")
             .starts_with(&format!("# Fly Wave {CURRENT_VERSION}")));
         assert!((1..=3).contains(&highlights().count()));
+    }
+
+    #[test]
+    fn news_fits_between_title_and_button() {
+        assert_eq!(news_rows(&[20.; 3]), [(161., 32.), (201., 32.), (241., 32.)]);
+        // Two lines each is the most that three points have room for.
+        let rows = news_rows(&[40.; 3]);
+        assert!(rows[0].0 >= 133. && rows[2].0 + rows[2].1 <= 302.);
+        let mut ctx = Context::new();
+        for line in highlights() {
+            // Short of the 414 points of a line, as a break leaves some empty.
+            assert!(ctx.measure(line, 15., Weight::Medium).x < 2. * 370., "{line}");
+        }
     }
 
     #[test]
