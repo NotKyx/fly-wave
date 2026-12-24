@@ -534,3 +534,49 @@ async fn the_video_button_turns_canvas_on() {
     host.step(&mut app, 0.05, &[]);
     assert!(app.0.movie.task.is_none(), "it goes on without a reason");
 }
+
+/// Each picture of the video leaves memory once it was shown, and the video
+/// goes on the same from the GPU.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and the demo session"]
+async fn a_shown_video_leaves_memory() {
+    let mut host = Headless::new(1280, 800, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    let light = glow(&mut host.ctx);
+    let desk = Desk::new(AuthSession::from_default().await.unwrap_or_else(|_| panic!("no demo session")));
+    assert_eq!(desk.jobs.user, "");
+    let mut app = Show(desk, light, false);
+    app.0.news = None;
+    app.0.extra.player_settled = true;
+    app.0.extra.canvas = true;
+    app.0.v.expanded = true;
+    for _ in 0..60 { host.step(&mut app, 0.05, &[]); }
+    let size = (worker::VW * worker::VH * 3 / 2) as usize;
+    let data: Vec<_> = [40u8, 90, 140, 190].map(|n| Arc::new(vec![n; size])).into();
+    let memory: Vec<_> = data.iter().map(Arc::downgrade).collect();
+    app.0.movie.video_loaded(host.ctx.time, data);
+    // The middle of the picture, where nothing else is drawn.
+    let mut look = |app: &mut Show| {
+        host.step(app, 1. / worker::FPS, &[]);
+        let light = app.0.movie.light().expect("no light");
+        let at = (300 * 1280 + 640) * 4;
+        (host.pixels()[at..at + 3].to_vec(), light, host.info.gpu.redrawn_px)
+    };
+    look(&mut app);
+    assert!(memory[0].upgrade().is_none() || memory[1].upgrade().is_none());
+    for _ in 0..7 { look(&mut app); }
+    assert!(memory.iter().all(|m| m.upgrade().is_none()), "still in memory");
+    let first: Vec<_> = (0..4).map(|_| look(&mut app)).collect();
+    let second: Vec<_> = (0..4).map(|_| look(&mut app)).collect();
+    // The light over the video moves on its own, by a shade or two.
+    let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    for i in 0..4 {
+        assert!(apart(&first[i].0, &second[i].0) <= 2, "another picture");
+        assert_eq!(first[i].1, second[i].1, "another light");
+        assert!(apart(&first[i].0, &first[(i + 1) % 4].0) > 10, "the video stands still");
+        assert!(second[i].2 > 0);
+    }
+    app.0.movie.release_video(&mut host.ctx);
+    assert!(app.0.movie.frames.is_empty() && app.0.movie.light().is_none());
+}

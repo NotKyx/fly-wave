@@ -98,7 +98,7 @@ pub trait App {
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
-    fn minimized_update(&mut self) {}
+    fn minimized_update(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
     /// Called once, before the first frame. Load images here.
@@ -940,7 +940,19 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         {
             if now.duration_since(self.last) >= dt {
                 self.last = now;
-                self.app.minimized_update();
+                self.app.minimized_update(&mut self.ctx);
+                // No frame comes to free what the app let go of.
+                if let Some(renderer) = &mut live.renderer
+                    && !self.ctx.removed_images.is_empty()
+                {
+                    for u in self.ctx.uploads.drain(..) {
+                        renderer.upload_image(u);
+                    }
+                    for id in self.ctx.removed_images.drain(..) {
+                        renderer.remove_image(id);
+                    }
+                    let _ = live.gpu.device.poll(wgpu::PollType::Poll);
+                }
             }
             self.was_animating = false;
             self.redraw = true;

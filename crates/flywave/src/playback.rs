@@ -31,6 +31,12 @@ pub fn stream_badge(format_label: &str) -> Option<&'static str> {
         None
     }
 }
+/// A picture of the video. Its bytes stay in memory only until it is first
+/// shown: from then on the GPU has it, and only its light is still needed.
+pub enum Frame {
+    Loaded(Arc<Vec<u8>>),
+    Shown(ImageId, (Color, Color)),
+}
 #[derive(Default)]
 pub struct Movie {
     pub uri: String,
@@ -38,7 +44,7 @@ pub struct Movie {
     pub info: Option<canvas::CanvasInfo>,
     pub meta_task: Option<tokio::task::JoinHandle<()>>,
     pub task: Option<tokio::task::JoinHandle<()>>,
-    pub frames: Vec<Arc<Vec<u8>>>,
+    pub frames: Vec<Frame>,
     pub start: f64,
     pub last_visible: f64,
     pub token: u64,
@@ -50,7 +56,6 @@ pub struct Movie {
     pub meta_failures: u32,
     pub video_retry_at: f64,
     pub video_failures: u32,
-    tex: Option<ImageId>,
     last: usize,
 }
 impl Movie {
@@ -70,10 +75,11 @@ impl Movie {
         if let Some(t) = self.task.take() {
             t.abort()
         }
-        if let Some(id) = self.tex.take() {
-            ctx.remove_image(id)
+        for frame in self.frames.drain(..) {
+            if let Frame::Shown(id, _) = frame {
+                ctx.remove_image(id)
+            }
         }
-        self.frames.clear();
         self.last = 0;
         self.video_retry_at = 0.;
         self.video_failures = 0;
@@ -112,7 +118,7 @@ impl Movie {
         self.meta_retry_at = now + canvas_retry_delay(self.meta_failures);
     }
     pub fn video_loaded(&mut self, now: f64, frames: Vec<Arc<Vec<u8>>>) {
-        self.frames = frames;
+        self.frames = frames.into_iter().map(Frame::Loaded).collect();
         self.available = Some(true);
         self.video_failures = 0;
         self.video_retry_at = 0.;
@@ -131,7 +137,12 @@ impl Movie {
         }
     }
     pub fn light(&self) -> Option<(Color, Color)> {
-        let data = self.frames.get(self.last)?;
+        match self.frames.get(self.last)? {
+            Frame::Loaded(data) => Some(Self::light_of(data)),
+            Frame::Shown(_, light) => Some(*light),
+        }
+    }
+    fn light_of(data: &[u8]) -> (Color, Color) {
         let w = VW as usize;
         let h = VH as usize;
         let sample = |ox: usize| {
@@ -154,7 +165,7 @@ impl Movie {
                     | channel(y + 1.85 * u),
             )
         };
-        Some((sample(0), sample(w / 2)))
+        (sample(0), sample(w / 2))
     }
     pub fn draw(&mut self, ui: &mut Ui, a: Rect, playing: bool) {
         if self.frames.is_empty() {
@@ -173,13 +184,14 @@ impl Movie {
         } else {
             self.last
         };
-        if idx != self.last || self.tex.is_none() {
-            self.tex = ui
-                .ctx
-                .upload_nv12(self.tex, VW, VH, self.frames[idx].clone());
-            self.last = idx
+        self.last = idx;
+        let frame = &mut self.frames[idx];
+        if let Frame::Loaded(data) = frame {
+            if let Some(id) = ui.ctx.upload_nv12(None, VW, VH, data.clone()) {
+                *frame = Frame::Shown(id, Self::light_of(data));
+            }
         }
-        if let Some(id) = self.tex {
+        if let Frame::Shown(id, _) = *frame {
             let mut p = ui.painter();
             let mask = p.add_mask(a, 30., false, Default::default());
             p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))

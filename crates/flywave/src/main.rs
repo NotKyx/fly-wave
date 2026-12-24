@@ -420,7 +420,7 @@ impl App for FlyWave {
         // A button pressed in the taskbar doesn't wait for the next look.
         Some(Duration::from_millis(if tray::waiting() { 0 } else { 400 }))
     }
-    fn minimized_update(&mut self) {
+    fn minimized_update(&mut self, ctx: &mut Context) {
         self.sync_tray_visibility();
         self.pump_tray();
         self.pump_auth();
@@ -431,6 +431,10 @@ impl App for FlyWave {
             .is_some_and(|w| w.is_visible() != Some(false))
             .then_some(0.);
         if let Some(d) = &mut self.desk {
+            // In the tray nobody sees the video. It loads again with the window.
+            if clock.is_none() {
+                d.movie.release_video(ctx);
+            }
             d.finish_edits();
             d.hosted_tick(None);
             d.audio = d.current_audio();
