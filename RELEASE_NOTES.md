@@ -1,7 +1,7 @@
-# Fly Wave 0.2.5
+# Fly Wave 0.2.6
 
 ## What’s new
 
-- Si el reproductor de Spotify se cierra o falla, la música ya no se pierde: sigue donde iba.
-- Las listas largas cargan completas, y tus ajustes se recuperan si su archivo se daña.
-- Instalar ya no pide programas extra, y desinstalar funciona aunque Fly Wave esté abierto.
+- Listas y buscador más rápidos, y «Reproducir a continuación» vuelve a funcionar.
+- Pausa, cambia de canción o da Me gusta desde el icono de la barra de tareas.
+- El botón de vídeo activa Canvas sin ir a Ajustes, y el vídeo ocupa menos memoria.
