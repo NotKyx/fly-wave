@@ -59,8 +59,10 @@ mod tests {
             [0., 1., 0., 4.5, 0., 4.5, 0., 2., 0.5, 0., 0., 0.]
         );
         assert!(cfg.enabled && cfg.preamp.is_none());
+        // Its ends reach as far as Spotify's only while there is nothing beyond.
         e.eq_pro = true;
-        assert_eq!(cfg, e.eq_config());
+        assert_eq!(EqConfig { shelves: false, ..cfg }, e.eq_config());
+        assert!(cfg.shelves);
         e.eq_detail[0] = 3.;
         e.eq_pro = false;
         assert_eq!(cfg, e.eq_config());
@@ -166,6 +168,7 @@ impl Curve {
         let mut cfg = EqConfig::basic(enabled, self.basic);
         cfg.preamp = self.manual;
         if self.pro {
+            cfg.shelves = false;
             for (i, v) in DETAIL.into_iter().zip(self.detail) {
                 cfg.gains[i] = v;
             }
@@ -345,6 +348,9 @@ impl Desk {
                 )
             }
         }
+        // Only the switch answers while it is off: people moved the bands and
+        // wondered why nothing changed.
+        let could = std::mem::replace(&mut ui.enabled, self.extra.eq_enabled);
         let mut mode = self.extra.eq_pro as usize;
         if ui
             .in_rect("eq-mode", sub(head, w - 226., 1., 154., 36.), |ui| {
@@ -357,6 +363,7 @@ impl Desk {
                 self.extra.eq_name = None;
             }
         }
+        ui.enabled = could;
         ui.in_rect("eq-switch", sub(head, w - 54., 7., 54., 28.), |ui| {
             ui.add(Toggle::new(&mut self.extra.eq_enabled).tint(accent_color()).scale(0.86))
         });
@@ -365,6 +372,7 @@ impl Desk {
             self.extra.eq_enabled,
             Tuning::SMOOTH,
         );
+        ui.enabled = could && self.extra.eq_enabled;
         let b = sub(card, 16., 57., w, 38.);
         let compact = w < 530.;
         let menu_w = (w - if compact { 191. } else { 335. }).clamp(112., 256.);
@@ -534,7 +542,8 @@ impl Desk {
         }
         let plot = sub(card, 13., 104. + dy, width - 26., 235.);
         let mut cfg = self.extra.eq_config();
-        if self.chart(ui, plot, &mut cfg, 0.48 + 0.52 * on, &mut held) {
+        let dim = if ui.enabled { 0.48 + 0.52 * on } else { 1. };
+        if self.chart(ui, plot, &mut cfg, dim, &mut held) {
             self.extra.eq_gains = BASIC.map(|i| cfg.gains[i]);
             if self.extra.eq_pro {
                 self.extra.eq_detail = DETAIL.map(|i| cfg.gains[i]);
@@ -690,12 +699,13 @@ impl Desk {
         };
         let footer = sub(card, 18., card.height() - 35., w - 122., 23.);
         let here = self.playing_here();
+        ui.enabled = could;
         if here && self.extra.eq_enabled && self.fx.state() == RouteState::Failed {
             let sorry = tr("The equalizer can’t reach Spotify’s player on this computer. Songs play without it.");
             text(ui, footer, sorry, 12.5, Weight::Medium, WHITE);
-        } else if here && !self.extra.eq_no_spectrum && !self.extra.eq_enabled {
-            let hint = tr("Turn on the equalizer to see the live spectrum.");
-            text(ui, footer, hint, 12.5, Weight::Regular, MUTED);
+        } else if !self.extra.eq_enabled {
+            let hint = tr("Turn on the switch above to use the equalizer.");
+            text(ui, footer, hint, 13., Weight::Semibold, WHITE);
         } else if !here && !self.extra.eq_no_spectrum && self.remote_target().is_some() {
             let hint = if narrow {
                 tr("Spectrum: select Fly Wave in Connect")
@@ -923,7 +933,7 @@ impl Desk {
             return false;
         }
         for i in -2..=2 {
-            let y = mid - i as f32 * 3. * scale;
+            let y = mid - i as f32 * 6. * scale;
             ui.painter().line(
                 vec2(graph.left(), y),
                 vec2(graph.right(), y),
@@ -933,7 +943,7 @@ impl Desk {
             center(
                 ui,
                 rect(a.left() + 3., y - 10., 31., 20.),
-                ["−6", "−3", "0", "+3", "+6"][(i + 2) as usize],
+                ["−12", "−6", "0", "+6", "+12"][(i + 2) as usize],
                 11.,
                 Weight::Medium,
                 MUTED,
@@ -974,7 +984,7 @@ impl Desk {
                     v = (mid - pointer.y) / scale;
                 }
             }
-            if r.focused {
+            if r.focused && ui.enabled {
                 if ui.ctx.input.take_key(Key::Up) || ui.ctx.input.take_key(Key::Right) {
                     v += 0.5;
                 }
@@ -985,7 +995,7 @@ impl Desk {
                     v = 0.;
                 }
             }
-            if let Some(number) = ui.ctx.take_access_number(id) {
+            if let Some(number) = ui.ctx.take_access_number(id).filter(|_| ui.enabled) {
                 v = number as f32;
             }
             v = (v.clamp(-EQ_MAX_DB, EQ_MAX_DB) * 2.).round() * 0.5;
@@ -998,7 +1008,7 @@ impl Desk {
                     "{rate} Hz equalizer",
                     &[("rate", &PRO_FREQ[i].to_string())],
                 ))
-                .numeric(v as f64, -6., 6., Some(0.5));
+                .numeric(v as f64, -EQ_MAX_DB as f64, EQ_MAX_DB as f64, Some(0.5));
             }
             *held |= r.held;
             if r.hovered || r.held {

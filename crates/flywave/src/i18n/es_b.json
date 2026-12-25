@@ -393,7 +393,7 @@
   "Normalize volume": "Igualar el volumen",
   "Plays every song at a similar level.": "Todas las canciones suenan a un nivel parecido.",
   "Auto lets Spotify choose what suits your connection. Lossless uses more data.": "En Automático, Spotify elige según tu conexión. Sin pérdida usa más datos.",
-  "Turn on the equalizer to see the live spectrum.": "Activa el ecualizador para ver el espectro en vivo.",
+  "Turn on the switch above to use the equalizer.": "Enciende el interruptor de arriba para usar el ecualizador.",
   "The equalizer can’t reach Spotify’s player on this computer. Songs play without it.": "En este PC el ecualizador no llega al reproductor de Spotify. Las canciones suenan sin él.",
   "Keeps songs you have played, to save data. Size in MB.": "Guarda canciones que ya sonaron para gastar menos datos. Tamaño en MB.",
   "Good morning": "Buenos días",

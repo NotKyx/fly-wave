@@ -393,7 +393,7 @@
   "Normalize volume": "Выравнивать громкость",
   "Plays every song at a similar level.": "Все треки звучат примерно одинаково громко.",
   "Auto lets Spotify choose what suits your connection. Lossless uses more data.": "В режиме «Авто» Spotify выбирает качество по вашему соединению. Без потерь расходует больше трафика.",
-  "Turn on the equalizer to see the live spectrum.": "Включите эквалайзер, чтобы видеть спектр.",
+  "Turn on the switch above to use the equalizer.": "Включите переключатель выше, чтобы использовать эквалайзер.",
   "The equalizer can’t reach Spotify’s player on this computer. Songs play without it.": "На этом компьютере эквалайзер не работает с плеером Spotify. Треки играют без него.",
   "Keeps songs you have played, to save data. Size in MB.": "Хранит прослушанные треки, чтобы экономить трафик. Размер в МБ.",
   "Good morning": "Доброе утро",

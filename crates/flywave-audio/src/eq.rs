@@ -5,12 +5,15 @@ use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
 pub const EQ_FREQUENCIES: [f32; EQ_BANDS] = [60., 150., 400., 1000., 2400., 15000.];
-pub const EQ_MAX_DB: f32 = 6.;
+pub const EQ_MAX_DB: f32 = 12.;
 pub const PRO_FREQ: [f32; 12] = [
     30., 60., 95., 150., 250., 400., 630., 1000., 2400., 4800., 8000., 15000.,
 ];
 pub const BASIC: [usize; 6] = [1, 3, 5, 7, 8, 11];
 const Q: f64 = 1.15;
+/// Where the first and last bands of the basic mode have half their gain, so
+/// that they give nearly all of it at 60 Hz and at 15 kHz.
+const SHELVES: [f32; 2] = [105., 7000.];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EqEffect {
@@ -61,8 +64,11 @@ impl EqEffect {
 pub struct EqConfig {
     pub enabled: bool,
     pub gains: [f32; 12],
-    /// None enables automatic headroom. Some(0) leaves the level unchanged.
+    /// None keeps the loudness on its own. Some(0) leaves the level unchanged.
     pub preamp: Option<f32>,
+    /// The first and last basic bands reach to the ends of what is heard. With
+    /// all the bands there are others beyond them, and they are peaks.
+    pub shelves: bool,
     pub effect: EqEffect,
 }
 
@@ -79,6 +85,7 @@ impl EqConfig {
         let mut cfg = Self {
             enabled,
             preamp: Some(0.),
+            shelves: true,
             ..Default::default()
         };
         for (i, g) in BASIC.into_iter().zip(gains) {
@@ -91,8 +98,9 @@ impl EqConfig {
         self.preamp = self.preamp.map(|v| finite(v).clamp(-18., 6.));
         self
     }
-    // Squared magnitude of the same cascade used for playback. Compute off
-    // the audio thread, including overlap and frequency warping near Nyquist.
+    /// Automatic, it takes back the loudness that the curve adds to music, not
+    /// its highest point: that left every song quieter than without equalizer.
+    /// What still goes over the top is for the limiter.
     pub fn preamp_db(&self, fs: f32) -> f32 {
         let cfg = self.sanitized();
         if let Some(db) = cfg.preamp {
@@ -103,39 +111,30 @@ impl EqConfig {
         }
         let response = self.response(fs);
         let fs = fs.max(1000.) as f64;
-        let mut peak = 1f64;
-        let step = (fs * 0.49 / 15.).powf(1. / 512.);
-        let mut freq = 15.;
-        for _ in 0..=512 {
-            let mag = response(freq);
-            peak = peak.max(mag);
-            freq *= step;
-        }
-        -(100. * peak.log10()).ceil() as f32 / 10.
+        // Music has about the same power in each octave.
+        let (low, high) = (30f64, 16000f64.min(fs * 0.49));
+        let step = (high / low).powf(1. / 512.);
+        let sum: f64 = (0..=512).map(|k| response(low * step.powi(k))).sum();
+        -(100. * (sum / 513.).max(1.).log10()).ceil() as f32 / 10.
     }
+    // Squared magnitude of the same cascade used for playback. Compute off
+    // the audio thread, including overlap and frequency warping near Nyquist.
     fn response(&self, fs: f32) -> impl Fn(f64) -> f64 {
         let cfg = self.sanitized();
-        let fs = fs.max(1000.) as f64;
-        let bands: [_; 12] = std::array::from_fn(|i| {
-            let w = std::f64::consts::TAU * (PRO_FREQ[i] as f64 / fs).min(0.45);
-            (
-                w.cos(),
-                (w.sin() / (2. * Q)).powi(2),
-                10f64.powf(cfg.gains[i] as f64 / 20.),
-            )
-        });
+        let fs = fs.max(1000.);
+        let bands: Vec<_> = (0..12)
+            .filter(|&i| cfg.gains[i] != 0.)
+            .map(|i| Biquad::band(fs, i, cfg.gains[i], cfg.shelves))
+            .collect();
         move |freq| {
-            let (s, c) = (std::f64::consts::TAU * freq / fs).sin_cos();
-            let mut mag = 1.;
-            for &(cw, alpha, a2) in &bands {
-                if a2 == 1. {
-                    continue;
-                }
-                let u = (c - cw).powi(2);
-                let v = s * s * alpha;
-                mag *= (u + v * a2) / (u + v / a2);
-            }
-            mag
+            let c = (std::f64::consts::TAU * freq / fs as f64).cos();
+            let square = |a: f64, b: f64, d: f64| {
+                (a - d).powi(2) + b * b + 2. * b * (a + d) * c + 4. * a * d * c * c
+            };
+            bands
+                .iter()
+                .map(|q| square(q.b0, q.b1, q.b2) / square(1., q.a1, q.a2))
+                .product()
         }
     }
 
@@ -196,6 +195,29 @@ struct Biquad {
     a2: f64,
 }
 impl Biquad {
+    fn band(fs: f32, i: usize, db: f32, shelves: bool) -> Self {
+        match BASIC.iter().position(|b| *b == i).filter(|_| shelves) {
+            Some(0) => Self::shelf(fs, SHELVES[0], db, 1.),
+            Some(5) => Self::shelf(fs, SHELVES[1], db, -1.),
+            _ => Self::peaking(fs, PRO_FREQ[i], db),
+        }
+    }
+    /// Raises all below `freq` with a `side` of 1, and all above it with -1.
+    fn shelf(fs: f32, freq: f32, db: f32, side: f64) -> Self {
+        let w = std::f64::consts::TAU * (freq as f64 / fs as f64).min(0.45);
+        let a = 10f64.powf(db as f64 / 40.);
+        let (sin, cos) = w.sin_cos();
+        let slope = (2. * a).sqrt() * sin;
+        let (up, down, cos) = (a + 1., a - 1., side * cos);
+        let norm = 1. / (up + down * cos + slope);
+        Self {
+            b0: a * (up - down * cos + slope) * norm,
+            b1: side * 2. * a * (down - up * cos) * norm,
+            b2: a * (up - down * cos - slope) * norm,
+            a1: side * -2. * (down + up * cos) * norm,
+            a2: (up + down * cos - slope) * norm,
+        }
+    }
     fn peaking(fs: f32, freq: f32, db: f32) -> Self {
         let w = std::f64::consts::TAU * (freq as f64 / fs as f64).min(0.45);
         let a = 10f64.powf(db as f64 / 40.);
@@ -321,6 +343,7 @@ pub(crate) struct EqRuntime {
     states: Vec<[State; 12]>,
     active: [usize; 12],
     count: usize,
+    shelves: bool,
     tick: u8,
     smooth: f32,
     enabled: bool,
@@ -395,6 +418,7 @@ impl EqRuntime {
             states: vec![[State::default(); 12]; channels.max(1)],
             active: [0; 12],
             count: 0,
+            shelves: cfg.shelves,
             tick: 0,
             smooth: 1. - (-32. / (0.009 * fs)).exp(),
             enabled: cfg.enabled,
@@ -422,8 +446,8 @@ impl EqRuntime {
         let ver = self.shared.version.load(Ordering::Acquire);
         if ver != self.version {
             // A concurrent UI edit can wait for the next buffer. Audio never waits.
-            if let Ok(guard) = self.shared.settings.try_lock() {
-                let (cfg, db) = *guard;
+            let latest = self.shared.settings.try_lock().ok().map(|s| *s);
+            if let Some((cfg, db)) = latest {
                 self.enabled = cfg.enabled;
                 self.target = if cfg.enabled { cfg.gains } else { [0.; 12] };
                 self.target_amp = if cfg.enabled {
@@ -437,6 +461,10 @@ impl EqRuntime {
                     EqEffect::None
                 };
                 self.version = ver;
+                if self.shelves != cfg.shelves {
+                    self.shelves = cfg.shelves;
+                    self.update();
+                }
             }
         }
     }
@@ -502,7 +530,7 @@ impl EqRuntime {
             } else {
                 self.active[self.count] = i;
                 self.count += 1;
-                self.coeffs[i] = Biquad::peaking(self.fs, PRO_FREQ[i], g);
+                self.coeffs[i] = Biquad::band(self.fs, i, g, self.shelves);
             }
         }
     }
@@ -666,16 +694,74 @@ mod tests {
         cfg.preamp = None;
         for rate in [44100., 48000., 96000.] {
             let db = cfg.preamp_db(rate);
-            assert!((-5.6..=-5.4).contains(&db), "{rate} Hz, {db} dB");
+            assert!((-3.2..=-2.6).contains(&db), "{rate} Hz, {db} dB");
             let eq = Arc::new(EqShared::new());
             eq.configure(cfg);
             let mut out = EqRuntime::new(eq, rate, 1);
             let rms = sine_rms(rate, 394., &mut out, 24000);
-            assert!((0.172..=0.177).contains(&rms), "{rms}");
             let mut response = [0.; 1];
             cfg.response_db(rate, &[394.], &mut response);
             let measured = 20. * (rms * std::f32::consts::SQRT_2 / 0.25).log10();
             assert!((response[0] - measured).abs() < 0.04);
+        }
+    }
+
+    #[test]
+    fn the_ends_reach_all_the_bass_and_treble() {
+        let mut cfg = EqConfig::basic(true, [12., 0., 0., 0., 0., 12.]);
+        let at = [30., 60., 1000., 15000.];
+        let mut heard = [0.; 4];
+        cfg.response_db(48000., &at, &mut heard);
+        assert!(heard[0] > 11.5 && heard[1] > 10. && heard[3] > 11.5, "{heard:?}");
+        assert!(heard[2].abs() < 0.2, "{heard:?}");
+        for shelves in [true, false] {
+            cfg.shelves = shelves;
+            cfg.response_db(48000., &at, &mut heard);
+            let eq = Arc::new(EqShared::new());
+            eq.configure(cfg);
+            let mut rt = EqRuntime::new(eq, 48000., 1);
+            for (freq, db) in at.into_iter().zip(heard) {
+                let rms = sine_rms(48000., freq, &mut rt, 96000);
+                let measured = 20. * (rms * std::f32::consts::SQRT_2 / 0.25).log10();
+                assert!((db - measured).abs() < 0.1, "{freq} Hz: {db}, not {measured}");
+            }
+        }
+    }
+
+    /// What was reported: with a curve on, the song was only quieter.
+    #[test]
+    fn more_bass_is_more_bass_and_not_less_of_the_rest() {
+        let mut cfg = EqConfig::basic(true, [5., 4., 3., 1., 0., 0.]);
+        cfg.preamp = None;
+        let mut heard = [0.; 3];
+        cfg.response_db(48000., &[40., 150., 5000.], &mut heard);
+        assert!(heard[0] > 1.5 && heard[1] > 1.5, "{heard:?}");
+        assert!(heard[2] > -3.5, "{heard:?}");
+    }
+
+    /// A song mastered as loud as it goes, with every band as high as it goes.
+    #[test]
+    fn the_loudest_song_never_goes_over() {
+        for gains in [[12., 0., 0., 0., 0., 0.], [5., 4., 3., 1., 0., 0.], [12.; 6]] {
+            let mut cfg = EqConfig::basic(true, gains);
+            cfg.preamp = None;
+            let eq = Arc::new(EqShared::new());
+            eq.configure(cfg);
+            let mut rt = EqRuntime::new(eq, 48000., 2);
+            // The same power in each octave from 40 Hz, clipped like a loud master.
+            let (mut least, mut sum, mut top) = (1f32, 0f64, 0f32);
+            for n in 0..96000 {
+                let t = n as f32 / 48000. * std::f32::consts::TAU;
+                let x: f32 = (0..9).map(|k| (t * 40.3 * 2f32.powi(k) + k as f32).sin()).sum();
+                let x = (x * 0.35).clamp(-1., 1.);
+                let mut frame = [x, x];
+                rt.frame(&mut frame, 1.);
+                top = top.max(frame[0].abs());
+                least = least.min(rt.limit);
+                sum += rt.limit as f64;
+            }
+            println!("{gains:?}: at most {:.1} dB, {:.1} on average", 20. * least.log10(), 20. * (sum / 96000.).log10());
+            assert!(top <= 1.);
         }
     }
 
@@ -708,7 +794,7 @@ mod tests {
                     enabled: true,
                     gains: [gain; 12],
                     preamp: Some(6.),
-                    effect: EqEffect::None,
+                    ..Default::default()
                 });
             }
             if n == 30000 {

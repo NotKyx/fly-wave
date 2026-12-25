@@ -535,6 +535,62 @@ async fn the_video_button_turns_canvas_on() {
     assert!(app.0.movie.task.is_none(), "it goes on without a reason");
 }
 
+/// Off, the equalizer shows its curve and nothing but the switch answers.
+/// Writes pictures to FLYWAVE_SETUP_SHOTS, if there is one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and the demo session"]
+async fn the_equalizer_answers_only_when_on() {
+    use rust_glass::input::Event as E;
+    struct Card(Show);
+    impl App for Card {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            let area = Rect::from_min_size(vec2(20., 20.), vec2(1000., 520.));
+            let id = Id::new("card");
+            let layer = ctx.layer(id, Order::Window);
+            let mut ui = Ui::new(ctx, layer, id, area);
+            self.0 .0.equalizer(&mut ui);
+        }
+    }
+    let (w, h) = (1040, 560);
+    let mut host = Headless::new(w, h, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    css::apply_to_context(&mut host.ctx, ACCENT);
+    let light = glow(&mut host.ctx);
+    let desk = Desk::new(AuthSession::from_default().await.unwrap_or_else(|_| panic!("no demo session")));
+    assert_eq!(desk.jobs.user, "");
+    i18n::set(i18n::Language::Spanish);
+    let mut app = Card(Show(desk, light, false));
+    let e = &mut app.0 .0.extra;
+    (e.eq_enabled, e.eq_pro, e.eq_gains) = (false, false, [6., 4., 3., 1., 0., 0.]);
+    let mut click = |app: &mut Card, x: f32, y: f32, name: &str| {
+        for e in [E::PointerMoved(vec2(x, y)), E::PointerDown, E::PointerUp, E::PointerMoved(vec2(5., 5.))] {
+            host.step(app, 0.05, &[e]);
+        }
+        for _ in 0..40 {
+            host.step(app, 0.05, &[]);
+        }
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                .save(PathBuf::from(dir).join(format!("{name}.png"))).unwrap();
+        }
+    };
+    let (band, reset, switch) = (vec2(450., 160.), vec2(950., 97.), vec2(975., 51.));
+    let off = app.0 .0.extra.clone();
+    click(&mut app, band.x, band.y, "eq-apagado");
+    click(&mut app, reset.x, reset.y, "eq-apagado");
+    let e = &app.0 .0.extra;
+    assert!(!e.eq_enabled && e.eq_gains == off.eq_gains, "{:?}", e.eq_gains);
+    click(&mut app, switch.x, switch.y, "eq-encendido");
+    assert!(app.0 .0.extra.eq_enabled && app.0 .0.extra.eq_gains == off.eq_gains);
+    click(&mut app, band.x, band.y, "eq-movido");
+    let e = &app.0 .0.extra;
+    assert!(e.eq_gains != off.eq_gains && e.eq_gains.iter().any(|g| *g > 6.), "{:?}", e.eq_gains);
+    click(&mut app, reset.x, reset.y, "eq-plano");
+    assert_eq!(app.0 .0.extra.eq_gains, [0.; 6]);
+    click(&mut app, switch.x, switch.y, "eq-apagado-plano");
+    assert!(!app.0 .0.extra.eq_enabled);
+}
+
 /// Each picture of the video leaves memory once it was shown, and the video
 /// goes on the same from the GPU.
 #[cfg(windows)]
