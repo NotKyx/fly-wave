@@ -8,6 +8,7 @@ mod credits;
 mod css;
 mod dj;
 mod equalizer;
+mod fade;
 mod hosted;
 mod i18n;
 mod instance;
@@ -45,7 +46,7 @@ use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
 use model::*;
 use rust_glass::{input::Key, prelude::*};
 use flywave_core::{
-    actions, canvas,
+    actions, canvas, crossfade,
     catalog::*,
     discord, local_files, login, lyrics,
     podcast::{self, ShowPage},

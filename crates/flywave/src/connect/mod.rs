@@ -1458,6 +1458,10 @@ impl Link {
                 Some("ping") => self.send(json!({"type":"pong"})).await?,
                 Some("message") => {
                     let uri = v["uri"].as_str().unwrap_or_default();
+                    if uri.starts_with("hm://playback-settings/user-settings") {
+                        jobs.send(Event::CrossfadeMoved);
+                        continue;
+                    }
                     if let Some(route) = changed_page(uri) {
                         let (jobs, at) = (jobs.clone(), Instant::now());
                         tokio::spawn(async move {

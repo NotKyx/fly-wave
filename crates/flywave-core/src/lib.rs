@@ -7,6 +7,7 @@ pub mod cache;
 pub mod canvas;
 pub mod catalog;
 pub mod client;
+pub mod crossfade;
 pub mod discord;
 pub mod dj;
 pub mod error;

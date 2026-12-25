@@ -400,5 +400,8 @@
   "Good afternoon": "Guten Tag",
   "Good evening": "Guten Abend",
   "Files on this computer and songs from Spotify can’t share a queue.": "Dateien auf diesem Computer und Songs von Spotify können sich keine Warteschlange teilen.",
-  "Start the music first, then add songs to the queue.": "Starte zuerst die Musik und füge dann Songs zur Warteschlange hinzu."
+  "Start the music first, then add songs to the queue.": "Starte zuerst die Musik und füge dann Songs zur Warteschlange hinzu.",
+  "Crossfade": "Crossfade",
+  "Sets how long songs fade and overlap. It is the same setting as in Spotify, so it changes there too. Requires Spotify Premium.": "Legt fest, wie lange Songs überblenden und sich überlappen. Es ist dieselbe Einstellung wie in Spotify und ändert sich auch dort. Erfordert Spotify Premium.",
+  "Couldn’t change the crossfade. Try again.": "Crossfade konnte nicht geändert werden. Versuche es erneut."
 }

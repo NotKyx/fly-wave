@@ -1783,6 +1783,11 @@ impl Desk {
                         self.set_dj_access(allowed);
                     }
                 }
+                // Settings ask for it when they open.
+                Event::CrossfadeMoved if self.v.fade.on_screen() => self.load_crossfade(),
+                Event::CrossfadeMoved => {}
+                Event::CrossfadeRead(moves, value) => self.crossfade_read(moves, value),
+                Event::CrossfadeSaved(done) => self.crossfade_saved(done, ctx),
                 Event::Tastes(artists, songs) => self.dj_tastes(artists, songs),
                 Event::Saved(u, rev, value) => {
                     if rev == self.v.revision {

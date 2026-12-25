@@ -605,6 +605,7 @@ pub struct View {
     pub connect_switch_at: f64,
     pub soloist: soloist::Status,
     pub soloist_hold: Option<Instant>,
+    pub fade: fade::Fade,
     pub soloist_notice: bool,
     pub guide: onboarding::Guide,
     /// The last song of a request to the DJ plays: playing or not, and where.

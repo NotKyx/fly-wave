@@ -785,6 +785,7 @@ impl Desk {
                 self.save();
             }
         }
+        self.crossfade_setting(ui);
         self.soloist_settings(ui);
         if self.hosted() && !cfg!(windows) {
             para(ui, tr("Spotify’s player makes the sound itself, so the equalizer only changes files on this computer."));

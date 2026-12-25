@@ -21,6 +21,10 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
+    /// The account's crossfade was changed on some device.
+    CrossfadeMoved,
+    CrossfadeRead(u64, Option<crossfade::Crossfade>),
+    CrossfadeSaved(bool),
     /// The artists on the listener's profile and the credits of their last songs.
     Tastes(Vec<(String, String)>, Vec<String>),
     Radio(String, String, Result<Vec<Track>, &'static str>),
@@ -118,6 +122,19 @@ impl Jobs {
         tokio::spawn(async move {
             let available = flywave_core::dj::available(&j.api).await;
             j.send(Event::DjAccess(available))
+        });
+    }
+    /// `moves` comes back with the answer, to know what it is older than.
+    pub fn load_crossfade(&self, moves: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            j.send(Event::CrossfadeRead(moves, crossfade::load(&j.api).await.ok()))
+        });
+    }
+    pub fn save_crossfade(&self, value: crossfade::Crossfade) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            j.send(Event::CrossfadeSaved(crossfade::save(&j.api, value).await.is_ok()))
         });
     }
     pub fn tastes(&self) {
