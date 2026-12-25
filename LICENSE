@@ -18,7 +18,7 @@ son propiedad de Fly Labs y están protegidos por las leyes de derecho de autor.
    d) Quitar o alterar avisos de derecho de autor, marcas o esta licencia.
 
 3. Componentes de terceros
-   Fly Wave parte del código de Rustify e incluye librespot, rust-glass y otras
+   Fly Wave parte del código de Rustify e incluye rust-glass y otras
    bibliotecas, que conservan sus propias licencias. Esta licencia no limita
    los derechos que esas licencias te otorgan sobre esos componentes, incluidas
    las partes de Rustify que siguen en este repositorio. El detalle está en

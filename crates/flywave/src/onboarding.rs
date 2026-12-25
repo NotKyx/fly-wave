@@ -1,7 +1,6 @@
-//! The first-run screen: gets music playing before anything else. Accounts that
-//! Spotify lets play directly never see it. The rest need Soloist, Spotify's own
-//! player: a personal key, and choosing it once from a Spotify app, which is the
-//! only way Soloist signs in.
+//! The first-run screen: gets music playing before anything else. That takes
+//! Soloist, Spotify's own player: a personal key, and choosing it once from a
+//! Spotify app, which is the only way Soloist signs in.
 
 use super::*;
 use soloist::State;
@@ -18,7 +17,8 @@ const QR: [u64; 33] = [
     0xa751e4f9, 0x5ef8d385, 0x13f46b36d, 0x1d17f7300, 0xd5d0de7f, 0xf1e0a141, 0x13f6c995d,
     0x1f337bf5d, 0x2f720d5d, 0x75216241, 0x8dcb777f,
 ];
-const PATIENCE: Duration = Duration::from_secs(12);
+/// What Spotify's page shows, in English whatever the listener's language.
+const GENERATE: &str = "Generate API Key";
 const HELP_AFTER: f64 = 8.;
 /// How long each piece of help stays.
 const HELP_TURN: f64 = 9.;
@@ -28,6 +28,8 @@ enum Step {
     Checking,
     Key,
     Preparing,
+    /// A song on the phone comes first: only then does it offer other devices.
+    Play,
     Pair,
     Broken,
     Done,
@@ -35,10 +37,13 @@ enum Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
-    Later,
+    SignOut,
+    Close,
     GetKey,
     PasteKey,
     OpenSpotify,
+    Playing,
+    ShowCode,
     Retry,
     Finish,
 }
@@ -49,9 +54,23 @@ pub struct Guide {
     open: bool,
     /// The listener had something to do, so the end is worth telling.
     guided: bool,
+    /// Music played here without Soloist until this version.
+    moved: bool,
+    /// The new version was shown, if there is one.
+    offered: bool,
     page_opened: bool,
+    /// The window had the listener's attention in the last frame.
+    here: bool,
+    /// What was copied when the listener came back from the page.
+    looking: Option<mpsc::Receiver<Option<bool>>>,
+    /// Whether it is a key, when that is clear.
+    copied: Option<bool>,
     key_sent: bool,
-    probe: Option<(Instant, mpsc::Receiver<Option<bool>>)>,
+    /// The listener has a song on, by what Spotify says or by their word.
+    song: bool,
+    /// What Spotify says of the other devices.
+    heard: bool,
+    dj: bool,
     since: Option<f64>,
     shown: Option<(Step, f64)>,
     /// Whether this computer has the Spotify app.
@@ -64,9 +83,6 @@ impl Guide {
         self.open && self.guided
     }
     fn step(&self, hosted: bool, state: State) -> Step {
-        if self.probe.is_some() {
-            return Step::Checking;
-        }
         if !hosted {
             return Step::Key;
         }
@@ -75,10 +91,84 @@ impl Guide {
             State::Off | State::Downloading | State::NeedsKey if !self.key_sent => Step::Key,
             State::Off | State::Downloading | State::NeedsKey | State::Starting => Step::Preparing,
             State::BadKey => Step::Key,
-            State::Pairing => Step::Pair,
+            State::Pairing if self.song => Step::Pair,
+            State::Pairing => Step::Play,
             State::NoDownload | State::Offline | State::Failed => Step::Broken,
             State::Ready => Step::Done,
         }
+    }
+    /// Looks for a copied key when the listener comes back from the page.
+    fn look(&mut self, focused: bool) {
+        let back = focused && !self.here;
+        self.here = focused;
+        if back && self.page_opened {
+            // Another program can hold the clipboard for a while.
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || tx.send(key_copied()));
+            self.looking = Some(rx);
+        }
+        if let Some(found) = self.looking.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.copied = found;
+            self.looking = None;
+        }
+    }
+    /// A minimized window draws no frame that would tell.
+    pub fn away(&mut self) {
+        self.here = false;
+    }
+    /// Follows what the listener's other devices play.
+    fn listen(&mut self, playing: bool, dj: bool) {
+        let dj = playing && dj;
+        let song = playing && !dj;
+        // Only what changes counts: after that, the listener's word does.
+        if dj && !self.dj {
+            // Spotify's app offers no other device while its DJ plays.
+            self.song = false;
+        } else if song && !self.heard {
+            self.song = true;
+        }
+        self.dj = dj;
+        self.heard = song;
+    }
+}
+
+/// Says only whether it is there. It is read when the listener chooses it.
+fn key_copied() -> Option<bool> {
+    let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+    looks_like_key(&text.unwrap_or_default())
+}
+/// Stricter than what may be pasted: nobody has said that this is a key. What
+/// could still be one gets no answer, as Spotify may change how they look.
+fn looks_like_key(text: &str) -> Option<bool> {
+    let Some(key) = soloist::plausible_key(text) else {
+        return Some(false);
+    };
+    let clear = (24..=128).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.+/=".contains(&b))
+        && key.bytes().any(|b| b.is_ascii_digit())
+        && key.bytes().any(|b| b.is_ascii_alphabetic());
+    clear.then_some(true)
+}
+
+/// Whether the guide opens by itself, and then whether it has to say why.
+fn greets(e: &mut Extras, has_key: bool) -> Option<bool> {
+    let on = e.soloist == Some(true);
+    if on && !has_key {
+        // Versions up to 0.2.6 let them leave before it could play.
+        e.player_settled = false;
+    }
+    (!(on && e.player_settled)).then_some(!on && e.player_settled)
+}
+
+impl Extras {
+    /// Soloist plays from now on, and the guide stays until it does.
+    pub fn adopt_soloist(&mut self) {
+        if self.soloist != Some(true) {
+            self.soloist = Some(true);
+            self.player_settled = false;
+        }
+        // It is controlled through Connect.
+        self.no_connect = false;
     }
 }
 
@@ -109,32 +199,17 @@ impl Desk {
         }
     }
 
-    pub fn guide_tick(&mut self, ctx: &mut Context) {
+    pub fn guide_tick(&mut self) {
         if !soloist::SUPPORTED {
             return;
         }
         if !self.v.guide.started {
             self.v.guide.started = true;
-            if !self.extra.player_settled && !cfg!(test) {
+            if let Some(moved) = greets(&mut self.extra, soloist::configured()).filter(|_| !cfg!(test)) {
                 self.v.guide.open = true;
+                self.v.guide.moved = moved;
                 self.v.guide.key_sent = soloist::configured();
                 self.v.guide.desktop = has_desktop_app();
-                if !self.hosted() {
-                    self.v.guide.probe = Some((Instant::now(), self.player.check_access()));
-                }
-            }
-        }
-        if let Some((at, answer)) = &self.v.guide.probe {
-            ctx.request_repaint_after(Duration::from_millis(100));
-            let answer = match answer.try_recv() {
-                Ok(answer) => answer,
-                Err(mpsc::TryRecvError::Empty) if at.elapsed() < PATIENCE => return,
-                Err(_) => None,
-            };
-            self.v.guide.probe = None;
-            if answer == Some(true) {
-                self.settle_player();
-                self.v.guide.open = false;
             }
         }
         if self.hosted() && self.v.soloist.state == State::Ready {
@@ -159,32 +234,39 @@ impl Desk {
         }
         background(ctx, g, 0x1fa39b);
         let state = self.v.soloist.state;
+        if let Some(c) = self.v.connect.cluster.as_ref().filter(|_| state == State::Pairing) {
+            let playing = c.player.is_active_playing() && c.active_is_remote(&self.extra.connect_id);
+            self.v.guide.listen(playing, c.player.context_uri == flywave_core::dj::URI);
+        }
         let step = self.v.guide.step(self.hosted(), state);
+        if step == Step::Key {
+            self.v.guide.look(ctx.input.focused);
+            if self.v.guide.looking.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
         if !matches!(step, Step::Checking | Step::Preparing | Step::Done) {
             self.v.guide.guided = true;
         }
         let message = self.soloist_message();
-        let act = draw(ctx, &mut self.v.guide, step, state, message);
+        // There is nothing behind it until Soloist has played here once.
+        let closes = self.hosted() && self.extra.player_settled;
+        let act = draw(ctx, &mut self.v.guide, step, state, message, closes);
         match act {
-            Some(Act::Later) => {
-                self.settle_player();
-                self.v.guide.open = false;
-            }
+            Some(Act::SignOut) => self.popup(ctx, menus::Menu::Logout),
             Some(Act::GetKey) => {
                 self.v.guide.page_opened = true;
+                self.v.guide.copied = None;
                 ctx.host_commands
                     .push(rust_glass::context::HostCommand::OpenUrl(
                         soloist::KEY_PAGE.into(),
                     ));
                 // Downloads while the listener creates the key.
-                if !self.hosted() {
-                    self.set_soloist(true);
-                }
+                self.use_soloist();
             }
             Some(Act::PasteKey) => {
-                if !self.hosted() {
-                    self.set_soloist(true);
-                }
+                self.use_soloist();
+                self.v.guide.copied = None;
                 if self.paste_soloist_key(ctx) {
                     self.v.guide.key_sent = true;
                 }
@@ -192,10 +274,18 @@ impl Desk {
             Some(Act::OpenSpotify) => {
                 let _ = std::process::Command::new("explorer").arg(PLAYLIST).spawn();
             }
+            Some(Act::Playing) => self.v.guide.song = true,
+            Some(Act::ShowCode) => self.v.guide.song = false,
             Some(Act::Retry) => self.soloist.retry(),
-            Some(Act::Finish) => self.v.guide.open = false,
+            Some(Act::Close | Act::Finish) => self.v.guide.open = false,
             None => {}
         }
+        self.menu(ctx);
+        // The button for a new version is in the app, which cannot be reached.
+        if self.updater.offered().is_some() && !std::mem::replace(&mut self.v.guide.offered, true) {
+            self.updater.open(ctx.time);
+        }
+        self.updater.show(ctx, self.extra.reduce);
         true
     }
 }
@@ -206,7 +296,12 @@ fn draw(
     step: Step,
     state: State,
     message: &str,
+    closes: bool,
 ) -> Option<Act> {
+    let (leave, left) = match closes {
+        true => (tr("Close"), Act::Close),
+        false => (tr("Sign out"), Act::SignOut),
+    };
     let t = if ctx.theme.reduce_motion {
         1.
     } else {
@@ -232,12 +327,25 @@ fn draw(
         let foot = a.height() - 58.;
         let (title, subtitle) = match step {
             Step::Checking => (tr("Fly Wave"), tr("Getting your music ready…")),
-            Step::Key => (tr("Turn on your music"), tr("Step 1 of 3  ·  Your free Spotify key")),
+            Step::Key => (
+                match guide.copied {
+                    Some(true) => tr("We’ve got your key"),
+                    _ => tr("Turn on your music"),
+                },
+                tr("Step 1 of 3  ·  Your free Spotify key"),
+            ),
             Step::Preparing => (
                 tr("Setting up the player"),
                 tr("Step 2 of 3  ·  Nothing to do here"),
             ),
-            Step::Pair => (tr("Connect your Spotify"), tr("Step 3 of 3  ·  Phone on this same Wi-Fi")),
+            Step::Play => (
+                tr("Play a song on your phone"),
+                tr("Step 3 of 3  ·  Phone on this same Wi-Fi"),
+            ),
+            Step::Pair => (
+                tr("Now choose Fly Wave"),
+                tr("Step 3 of 3  ·  Phone on this same Wi-Fi"),
+            ),
             Step::Broken => (tr("The player isn’t ready"), tr("Your music needs one more try")),
             Step::Done => (tr("All set"), tr("Fly Wave now plays on its own")),
         };
@@ -247,7 +355,7 @@ fn draw(
             Step::Checking | Step::Broken => 0,
             Step::Key => 1,
             Step::Preparing => 2,
-            Step::Pair | Step::Done => 3,
+            Step::Play | Step::Pair | Step::Done => 3,
         };
         if reached > 0 {
             for i in 0..3 {
@@ -259,7 +367,12 @@ fn draw(
         // Between the header and the buttons.
         let body = sub(a, 0., 158., w, foot - 158. - 14.);
         let secondary = sub(a, 0., foot, 150., 58.);
-        let primary = sub(a, 162., foot, w - 162., 58.);
+        // An account that cannot play stays at the last step.
+        let leaves = closes || matches!(step, Step::Play | Step::Pair | Step::Broken);
+        let primary = match leaves {
+            true => sub(a, 162., foot, w - 162., 58.),
+            false => sub(a, 0., foot, w, 58.),
+        };
         match step {
             Step::Checking | Step::Preparing => {
                 let c = body.center();
@@ -269,49 +382,61 @@ fn draw(
                 if step == Step::Preparing {
                     let line = Rect::from_center_size(c + vec2(0., 20.), vec2(w, 28.));
                     center(ui, line, message, 15., Weight::Medium, WHITE);
-                    if update_secondary(ui, secondary, tr("Not now")) {
-                        act = Some(Act::Later);
+                    if leaves && update_secondary(ui, secondary, leave) {
+                        act = Some(left);
                     }
                 }
                 ui.ctx.request_repaint_after(Duration::from_millis(100));
             }
             Step::Key => {
-                let lines = [
-                    tr("Create your key on Spotify’s page. It’s free and takes a minute."),
-                    tr("Copy the key."),
-                    tr("Come back here and press Paste key."),
-                ];
-                let gap = ((body.height() - 34.) / 3.).min(58.);
-                for (i, line) in lines.into_iter().enumerate() {
-                    let slot = sub(body, w * 0.07, gap * i as f32, w * 0.86, gap);
-                    // The next thing to do stands out.
-                    let next = if guide.page_opened { i > 0 } else { i == 0 };
-                    numbered(ui, slot, i + 1, line, next);
+                let found = guide.copied == Some(true);
+                if found {
+                    tick(ui, body.center() - vec2(0., 34.));
+                } else {
+                    let labels = [
+                        tr("Press “Generate API Key”. If it asks you to accept something, accept."),
+                        tr("Press “Copy”. Already had a key? Start here."),
+                    ];
+                    for (i, line) in labels.into_iter().enumerate() {
+                        let (picture, words) = column(body, 2, i, 40.);
+                        key_page(ui, picture, i == 1);
+                        numbered(ui, words, i + 1, line);
+                    }
                 }
                 let note = sub(body, 0., body.height() - 28., w, 26.);
-                if state == State::BadKey {
+                if state == State::BadKey && !found {
                     let text = tr("Spotify didn’t accept that key. Create a new one and try again.");
                     center(ui, note, text, 14., Weight::Semibold, PINK);
                 } else {
-                    let text = tr("Needs Spotify Premium. Your key stays on this computer.");
-                    center(ui, note, text, 13.5, Weight::Regular, MUTED);
+                    let (text, color) = match guide.copied {
+                        Some(true) => (tr("You copied it on Spotify’s page. It stays on this computer."), WHITE),
+                        Some(false) => (
+                            tr("We can’t see your key yet. Press “Copy” on the page and come back."),
+                            accent_color(),
+                        ),
+                        None if guide.page_opened => {
+                            (tr("When you’ve copied it, come back here and press “Paste key”."), WHITE)
+                        }
+                        None if guide.moved => (
+                            tr("Fly Wave now plays with Spotify’s own player. You set it up only once."),
+                            MUTED,
+                        ),
+                        None => (tr("Needs Spotify Premium. Sign in there with this same account."), MUTED),
+                    };
+                    center(ui, note, text, 14., Weight::Medium, color);
                 }
-                if update_secondary(ui, secondary, tr("Not now")) {
-                    act = Some(Act::Later);
+                if leaves && update_secondary(ui, secondary, leave) {
+                    act = Some(left);
                 }
-                let half = (primary.width() - 12.) * 0.5;
-                let get = sub(primary, 0., 0., half, 58.);
-                let paste = sub(primary, half + 12., 0., half, 58.);
                 let (get, paste) = if guide.page_opened {
+                    let (get, paste) = halves(primary);
+                    let label = if found { tr("Use this key") } else { tr("Paste key") };
                     (
-                        ui.in_rect("get", get, |ui| update_secondary(ui, get, tr("Get your key"))),
-                        update_primary(ui, paste, tr("Paste key"), false, 0., false),
+                        ui.in_rect("get", get, |ui| update_secondary(ui, get, tr("Open the page again"))),
+                        update_primary(ui, paste, label, false, 0., false),
                     )
                 } else {
-                    (
-                        update_primary(ui, get, tr("Get your key"), false, 0., false),
-                        ui.in_rect("paste", paste, |ui| update_secondary(ui, paste, tr("Paste key"))),
-                    )
+                    (update_primary(ui, primary, tr("Open Spotify’s page"), false, 0., false), false)
                 };
                 if get {
                     act = Some(Act::GetKey);
@@ -320,45 +445,69 @@ fn draw(
                     act = Some(Act::PasteKey);
                 }
             }
-            Step::Pair => {
-                let column = (w - 32.) / 3.;
-                let tall = (body.height() - 64.).min(column).min(196.);
+            Step::Play => {
+                let side = body.height().min(w * 0.4);
+                qr(ui, sub(body, 0., (body.height() - side) * 0.5, side, side));
+                let words = sub(body, side + 28., 0., w - side - 28., body.height());
                 let lines = [
-                    tr("Scan it and play a song (not the DJ)"),
-                    tr("Tap this icon"),
-                    tr("Choose “Fly Wave”"),
+                    tr("Point your phone’s camera at this code."),
+                    tr("Press play on any song in Spotify."),
                 ];
+                let gap = (words.height() * 0.32).min(74.);
+                let top = (words.height() - gap * 2. - 30.) * 0.5;
                 for (i, line) in lines.into_iter().enumerate() {
-                    let slot = sub(body, (column + 16.) * i as f32, 0., column, body.height());
-                    let picture = sub(slot, 0., 0., column, tall);
-                    match i {
-                        0 => qr(ui, sub(picture, (column - tall) * 0.5, 0., tall, tall)),
-                        1 => phone_player(ui, picture),
-                        _ => phone_devices(ui, picture),
-                    }
-                    numbered(ui, sub(slot, 0., tall + 14., column, 34.), i + 1, line, true);
+                    numbered(ui, sub(words, 0., top + gap * i as f32, words.width(), gap), i + 1, line);
                 }
-                if update_secondary(ui, secondary, tr("Not now")) {
-                    act = Some(Act::Later);
+                let state = sub(words, 0., top + gap * 2., words.width(), 40.);
+                if guide.dj {
+                    let text = tr("That’s the DJ. Play a normal song.");
+                    center(ui, state, text, 15., Weight::Semibold, PINK);
+                } else {
+                    waiting(ui, state, tr("Waiting for the music…"));
                 }
-                let wait = if guide.desktop {
-                    let half = (primary.width() - 12.) * 0.5;
+                if update_secondary(ui, secondary, leave) {
+                    act = Some(left);
+                }
+                let playing = if guide.desktop {
+                    let (here, playing) = halves(primary);
                     let label = tr("Use Spotify on this PC");
-                    let slot = sub(primary, half + 12., 0., half, 58.);
-                    if update_primary(ui, slot, label, false, 0., false) {
+                    if ui.in_rect("here", here, |ui| update_secondary(ui, here, label)) {
                         act = Some(Act::OpenSpotify);
                     }
-                    sub(primary, 0., 0., half, 58.)
+                    playing
                 } else {
                     primary
                 };
-                waiting(ui, wait, waited);
+                // It moves on by itself; this is for when Spotify says nothing.
+                if update_primary(ui, playing, tr("It’s already playing"), false, 0., false) {
+                    act = Some(Act::Playing);
+                }
+                ui.ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Step::Pair => {
+                let lines = [tr("Tap this icon"), tr("Choose “Fly Wave”")];
+                for (i, line) in lines.into_iter().enumerate() {
+                    let (picture, words) = column(body, 2, i, 8.);
+                    match i {
+                        0 => phone_player(ui, picture),
+                        _ => phone_devices(ui, picture),
+                    }
+                    numbered(ui, words, i + 1, line);
+                }
+                if update_secondary(ui, secondary, leave) {
+                    act = Some(left);
+                }
+                let code = sub(primary, primary.width() - 170., 0., 170., 58.);
+                if ui.in_rect("code", code, |ui| update_secondary(ui, code, tr("Show the code"))) {
+                    act = Some(Act::ShowCode);
+                }
+                waiting(ui, sub(primary, 0., 0., primary.width() - 182., 58.), help(waited));
                 ui.ctx.request_repaint_after(Duration::from_millis(100));
             }
             Step::Broken => {
                 center(ui, body, message, 15., Weight::Medium, WHITE);
-                if update_secondary(ui, secondary, tr("Not now")) {
-                    act = Some(Act::Later);
+                if update_secondary(ui, secondary, leave) {
+                    act = Some(left);
                 }
                 if update_primary(ui, primary, tr("Try again"), false, 0., false) {
                     act = Some(Act::Retry);
@@ -366,9 +515,7 @@ fn draw(
             }
             Step::Done => {
                 let c = body.center() - vec2(0., 24.);
-                let disc = Rect::from_center_size(c, vec2(64., 64.));
-                ui.painter().fill(disc, Corner::Capsule, accent_color().fade(0.16));
-                ui.painter().icon(c, 34., Icon::Check, accent_color());
+                tick(ui, c);
                 center(
                     ui,
                     Rect::from_center_size(c + vec2(0., 62.), vec2(w, 28.)),
@@ -387,12 +534,31 @@ fn draw(
     act
 }
 
-fn numbered(ui: &mut Ui, a: Rect, n: usize, line: &str, bright: bool) {
-    let color = if bright { text_color() } else { muted_color() };
+/// One of `n` pictures side by side, and the line below it. `under` stays free.
+fn column(body: Rect, n: usize, i: usize, under: f32) -> (Rect, Rect) {
+    let w = (body.width() - 16. * (n - 1) as f32) / n as f32;
+    let tall = (body.height() - 44. - under).min(196.);
+    let slot = sub(body, (w + 16.) * i as f32, 0., w, body.height());
+    (sub(slot, 0., 0., w, tall), sub(slot, 0., tall + 12., w, 34.))
+}
+
+fn halves(a: Rect) -> (Rect, Rect) {
+    let half = (a.width() - 12.) * 0.5;
+    (sub(a, 0., 0., half, a.height()), sub(a, half + 12., 0., half, a.height()))
+}
+
+fn tick(ui: &mut Ui, c: Vec2) {
+    let disc = Rect::from_center_size(c, vec2(64., 64.));
+    ui.painter().fill(disc, Corner::Capsule, accent_color().fade(0.16));
+    ui.painter().icon(c, 34., Icon::Check, accent_color());
+}
+
+fn numbered(ui: &mut Ui, a: Rect, n: usize, line: &str) {
+    let color = text_color();
     let style = TextStyle::new(15.5).weight(Weight::Medium).wrap(a.width() - 46.);
     let height = ui.layout_text(line, &style).size.y;
     let badge = sub(a, 0., 0., 30., 30.);
-    ui.painter().fill(badge, Corner::Capsule, accent_color().fade(if bright { 0.2 } else { 0.1 }));
+    ui.painter().fill(badge, Corner::Capsule, accent_color().fade(0.2));
     let digit = n.to_string();
     center(ui, badge, &digit, 14., Weight::Bold, accent_color());
     // One line sits level with the number; two start a little above it.
@@ -402,8 +568,8 @@ fn numbered(ui: &mut Ui, a: Rect, n: usize, line: &str, bright: bool) {
     });
 }
 
-fn waiting(ui: &mut Ui, a: Rect, waited: f64) {
-    let line = if waited < HELP_AFTER {
+fn help(waited: f64) -> &'static str {
+    if waited < HELP_AFTER {
         tr("Waiting for Spotify…")
     } else {
         match ((waited - HELP_AFTER) / HELP_TURN) as usize % 3 {
@@ -413,7 +579,10 @@ fn waiting(ui: &mut Ui, a: Rect, waited: f64) {
             1 => tr("Still the same? Close Spotify on your phone and open it again."),
             _ => tr("Not in the list? Allow the local network for Spotify and Fly Wave."),
         }
-    };
+    }
+}
+
+fn waiting(ui: &mut Ui, a: Rect, line: &str) {
     let style = TextStyle::new(13.5).weight(Weight::Medium).wrap(a.width() - 44.);
     let size = ui.layout_text(line, &style).size;
     let left = a.left() + ((a.width() - size.x - 34.) * 0.5).max(0.);
@@ -424,6 +593,45 @@ fn waiting(ui: &mut Ui, a: Rect, waited: f64) {
     let text = rect(left + 34., a.center().y - size.y * 0.5, size.x + 2., size.y + 2.);
     ui.in_rect("wait-text", text, |ui| {
         ui.styled_text(line, style, muted_color());
+    });
+}
+
+/// Spotify's page for keys, as it looks before there is one or after.
+fn key_page(ui: &mut Ui, a: Rect, there: bool) {
+    let ink = Color::hex(0x121212);
+    let faint = Color::hex(0xc9cdce);
+    let middle = a.center().y;
+    ui.painter().fill(a, 14., Color::white(1.));
+    text(ui, sub(a, 18., 12., a.width() - 36., 22.), "Your API key", 14., Weight::Bold, ink);
+    let row = (middle + 12.).min(a.bottom() - 34.);
+    if there {
+        let field = rect(a.left() + 18., row - 20., a.width() - 36., 40.);
+        let copy = rect(field.right() - 76., field.top() + 4., 72., 32.);
+        let mut p = ui.painter();
+        p.stroke(field, 8., 1.2, faint);
+        let mut x = field.left() + 14.;
+        while x < copy.left() - 14. {
+            p.fill(Rect::from_center_size(vec2(x, row), vec2(5., 5.)), Corner::Capsule, faint);
+            x += 11.;
+        }
+        p.fill(copy, 8., accent_color().fade(0.3));
+        p.stroke(copy, 8., 2.5, Color::hex(0x0f9d92));
+        center_on_page(ui, copy, "Copy", ink);
+    } else {
+        let button = Rect::from_center_size(vec2(a.center().x, row), vec2(176., 40.));
+        let mut p = ui.painter();
+        p.stroke(button.expand(5.), Corner::Capsule, 2.5, Color::hex(0x0f9d92));
+        p.fill(button, Corner::Capsule, Color::hex(0x4312f0));
+        center_on_page(ui, button, GENERATE, Color::white(1.));
+    }
+}
+/// The page keeps its colors, whatever the theme does to the app's words.
+fn center_on_page(ui: &mut Ui, a: Rect, line: &str, color: Color) {
+    let style = TextStyle::new(14.).weight(Weight::Bold);
+    let size = ui.layout_text(line, &style).size;
+    let at = a.center() - size * 0.5;
+    ui.in_rect(("page", line), rect(at.x, at.y, size.x + 2., size.y + 2.), |ui| {
+        ui.styled_text(line, style, color);
     });
 }
 
@@ -573,48 +781,116 @@ mod tests {
             assert_eq!(g.step(true, state), Step::Preparing);
         }
         assert_eq!(g.step(true, State::BadKey), Step::Key);
-        assert_eq!(g.step(true, State::Pairing), Step::Pair);
+        assert_eq!(g.step(true, State::Pairing), Step::Play);
         assert_eq!(g.step(true, State::NoDownload), Step::Broken);
         // Without a network nobody is sent to create another key.
         assert_eq!(g.step(true, State::Offline), Step::Broken);
         assert_eq!(g.step(true, State::Ready), Step::Done);
     }
 
-    /// An account that Spotify refuses goes to the first step; one that can
-    /// play goes straight into the app.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "uses a signed-in account and a GPU"]
-    async fn live_guide_checks_the_account() {
-        struct Live(Desk, ImageId);
-        impl App for Live {
-            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-                self.0.tick(ctx);
-                self.0.shell(ctx, self.1);
-            }
+    /// The last step follows the listener's phone.
+    #[test]
+    fn the_phone_moves_the_guide_on() {
+        let mut g = Guide::default();
+        let step = |g: &Guide| g.step(true, State::Pairing);
+        g.listen(false, false);
+        assert_eq!(step(&g), Step::Play);
+        // Spotify's app offers no other device while its DJ plays.
+        g.listen(true, true);
+        assert!(step(&g) == Step::Play && g.dj);
+        // What Spotify says can be old, so the listener can still go on.
+        g.song = true;
+        g.listen(true, true);
+        assert_eq!(step(&g), Step::Pair);
+        g.listen(false, false);
+        g.listen(true, true);
+        assert_eq!(step(&g), Step::Play);
+        g.listen(true, false);
+        assert!(step(&g) == Step::Pair && !g.dj);
+        // A pause changes nothing, and the code can be looked at again.
+        g.listen(false, false);
+        assert_eq!(step(&g), Step::Pair);
+        g.listen(true, false);
+        g.song = false;
+        g.listen(true, false);
+        assert_eq!(step(&g), Step::Play);
+        // Whoever is not heard by Spotify goes on by hand.
+        g.song = true;
+        g.listen(false, false);
+        assert_eq!(step(&g), Step::Pair);
+    }
+
+    #[test]
+    fn only_what_looks_like_a_key_is_offered() {
+        let key = "a1B2c3D4e5F6a7B8c9D0e1F2a3B4c5D6e7F8g";
+        assert_eq!(looks_like_key(&format!(" {key}\n")), Some(true));
+        // Nobody is told that their key is not there when it could be one.
+        assert_eq!(looks_like_key(&format!("v2:{key}")), None);
+        for none in ["", "una frase con 24 letras o mas y espacios"] {
+            assert_eq!(looks_like_key(none), Some(false), "{none}");
         }
-        let mut host = rust_glass::headless::Headless::new(1100, 760, 1.).unwrap();
-        host.ctx.theme.dark = true;
-        let session = AuthSession::from_default().await.ok().expect("session");
-        let mut d = Desk::open_session(session, false);
-        d.extra.soloist = None;
-        d.v.guide = Guide {
-            started: true,
-            open: true,
-            probe: Some((Instant::now(), d.player.check_access())),
+        for other in [
+            "",
+            "hunter2hunter2",
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "una frase con 24 letras o mas y espacios",
+            "abcdefghijklmnopqrstuvwxyzabcdefghijk",
+            "alguien.con.correo.largo1@example.com",
+            r"C:\Users\alguien\Documents\archivo12.txt",
+        ] {
+            assert_ne!(looks_like_key(other), Some(true), "{other}");
+        }
+    }
+
+    /// The page is looked for a key only after it was opened, and once per
+    /// return to the window.
+    #[test]
+    fn the_key_is_looked_for_on_the_way_back() {
+        let mut g = Guide::default();
+        g.look(true);
+        g.look(false);
+        g.look(true);
+        assert!(g.looking.is_none() && g.copied.is_none(), "nobody opened the page");
+        g.page_opened = true;
+        g.look(true);
+        assert!(g.looking.is_none(), "the listener is still here");
+        // What the thread says, without reading this computer's clipboard.
+        let (tx, rx) = mpsc::channel();
+        g.looking = Some(rx);
+        g.look(true);
+        assert_eq!(g.copied, None);
+        tx.send(Some(true)).unwrap();
+        g.look(true);
+        assert!(g.copied == Some(true) && g.looking.is_none());
+        g.away();
+        g.look(true);
+        assert!(g.looking.is_some(), "back from the taskbar");
+    }
+
+    /// Who already plays with Soloist sees nothing new; the rest need it, and
+    /// who played without it is told why.
+    #[test]
+    fn the_guide_opens_for_those_who_need_it() {
+        let who = |soloist, player_settled| Extras {
+            soloist,
+            player_settled,
             ..Default::default()
         };
-        let mut app = Live(d, glow(&mut host.ctx));
-        let start = Instant::now();
-        while app.0.v.guide.probe.is_some() {
-            host.step(&mut app, 0.05, &[]);
-            assert!(start.elapsed() < PATIENCE * 2);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        host.step(&mut app, 0.05, &[]);
-        let open = app.0.v.guide.open;
-        eprintln!("after {:?}: guide open = {open}", start.elapsed());
-        assert!(start.elapsed() < PATIENCE, "no clear answer");
-        assert_eq!(open, !app.0.extra.player_settled);
+        assert_eq!(greets(&mut who(Some(true), true), true), None);
+        assert_eq!(greets(&mut who(None, true), false), Some(true));
+        assert_eq!(greets(&mut who(Some(false), true), false), Some(true));
+        assert_eq!(greets(&mut who(None, false), false), Some(false));
+        // Left without a key: it opens, and there is no app to close it to.
+        let mut e = who(Some(true), true);
+        assert_eq!((greets(&mut e, false), e.player_settled), (Some(false), false));
+        // It has a key but was off: on without a word, and then it only waits.
+        let mut e = who(Some(false), true);
+        e.adopt_soloist();
+        assert_eq!((e.soloist, greets(&mut e, true)), (Some(true), Some(false)));
+        // Once it plays, starting again changes nothing.
+        e.player_settled = true;
+        e.adopt_soloist();
+        assert_eq!(greets(&mut e, true), None);
     }
 
     #[test]
@@ -625,8 +901,9 @@ mod tests {
         impl App for Screen {
             fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
                 background(ctx, self.3, 0x1fa39b);
-                let act = draw(ctx, &mut self.0, self.1, self.2, tr("Downloading Spotify’s player…"));
-                self.4 = self.4.or(act);
+                let closes = self.2 == State::BadKey;
+                let act = draw(ctx, &mut self.0, self.1, self.2, tr("Downloading Spotify’s player…"), closes);
+                self.4 = act.or(self.4);
             }
         }
         for (w, h) in [(760, 540), (1340, 844)] {
@@ -638,17 +915,35 @@ mod tests {
                 i18n::set(language);
                 let shots = [
                     ("clave", Step::Key, State::NeedsKey, false, 0.8),
+                    ("cambio", Step::Key, State::NeedsKey, false, 0.8),
+                    ("abierta", Step::Key, State::NeedsKey, true, 0.8),
+                    ("sin-clave", Step::Key, State::NeedsKey, true, 0.8),
+                    ("encontrada", Step::Key, State::NeedsKey, true, 0.8),
                     ("pegar", Step::Key, State::BadKey, true, 0.8),
+                    ("otra-clave", Step::Key, State::BadKey, true, 0.8),
                     ("preparar", Step::Preparing, State::Downloading, true, 0.8),
                     ("vincular", Step::Pair, State::Pairing, true, 0.8),
                     ("ayuda", Step::Pair, State::Pairing, true, 9.),
                     ("ayuda2", Step::Pair, State::Pairing, true, 18.),
                     ("ayuda3", Step::Pair, State::Pairing, true, 27.),
-                    ("sin-app", Step::Pair, State::Pairing, false, 0.8),
+                    ("cancion", Step::Play, State::Pairing, true, 0.8),
+                    ("dj", Step::Play, State::Pairing, true, 0.8),
+                    ("sin-app", Step::Play, State::Pairing, false, 0.8),
                     ("listo", Step::Done, State::Ready, true, 0.8),
                 ];
                 for (name, step, state, flag, wait) in shots {
-                    let guide = Guide { page_opened: flag, desktop: flag, ..Default::default() };
+                    let guide = Guide {
+                        page_opened: flag,
+                        desktop: flag,
+                        moved: name == "cambio",
+                        dj: name == "dj",
+                        copied: match name {
+                            "encontrada" | "otra-clave" => Some(true),
+                            "sin-clave" => Some(false),
+                            _ => None,
+                        },
+                        ..Default::default()
+                    };
                     let mut app = Screen(guide, step, state, glow, None);
                     host.step(&mut app, 0.02, &[E::Focus(true)]);
                     host.settle(&mut app, 0.8);
@@ -665,14 +960,29 @@ mod tests {
                     }
                     // The button on the right of the footer.
                     let foot = h as f32 * 0.5 + 8. + (h as f32 - 64.).clamp(470., 560.) * 0.5 - 58.;
-                    let x = w as f32 * 0.5 + 200.;
+                    let x = w as f32 * 0.5 + 260.;
                     host.step(&mut app, 0.04, &[E::PointerMoved(vec2(x, foot))]);
                     host.step(&mut app, 0.04, &[E::PointerDown]);
                     host.step(&mut app, 0.04, &[E::PointerUp]);
                     let expected = match (step, flag) {
-                        (Step::Key, _) => Some(Act::PasteKey),
-                        (Step::Pair, true) => Some(Act::OpenSpotify),
+                        (Step::Key, true) => Some(Act::PasteKey),
+                        (Step::Key, false) => Some(Act::GetKey),
+                        (Step::Play, _) => Some(Act::Playing),
+                        (Step::Pair, _) => Some(Act::ShowCode),
                         (Step::Done, _) => Some(Act::Finish),
+                        _ => None,
+                    };
+                    assert_eq!(app.4, expected, "{name}");
+                    // And the one on the left.
+                    let x = w as f32 * 0.5 - (w as f32 - 60.).clamp(640., 780.) * 0.5 + 90.;
+                    host.step(&mut app, 0.04, &[E::PointerMoved(vec2(x, foot))]);
+                    host.step(&mut app, 0.04, &[E::PointerDown]);
+                    host.step(&mut app, 0.04, &[E::PointerUp]);
+                    let expected = match (step, state) {
+                        (Step::Done, _) => Some(Act::Finish),
+                        (_, State::BadKey) => Some(Act::Close),
+                        (Step::Key, _) => Some(Act::GetKey),
+                        (Step::Play | Step::Pair, _) => Some(Act::SignOut),
                         _ => None,
                     };
                     assert_eq!(app.4, expected, "{name}");

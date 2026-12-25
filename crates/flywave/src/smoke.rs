@@ -180,7 +180,7 @@ async fn live_profile_and_sign_out_dialog() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "uses a signed-in session with liked songs, Premium and a GPU"]
+#[ignore = "uses a signed-in session with liked songs and a GPU"]
 async fn live_memory_navigation() {
     async fn settle(host: &mut Headless, app: &mut Demo) {
         let start = Instant::now();
@@ -202,8 +202,6 @@ async fn live_memory_navigation() {
     host.ctx.theme.dark = true;
     let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
     desk.extra.canvas = true;
-    desk.player.set_auto_advance(false);
-    desk.player.set_volume(0.);
     let mut app = Demo(desk, glow(&mut host.ctx));
     settle(&mut host, &mut app).await;
     eprintln!("home ready");
@@ -221,15 +219,6 @@ async fn live_memory_navigation() {
         .unwrap()
         .uri
         .clone();
-    let songs = tracks.iter().take(3).cloned().collect::<Vec<_>>();
-    assert!(!songs.is_empty());
-    for (i, song) in songs.into_iter().enumerate() {
-        eprintln!("track {i}");
-        app.0.player.play_track(song);
-        settle(&mut host, &mut app).await;
-        assert!(app.0.audio.is_playing() && app.0.audio.position_ms > 200);
-        assert!(app.0.movie.frames.is_empty());
-    }
     for (label, route) in [
         ("liked", liked),
         ("album", Route::item(&album)),
@@ -272,8 +261,6 @@ async fn live_memory_navigation() {
     settle(&mut host, &mut app).await;
     assert!(frame.upgrade().is_none());
     assert!(app.0.movie.frames.is_empty() && !app.0.movie.busy());
-    app.0.player.stop();
-    settle(&mut host, &mut app).await;
     eprintln!("idle");
     tokio::time::sleep(Duration::from_secs(2)).await;
 }
@@ -349,7 +336,7 @@ async fn live_dj_sets() {
             host.settle(&mut app, 0.5);
             shot(&host, "dj-habla.png");
         }
-        app.0.dj_skip_speech(&mut host.ctx);
+        app.0.dj_skip_speech();
         until(&mut host, &mut app, "songs for Soloist", |d| d.v.starting.is_some()).await;
         let command = app.0.v.starting.clone().unwrap().command.expect("a command");
         let songs: Vec<String> = command["context"]["pages"][0]["tracks"].as_array().unwrap().iter()
@@ -367,15 +354,16 @@ async fn live_dj_sets() {
     app.0.dj_intro_stop();
 }
 
+/// The DJ's panel by mouse and keyboard. Nothing is sent: there is no account.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "uses a signed-in Premium account, audio output and a GPU; sends a DJ request"]
-async fn live_ui_dj() {
+#[ignore = "needs a GPU and the demo session"]
+async fn dj_panel_clicks() {
     let mut host = Headless::new(1100, 760, 1.).unwrap();
     host.ctx.theme.dark = true;
-    let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
-    desk.player.set_volume(0.);
-    desk.extra.skip_dj_speech = false;
-    desk.player.send(PlayerCommand::SkipDjSpeech(false));
+    let session = AuthSession::from_default().await.ok().expect("demo session");
+    let mut desk = Desk::open_session(session, false);
+    desk.extra.soloist = Some(true);
+    desk.extra.player_settled = true;
     let mut app = Demo(desk, glow(&mut host.ctx));
     fn preview(h: &Headless, name: &str) {
         let Ok(dir) = std::env::var("FLYWAVE_DJ_PREVIEW_DIR") else {
@@ -394,28 +382,6 @@ async fn live_ui_dj() {
     fn advance(h: &mut Headless, app: &mut Demo, secs: f64) {
         for _ in 0..(secs * 60.).round() as usize {
             h.step(app, 1.0 / 60., &[]);
-        }
-    }
-    async fn playing(h: &mut Headless, app: &mut Demo, voice: bool) {
-        let start = Instant::now();
-        loop {
-            h.step(app, 0.06, &[]);
-            let a = &app.0.audio;
-            assert!(a.error.is_none(), "audio output failed: {:?}", a.error);
-            if a.is_playing()
-                && a.position_ms > 200
-                && a.context_uri == flywave_core::dj::URI
-                && a.now_playing
-                    .as_ref()
-                    .is_some_and(|t| t.narration.is_some() == voice)
-            {
-                return;
-            }
-            assert!(
-                start.elapsed().as_secs() < 45,
-                "DJ playback timed out (voice={voice})"
-            );
-            tokio::time::sleep(Duration::from_millis(70)).await;
         }
     }
     host.step(&mut app, 0.03, &[E::Focus(true)]);
@@ -448,11 +414,7 @@ async fn live_ui_dj() {
     preview(&host, "thinking.png");
     advance(&mut host, &mut app, 0.35);
     preview(&host, "thinking2.png");
-    playing(&mut host, &mut app, true).await;
-    host.settle(&mut app, 0.4);
-    preview(&host, "speech.png");
-    click(&mut host, &mut app, 616., 521.);
-    playing(&mut host, &mut app, false).await;
+    app.0.dj.cancel();
     click(&mut host, &mut app, 953., 264.);
     assert!(!app.0.dj.open);
     advance(&mut host, &mut app, 0.12);
@@ -468,20 +430,9 @@ async fn live_ui_dj() {
     assert!(app.0.dj.waiting());
     advance(&mut host, &mut app, 0.27);
     preview(&host, "sending.png");
-    playing(&mut host, &mut app, true).await;
-    host.settle(&mut app, 0.4);
-    preview(&host, "reply.png");
-    click(&mut host, &mut app, 905., 265.);
-    assert!(app.0.extra.skip_dj_speech);
-    playing(&mut host, &mut app, false).await;
-    assert!(app
-        .0
-        .audio
-        .upcoming
-        .iter()
-        .all(|u| u.track.narration.is_none()));
+    app.0.dj.cancel();
     host.step(&mut app, 0.04, &[E::Key(Key::Escape)]);
-    assert!(!app.0.dj.open && app.0.audio.is_playing());
+    assert!(!app.0.dj.open);
     host.settle(&mut app, 0.5);
     click(&mut host, &mut app, 60., 699.);
     host.settle(&mut app, 0.6);
@@ -499,7 +450,6 @@ async fn live_ui_dj() {
     assert!(app.0.dj.waiting(), "Enter should submit the request");
     host.step(&mut app, 0.04, &[E::Key(Key::Escape)]);
     assert!(!app.0.dj.open);
-    app.0.player.stop()
 }
 
 // Run explicitly on a signed-in development machine. Never print server payloads.
@@ -694,12 +644,11 @@ async fn live_soloist() {
     let outside = std::env::var("FLYWAVE_SOLOIST_ID").ok();
     if let Some(id) = &outside {
         desk.extra.soloist = Some(true);
-        connect::hide(true);
         desk.connect.enable(true);
         std::thread::sleep(Duration::from_millis(300));
         desk.soloist.adopt(id, true);
     } else {
-        desk.set_soloist(true);
+        desk.use_soloist();
         desk.soloist.configure(soloist::Config { on: true, ..Default::default() });
     }
     let mut app = Demo(desk, glow(&mut host.ctx));
@@ -801,7 +750,7 @@ async fn live_soloist() {
     shot(&host, "soloist-dj.png");
     for _ in 0..3 {
         if app.0.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()) { break }
-        app.0.dj_skip_speech(&mut host.ctx);
+        app.0.dj_skip_speech();
         for _ in 0..40 {
             host.step(&mut app, 0.05, &[]);
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -880,7 +829,7 @@ async fn live_soloist() {
     until(&mut host, &mut app, "answer paused", 5, |d| d.audio.paused && d.dj.speaking()).await;
     app.0.toggle();
     until(&mut host, &mut app, "answer goes on", 5, |d| d.audio.is_playing() && d.dj.speaking()).await;
-    app.0.dj_skip_speech(&mut host.ctx);
+    app.0.dj_skip_speech();
     until(&mut host, &mut app, "second request", 40, |d| {
         d.playing_here() && d.v.starting.is_none() && d.audio.is_playing() && d.dj_hosted_list() && d.audio.upcoming.len() > 5
     }).await;
@@ -892,7 +841,7 @@ async fn live_soloist() {
     loop {
         app.0.hosted_tick(None);
         app.0.audio = app.0.current_audio();
-        app.0.dj_hosted_tick(None);
+        app.0.dj_tick(None);
         let d = &app.0;
         if d.playing_here() && d.v.starting.is_none() && d.audio.is_playing()
             && d.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && t.uri != end) { break }
@@ -924,7 +873,6 @@ async fn live_quiet_start() {
     let mut desk = Desk::open_session(session, false);
     let id = std::fs::read_to_string(user_data::data_dir().join("soloist/data/.device_id")).unwrap();
     desk.extra.soloist = Some(true);
-    connect::hide(true);
     desk.connect.enable(true);
     desk.soloist.adopt(id.trim(), false);
     let mut app = Demo(desk, glow(&mut host.ctx));

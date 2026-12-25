@@ -359,7 +359,7 @@ pub struct Extras {
     /// this computer has a key for it.
     #[serde(default)]
     pub soloist: Option<bool>,
-    /// Music can play here, or the listener left the first-run guide.
+    /// Music has been able to play here.
     #[serde(default)]
     pub player_settled: bool,
     /// The DJ's name for this account, from Spotify.
@@ -522,7 +522,6 @@ pub struct View {
     pub scanning: bool,
     pub rescan: bool,
     pub error_serial: u64,
-    pub empty_next_serial: u64,
     pub finished: u64,
     pub saved_at: f64,
     /// What the settings files hold, to notice changes.
@@ -597,7 +596,6 @@ pub struct View {
     pub connect_skipped: HashSet<String>,
     pub connect_fetch_at: f64,
     pub connect_remote: String,
-    pub connect_prefetched: String,
     pub connect_pending: Option<(String, f64)>,
     pub connect_volume: Option<RemoteVolume>,
     pub connect_active: Option<connect::DeviceView>,
@@ -735,8 +733,8 @@ pub fn may_be_offline(shown: &str) -> bool {
     shown == friendly("") || shown == tr("Request timed out. Try again.")
 }
 pub fn friendly(e: &str) -> &'static str {
-    if e.contains("audio key refused") {
-        tr("Spotify won’t let this app play songs on your account. Turn on Spotify’s player (Soloist) in Settings.")
+    if e == flywave_player::NEEDS_SOLOIST {
+        tr("Songs from Spotify need Spotify’s own player (Soloist).")
     } else if e.contains("http status 429") {
         tr("Spotify rate limit reached. Wait a minute and try again.")
     } else if e.contains("http status 403") {

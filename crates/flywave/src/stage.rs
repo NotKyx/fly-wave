@@ -1319,12 +1319,8 @@ impl Desk {
                                         tr("There is no active playback to transfer."),
                                     );
                                 } else {
-                                    let paused = if cluster.active_device_id == local_id && !self.hosted() {
-                                        self.local.paused || !self.local.is_playing()
-                                    } else {
-                                        cluster.player.is_paused
-                                            || !cluster.player.is_active_playing()
-                                    };
+                                    let paused = cluster.player.is_paused
+                                        || !cluster.player.is_active_playing();
                                     transfer = Some((
                                         cluster.active_device_id.clone(),
                                         dev.id.clone(),

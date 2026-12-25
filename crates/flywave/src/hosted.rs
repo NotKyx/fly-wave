@@ -375,7 +375,7 @@ pub fn narration(metadata: &HashMap<String, String>, uri: &str) -> bool {
 }
 
 impl Desk {
-    /// Whether this computer plays through Soloist instead of on its own.
+    /// Whether Soloist, which plays the songs from Spotify, is set up here.
     pub fn hosted(&self) -> bool {
         soloist::SUPPORTED && self.extra.soloist == Some(true)
     }
@@ -401,20 +401,31 @@ impl Desk {
     pub fn volume_here(&self) -> bool {
         self.remote_target().is_none() || self.playing_here()
     }
+    /// Whether the song has to wait for Soloist to be set up: then the guide
+    /// is there, or the reason where there is no Soloist.
+    pub fn guide_first(&mut self, t: &Track) -> bool {
+        if self.hosted() || !ours(&t.uri) {
+            return false;
+        }
+        if soloist::SUPPORTED {
+            self.open_guide();
+        } else {
+            self.player.play_track(t.clone());
+        }
+        true
+    }
     fn soloist_ready(&self) -> bool {
         self.v.soloist.state == soloist::State::Ready && self.v.connect.connected
     }
-    pub fn set_soloist(&mut self, on: bool) {
+    pub fn use_soloist(&mut self) {
+        if self.hosted() {
+            return;
+        }
         self.pause_active();
         self.v.starting = None;
         self.v.parked = None;
-        self.extra.soloist = Some(on);
-        if on {
-            self.extra.no_connect = false;
-        }
-        connect::hide(self.hosted());
-        // Registers again, so the other Spotify apps list one device, not two.
-        self.connect.enable(!self.extra.no_connect);
+        self.extra.adopt_soloist();
+        self.connect.enable(true);
         self.soloist
             .configure(Self::soloist_config(&self.extra, &self.prefs, self.local.volume));
         self.save();
@@ -428,9 +439,9 @@ impl Desk {
         }
     }
     pub fn clear_cache(&mut self) {
-        self.jobs.cache(true, self.hosted());
         if self.hosted() {
             self.restart_soloist(|s| s.clear_cache());
+            self.v.cache_bytes = Some(0);
         }
     }
     fn restart_soloist(&mut self, order: impl FnOnce(&soloist::Soloist)) {
@@ -1331,16 +1342,11 @@ impl Desk {
     }
 
     pub fn soloist_settings(&mut self, ui: &mut Ui) {
-        if !soloist::SUPPORTED {
+        if !self.hosted() {
             return;
         }
-        let on = self.hosted();
-        let mut note = String::from(if on {
-            self.soloist_message()
-        } else {
-            tr("For accounts where songs stay loading. Uses the player Spotify makes for other apps. Needs Premium and a free personal key.")
-        });
-        if on && self.v.soloist.expires > 0 {
+        let mut note = String::from(self.soloist_message());
+        if self.v.soloist.expires > 0 {
             note.push('\n');
             note.push_str(&tf(
                 "Soloist {version} · works for {days} more days and updates by itself",
@@ -1350,15 +1356,7 @@ impl Desk {
                 ],
             ));
         }
-        if self.switch_note(ui, tr("Play with Spotify’s player (Soloist)"), &note, on) {
-            self.set_soloist(!on);
-            if !on {
-                self.open_guide();
-            }
-        }
-        if !on {
-            return;
-        }
+        self.setting_note(ui, tr("Spotify’s player (Soloist)"), &note, 0.);
         use soloist::State as S;
         let state = self.v.soloist.state;
         if matches!(state, S::NeedsKey | S::BadKey) {

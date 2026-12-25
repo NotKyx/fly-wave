@@ -1,8 +1,6 @@
 //! Podcast shows and episodes metadata (web-player GraphQL).
 //!
-//! Audio episodes play through the same librespot source as tracks
-//! (`extended-metadata` exposes Ogg 96 kbps for episodes on free accounts).
-//! Video-only episodes remain Widevine/MP4 territory.
+//! Soloist plays the audio episodes. Those with only video are not supported.
 
 use crate::catalog::{
     deep_color, image_set_from_sources, AlbumRef, ArtistRef, ImageSet, Track,

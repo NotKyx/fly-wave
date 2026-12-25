@@ -491,20 +491,12 @@ mod linux {
         }
 
         #[test]
-        #[ignore = "requires a D-Bus session bus and a dummy token"]
+        #[ignore = "requires a D-Bus session bus"]
         fn live_mpris_service() {
             use flywave_core::catalog::{AlbumRef, ArtistRef, ImageSource, Track};
             let data = std::env::temp_dir().join(format!("flywave-mpris-{}", std::process::id()));
             std::env::set_var("XDG_DATA_HOME", &data);
-            std::env::set_var("SPOTIFY_ACCESS_TOKEN", "test-token");
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let session = rt
-                .block_on(flywave_core::AuthSession::from_default())
-                .expect("test session");
-            let player = Player::spawn(session);
+            let player = Player::spawn();
             let mut media = Media::attach(&player).expect("session bus");
             let mut state = PlayerState::default();
             let mut song = Track::default();

@@ -267,7 +267,6 @@ impl Desk {
             extra.search_history_v2 = true;
         }
         extra.validate_eq();
-        flywave_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
@@ -278,15 +277,10 @@ impl Desk {
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
             tracks: Default::default(),
         };
-        let cache = AudioCache::new(
-            AudioCache::default_dir().dir(),
-            prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
-        );
-        let player = Player::spawn_with(s.clone(), cache);
+        let player = Player::spawn();
         let audio = player.snapshot();
         let fx = player.sound_route();
         player.set_volume(prefs.volume);
-        player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
         player.set_auto_advance(prefs.auto_advance);
@@ -306,12 +300,12 @@ impl Desk {
         if new_id {
             extra.connect_id = device_id;
         }
-        if extra.soloist.is_none() && soloist::configured() {
-            extra.soloist = Some(true);
+        if soloist::configured() || extra.soloist == Some(true) {
+            // Versions up to 0.2.6 could play without it.
+            extra.adopt_soloist();
         }
-        if extra.soloist == Some(true) && soloist::SUPPORTED {
-            extra.no_connect = false;
-            connect::hide(true);
+        if live {
+            jobs.drop_old_audio();
         }
         let mut soloist_config = Self::soloist_config(&extra, &prefs, prefs.volume);
         soloist_config.on &= live;
@@ -328,7 +322,6 @@ impl Desk {
             connect: connect::Receiver::spawn(
                 s,
                 jobs.clone(),
-                player.clone(),
                 extra.connect_id.clone(),
                 !extra.no_connect && live,
             ),
@@ -561,6 +554,7 @@ impl Desk {
         self.fx.close();
         self.soloist.forget();
         self.extra.soloist = None;
+        self.extra.player_settled = false;
         self.extra.dj_name.clear();
         self.extra.dj_heard.clear();
         self.extra.dj_place = Default::default();
@@ -576,7 +570,7 @@ impl Desk {
     }
     pub fn reload(&mut self, r: Route) {
         if r == Route::Settings {
-            self.jobs.cache(false, self.hosted());
+            self.jobs.cache();
             if self.extra.output.is_some() && self.v.outputs.is_none() {
                 self.jobs.outputs();
             }
@@ -736,7 +730,7 @@ impl Desk {
             self.v.side_index = index;
         }
         if r == Route::Settings {
-            self.jobs.cache(false, self.hosted())
+            self.jobs.cache()
         }
         self.ensure(&r);
         self.preview(&r);
@@ -1100,7 +1094,9 @@ impl Desk {
         }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.queue(&id, &track.uri, next);
-        } else if self.hosted() && hosted::ours(&track.uri) {
+        } else if self.guide_first(track) {
+            return Err(friendly(flywave_player::NEEDS_SOLOIST));
+        } else if hosted::ours(&track.uri) {
             let song = self.local.now_playing.as_ref();
             if self.local.is_playing() && song.is_some_and(|t| local_files::is_local_uri(&t.uri)) {
                 return Err(mixed);
@@ -1335,15 +1331,6 @@ impl Desk {
         if !self.extra.no_connect && self.v.connect.enabled && self.v.connect.connected {
             if let Some(cluster) = self.v.connect.cluster.clone() {
                 if cluster.active_is_remote(&self.extra.connect_id) {
-                    let current = cluster.player.track.uri.as_str();
-                    if !self.hosted()
-                        && current.starts_with("spotify:track:")
-                        && cluster.player.duration_ms <= 10 * 60 * 1000
-                        && self.v.connect_prefetched != current
-                    {
-                        self.v.connect_prefetched = current.to_string();
-                        self.player.prefetch(current);
-                    }
                     let uris: Vec<String> = std::iter::once(&cluster.player.track)
                         .chain(cluster.player.next.iter())
                         .take(24)
@@ -1553,18 +1540,14 @@ impl Desk {
             index: start,
             position_ms: 0,
         };
-        if self.play_hosted(selection) {
+        if self.play_hosted(selection) || tracks.get(start).is_some_and(|t| self.guide_first(t)) {
             return;
         }
         self.leave_hosted();
         // The songs around a file are for Soloist, which cannot take turns.
-        let (tracks, start) = if self.hosted() {
-            let file = |t: &&Track| !hosted::ours(&t.uri);
-            let place = tracks[..start].iter().filter(file).count();
-            (tracks.iter().filter(file).cloned().collect(), place)
-        } else {
-            (tracks, start)
-        };
+        let file = |t: &&Track| !hosted::ours(&t.uri);
+        let start = tracks[..start].iter().filter(file).count();
+        let tracks = tracks.iter().filter(file).cloned().collect();
         self.player
             .play_context(label.into(), uri.into(), tracks, start)
     }
@@ -1591,7 +1574,7 @@ impl Desk {
             index: 0,
             position_ms: 0,
         };
-        if self.play_hosted(selection) {
+        if self.play_hosted(selection) || self.guide_first(t) {
             return;
         }
         self.leave_hosted();
@@ -1755,8 +1738,8 @@ impl Desk {
         let display = self.current_audio();
         self.track_transition(ctx, &display);
         self.audio = display;
-        self.guide_tick(ctx);
-        self.dj_tick(ctx);
+        self.guide_tick();
+        self.dj_tick(Some(ctx));
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
             Quality::Low
@@ -2004,12 +1987,7 @@ impl Desk {
                         )
                     }
                 }
-                Event::Cache(b) => {
-                    self.v.cache_bytes = b;
-                    if b.is_none() {
-                        ctx.toast(Some(Icon::Warning), tr("Couldn’t access the audio cache"))
-                    }
-                }
+                Event::Cache(b) => self.v.cache_bytes = Some(b),
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
                 }
@@ -2098,7 +2076,7 @@ impl Desk {
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;
             let error = self.local.error.as_deref().unwrap_or_default();
-            if soloist::SUPPORTED && !self.hosted() && error.contains("audio key refused") {
+            if soloist::SUPPORTED && !self.hosted() && error == flywave_player::NEEDS_SOLOIST {
                 self.open_guide();
             } else {
                 ctx.toast(Some(Icon::Warning), friendly(error));

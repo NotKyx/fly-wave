@@ -7,8 +7,6 @@ members = [
     "crates/flywave-player",
     "crates/flywave",
 ]
-# Its crates inherit from their own workspace.
-exclude = ["vendor/librespot"]
 
 [workspace.package]
 version = "0.2.6"

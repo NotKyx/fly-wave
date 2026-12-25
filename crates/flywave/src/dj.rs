@@ -109,11 +109,10 @@ fn words(turn: Turn, farewell: Option<Track>, page: &dj::Page) -> Vec<Track> {
 
 struct Job {
     rx: mpsc::Receiver<Result<dj::Page, &'static str>>,
-    append: bool,
-    /// A set of the DJ's programme for Soloist. With `append` it only waits
-    /// until the one that plays is over.
+    /// A set of the DJ's programme, not an answer to a request.
     set: bool,
-    revision: u64,
+    /// It waits until the set that plays is over.
+    ahead: bool,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -179,12 +178,6 @@ pub struct PanelState {
     pub bounds: Rect,
     draft: String,
     job: Option<Job>,
-    applying: Option<(u64, Option<usize>)>,
-    next: Option<dj::Cursor>,
-    refill_for: Option<(u64, String)>,
-    advance_from: Option<(String, usize)>,
-    skip_pending: bool,
-    segment: Option<usize>,
     prompt: String,
     old_prompt: Option<String>,
     prompt_at: f64,
@@ -223,12 +216,6 @@ impl Default for PanelState {
             bounds: Rect::default(),
             draft: String::new(),
             job: None,
-            applying: None,
-            next: None,
-            refill_for: None,
-            advance_from: None,
-            skip_pending: false,
-            segment: None,
             prompt: String::new(),
             old_prompt: None,
             prompt_at: -1.,
@@ -260,10 +247,10 @@ impl PanelState {
             && at.is_some_and(|p| !self.bounds.contains(p) && !self.anchor.contains(p))
     }
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.applying.is_some()
+        self.job.is_some()
     }
     pub(crate) fn waiting(&self) -> bool {
-        matches!(self.applying, Some((_, None))) || self.job.as_ref().is_some_and(|j| !j.append)
+        self.job.as_ref().is_some_and(|j| !j.ahead)
     }
     pub fn cancel(&mut self) {
         if self.feed == Feed::Thinking {
@@ -274,12 +261,6 @@ impl PanelState {
         self.job = None;
         self.intro = None;
         self.farewell = None;
-        self.applying = None;
-        self.next = None;
-        self.refill_for = None;
-        self.advance_from = None;
-        self.skip_pending = false;
-        self.segment = None;
     }
     /// Whether the DJ answers a request in its voice, before the songs.
     pub fn introducing(&self) -> bool {
@@ -429,11 +410,16 @@ mod tests {
         assert!(clip.over(&state, 0));
     }
 
-    #[test]
-    fn cancel_clears_thinking_and_keeps_draft() {
+    #[tokio::test]
+    async fn cancel_clears_thinking_and_keeps_draft() {
         let mut panel = PanelState {
             draft: "Next request".into(),
-            applying: Some((1, None)),
+            job: Some(Job {
+                rx: mpsc::channel().1,
+                set: false,
+                ahead: false,
+                task: tokio::spawn(async {}),
+            }),
             ..Default::default()
         };
         panel.show_feed(1., Feed::Thinking);
@@ -447,46 +433,47 @@ mod tests {
 impl Desk {
     #[cfg(test)]
     pub fn dj_ask(&mut self, ctx: &mut Context, text: &str) {
-        self.dj_load(ctx, false, Some(text.into()));
+        self.dj_load(ctx, Some(text.into()));
     }
-    fn dj_load(&mut self, ctx: &mut Context, more: bool, prompt: Option<String>) {
-        let cursor = if more { self.dj.next.clone() } else { None };
-        if !more {
-            if prompt
-                .as_ref()
-                .is_some_and(|p| p.chars().count() > 500 || p.chars().any(char::is_control))
-            {
-                self.dj.show_feed(
-                    ctx.time,
-                    Feed::Line(tr("Enter a request of up to 500 characters.").into()),
-                );
-                return;
+    /// Answers a request or, without one, begins another set.
+    fn dj_load(&mut self, ctx: &mut Context, prompt: Option<String>) {
+        if !self.hosted() {
+            let why = friendly(flywave_player::NEEDS_SOLOIST);
+            self.dj.show_feed(ctx.time, Feed::Line(why.into()));
+            if soloist::SUPPORTED {
+                self.open_guide();
             }
-            self.dj
-                .show_prompt(ctx.time, prompt.as_deref().unwrap_or(tr(PICK)));
-            if prompt.is_some() {
-                self.dj.draft.clear();
-            }
-            self.dj.show_feed(ctx.time, Feed::Thinking);
-            self.v.pending_play = None;
-            self.dj.skip_pending = false;
-            self.dj.advance_from = None;
-            self.dj_intro_stop();
-            if prompt.is_none() && self.hosted() {
-                self.dj.clock = ctx.time;
-                self.v.started = true;
-                // Also while the DJ speaks or its song is on the way.
-                let on = self.audio.context_uri == URI && self.audio.now_playing.is_some();
-                self.dj_turn(if on { Turn::Jump } else { Turn::Start });
-                return;
-            }
+            return;
         }
+        if prompt
+            .as_ref()
+            .is_some_and(|p| p.chars().count() > 500 || p.chars().any(char::is_control))
+        {
+            self.dj.show_feed(
+                ctx.time,
+                Feed::Line(tr("Enter a request of up to 500 characters.").into()),
+            );
+            return;
+        }
+        self.dj
+            .show_prompt(ctx.time, prompt.as_deref().unwrap_or(tr(PICK)));
+        self.dj.show_feed(ctx.time, Feed::Thinking);
+        self.v.pending_play = None;
+        self.dj_intro_stop();
+        let Some(request) = prompt else {
+            self.dj.clock = ctx.time;
+            self.v.started = true;
+            // Also while the DJ speaks or its song is on the way.
+            let on = self.audio.context_uri == URI && self.audio.now_playing.is_some();
+            self.dj_turn(if on { Turn::Jump } else { Turn::Start });
+            return;
+        };
+        self.dj.draft.clear();
         let api = self.jobs.api.clone();
         let market = self.v.market.clone();
-        let heard = self.extra.dj_heard.clone();
         let (tx, rx) = mpsc::channel();
         let mut early = None;
-        if self.hosted() && prompt.is_some() && !self.extra.skip_dj_speech {
+        if !self.extra.skip_dj_speech {
             let (say, hear) = mpsc::channel();
             early = Some(say);
             self.dj.intro = Some(Intro {
@@ -499,28 +486,17 @@ impl Desk {
             });
         }
         let task = tokio::spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(40), async {
-                if let Some(page) = cursor {
-                    page.load(&api).await
-                } else if let Some(q) = prompt {
-                    dj::request(&api, &market, &q, early).await
-                } else {
-                    dj::pick(&api, None, &heard, true).await
-                }
-            })
-            .await
-            .unwrap_or(Err(tr("Spotify DJ timed out. Try again.")));
+            let wait = Duration::from_secs(40);
+            let answer = dj::request(&api, &market, &request, early);
+            let result = tokio::time::timeout(wait, answer)
+                .await
+                .unwrap_or(Err("Spotify DJ timed out. Try again."));
             let _ = tx.send(result);
         });
-        let revision = self
-            .dj
-            .applying
-            .map_or(self.audio.context_revision, |(n, _)| n.wrapping_add(1));
         self.dj.job = Some(Job {
             rx,
-            append: more,
             set: false,
-            revision,
+            ahead: false,
             task,
         });
     }
@@ -531,7 +507,6 @@ impl Desk {
         self.dj.turn = turn;
         self.dj.retried = false;
         self.dj_note_programme();
-        self.dj.next = None;
         if let Some(page) = self.dj.ready.take() {
             self.dj.job = None;
             self.dj_play_set(page, time);
@@ -540,7 +515,7 @@ impl Desk {
         self.dj.show_feed(time, Feed::Thinking);
         match self.dj.job.as_mut().filter(|j| j.set) {
             // It was on its way already.
-            Some(job) => job.append = false,
+            Some(job) => job.ahead = false,
             None => self.dj_ask_set(false),
         }
     }
@@ -573,9 +548,8 @@ impl Desk {
         });
         self.dj.job = Some(Job {
             rx,
-            append: ahead,
             set: true,
-            revision: 0,
+            ahead,
             task,
         });
     }
@@ -714,13 +688,12 @@ impl Desk {
     /// day. So the app goes through it, set by set: it says the DJ's words and
     /// then sends the songs as a list, the same as for a written request. `ctx`
     /// is missing while the window is hidden.
-    pub fn dj_hosted_tick(&mut self, ctx: Option<&mut Context>) {
+    pub fn dj_tick(&mut self, ctx: Option<&mut Context>) {
         if !self.hosted() {
             return;
         }
         let time = ctx.as_ref().map_or(self.dj.feed_at, |c| c.time);
         self.dj.clock = time;
-        self.v.empty_next_serial = self.local.empty_next_serial;
         let greeting = tr("DJ X here. What can I play for you?");
         if !self.extra.dj_name.is_empty() && self.dj.feed == Feed::Line(greeting.to_owned()) {
             self.dj.feed = Feed::Line(self.dj_greeting());
@@ -737,7 +710,7 @@ impl Desk {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Err(tr("DJ stopped responding. Try again.")),
         };
-        let (set, ahead) = (job.set, job.append);
+        let (set, ahead) = (job.set, job.ahead);
         self.dj.job = None;
         self.dj.retry_at = None;
         match result {
@@ -757,7 +730,6 @@ impl Desk {
                 self.dj_hosted_programme();
             }
             Ok(page) => {
-                self.dj.next = None;
                 self.dj.farewell = ending(&page.tracks);
                 if let Some(intro) = self.dj.intro.as_mut() {
                     intro.voices.extend(intro.early.try_iter());
@@ -779,7 +751,6 @@ impl Desk {
             }
             Err(e) => {
                 let message = tr(e);
-                self.dj.next = None;
                 self.dj_intro_stop();
                 if e == dj::UNAVAILABLE {
                     self.set_dj_access(false);
@@ -874,192 +845,6 @@ impl Desk {
         self.dj_hosted_follow();
     }
 
-    pub fn dj_tick(&mut self, ctx: &mut Context) {
-        if self.hosted() {
-            self.dj_hosted_tick(Some(ctx));
-            return;
-        }
-        let active = self.remote_target().is_none() && self.audio.context_uri == URI;
-        if self.local.empty_next_serial != self.v.empty_next_serial {
-            self.v.empty_next_serial = self.local.empty_next_serial;
-            if active {
-                let current = self
-                    .audio
-                    .now_playing
-                    .as_ref()
-                    .map(|t| (t.uri.clone(), self.audio.context_index));
-                if !self.dj.waiting() && current.is_some() {
-                    self.dj.advance_from = current.clone();
-                    self.dj.refill_for = current.map(|(uri, _)| (self.audio.context_revision, uri));
-                    self.dj_load(ctx, true, None);
-                } else if self.dj.waiting() {
-                    self.dj.advance_from = current;
-                }
-                ctx.toast(Some(Icon::Info), tr("Loading more music from DJ…"));
-            } else if self.remote_target().is_none() {
-                ctx.toast(Some(Icon::Info), tr("No more tracks in the queue."));
-            }
-        }
-        // A fade can leave the previous queue visible for several UI frames.
-        if let Some((revision, added)) = self.dj.applying {
-            if revision == self.audio.context_revision {
-                return;
-            }
-            self.dj.applying = None;
-            if !active || self.audio.context_revision != revision.wrapping_add(1) {
-                self.dj.cancel();
-                return;
-            }
-            self.dj.segment = added.map(|n| self.audio.context_len.saturating_sub(n));
-            if let Some((uri, index)) = self.dj.advance_from.take() {
-                // A track that ended while the page loaded is already advancing
-                // inside the player; only skip here if the current track is still playing.
-                if self.audio.context_index == index
-                    && self
-                        .audio
-                        .now_playing
-                        .as_ref()
-                        .is_some_and(|t| t.uri == uri)
-                {
-                    if self.audio.upcoming.is_empty() {
-                        ctx.toast(Some(Icon::Info), tr("DJ found no playable tracks."));
-                    } else {
-                        self.player.next();
-                    }
-                }
-            }
-        }
-        if active && !self.dj.waiting() {
-            if let Some(t) = self.audio.now_playing.as_ref() {
-                self.dj.spoken(ctx.time, t)
-            }
-        }
-        if let Some(job) = &self.dj.job {
-            if job.revision != self.audio.context_revision || (job.append && !active) {
-                self.dj.cancel();
-                return;
-            }
-            let result = match job.rx.try_recv() {
-                Ok(r) => r,
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err(tr("DJ stopped responding. Try again.")),
-            };
-            let append = job.append;
-            let revision = job.revision;
-            self.dj.job = None;
-            match result {
-                Ok(mut page) => {
-                    self.dj_heard(&page.tracks);
-                    for track in page.tracks.iter_mut().filter(|t| t.narration.is_some()) {
-                        track.title = tr("DJ is speaking").into();
-                    }
-                    self.dj.applying = Some((revision, append.then_some(page.tracks.len())));
-                    self.dj.next = page.next;
-                    self.dj.refill_for = None;
-                    if page.missed_voice && !self.extra.skip_dj_speech {
-                        ctx.toast(
-                            Some(Icon::Info),
-                            tr("Some DJ speech is unavailable. Music will continue."),
-                        )
-                    }
-                    if append {
-                        self.player.send(PlayerCommand::AppendDj {
-                            revision,
-                            tracks: page.tracks,
-                        });
-                    } else {
-                        self.v.started = true;
-                        self.dj.segment = None;
-                        if self.extra.skip_dj_speech {
-                            if let Some(t) = page.tracks.iter().find(|t| t.narration.is_some()) {
-                                self.dj.spoken(ctx.time, t);
-                            }
-                        }
-                        if page.tracks.first().is_some_and(|t| t.narration.is_none()) {
-                            self.dj
-                                .show_feed(ctx.time, Feed::Line(tr("Your set is ready.").into()));
-                        }
-                        self.player.play_context(
-                            tr("Spotify DJ").into(),
-                            URI.into(),
-                            page.tracks,
-                            0,
-                        );
-                    }
-                }
-                Err(e) => {
-                    // `flywave_core::dj` reports fixed English messages.
-                    let message = tr(e);
-                    if append {
-                        self.dj.next = None
-                    }
-                    if e == dj::UNAVAILABLE {
-                        self.set_dj_access(false);
-                    }
-                    self.dj.show_feed(ctx.time, Feed::Line(message.to_owned()));
-                    self.dj.skip_pending = false;
-                    self.dj.advance_from = None;
-                    if !self.dj.open {
-                        ctx.toast(Some(Icon::Warning), message)
-                    }
-                }
-            }
-            return;
-        }
-        if !active {
-            self.dj.cancel();
-            return;
-        }
-        if self.dj.skip_pending
-            && self
-                .audio
-                .upcoming
-                .iter()
-                .any(|u| u.track.narration.is_none())
-        {
-            self.dj.skip_pending = false;
-            if self
-                .audio
-                .now_playing
-                .as_ref()
-                .is_some_and(|t| t.narration.is_some())
-            {
-                self.dj_skip_speech(ctx)
-            }
-        }
-        // A transferred DJ queue has no local page cursor. Start one continuation
-        // when it runs out, keeping the current track and any transferred songs.
-        let current = self
-            .audio
-            .now_playing
-            .as_ref()
-            .map(|t| t.uri.clone())
-            .unwrap_or_default();
-        if self.dj.refill_for.as_ref().is_some_and(|(revision, uri)| {
-            *revision != self.audio.context_revision || *uri != current
-        }) {
-            self.dj.refill_for = None;
-        }
-        let low = self
-            .audio
-            .context_len
-            .saturating_sub(self.audio.context_index)
-            <= 7;
-        if self.dj.next.is_some() && self.audio.playing && low {
-            self.dj_load(ctx, true, None);
-        } else if self.dj.next.is_none()
-            && self.dj.advance_from.is_none()
-            && !self.dj.waiting()
-            && !self.audio.paused
-            && !self.audio.audio_loading
-            && self.audio.now_playing.is_some()
-            && self.audio.upcoming.is_empty()
-            && self.dj.refill_for.is_none()
-        {
-            self.dj.refill_for = Some((self.audio.context_revision, current));
-            self.dj_load(ctx, true, None);
-        }
-    }
     pub fn set_dj_access(&mut self, allowed: bool) {
         if self.dj_access == Some(allowed) {
             return;
@@ -1092,64 +877,15 @@ impl Desk {
         self.dj_close();
         ctx.set_focus(None);
     }
-    pub fn dj_skip_speech(&mut self, ctx: &mut Context) {
-        if self.hosted() {
-            if self.playing_here() || self.dj.introducing() {
-                self.skip(1);
-            }
-            return;
-        }
-        if let Some(i) = self
-            .audio
-            .upcoming
-            .iter()
-            .position(|u| u.track.narration.is_none())
-        {
-            self.player.play_upcoming(i)
-        } else if self.dj.job.is_some() || self.dj.applying.is_some() || self.dj.next.is_some() {
-            self.dj.skip_pending = true;
-            if self.dj.job.is_none() && self.dj.applying.is_none() {
-                self.dj_load(ctx, true, None)
-            }
-        } else {
-            self.dj_load(ctx, false, None)
+    pub fn dj_skip_speech(&mut self) {
+        if self.playing_here() || self.dj.introducing() {
+            self.skip(1);
         }
     }
     pub fn dj_pick(&mut self, ctx: &mut Context) {
-        if self.dj.waiting() {
-            return;
+        if !self.dj.waiting() {
+            self.dj_load(ctx, None)
         }
-        if self.hosted() {
-            self.dj_load(ctx, false, None);
-            return;
-        }
-        if let Some(segment) = self
-            .dj
-            .segment
-            .filter(|i| self.audio.context_uri == URI && *i > self.audio.context_index)
-        {
-            if let Some(index) = self.audio.upcoming.iter().position(
-                |u| matches!(u.source,flywave_player::UpcomingSource::Context(n) if n>=segment),
-            ) {
-                let voice = self
-                    .audio
-                    .upcoming
-                    .get(index)
-                    .is_some_and(|u| u.track.narration.is_some());
-                self.dj.show_prompt(ctx.time, tr(PICK));
-                self.dj.show_feed(
-                    ctx.time,
-                    if voice {
-                        Feed::Thinking
-                    } else {
-                        Feed::Line(tr("Your set is ready.").into())
-                    },
-                );
-                self.player.play_upcoming(index);
-                return;
-            }
-        }
-        self.dj_load(ctx, false, None)
     }
     pub fn dj_button(&mut self, a: Rect) {
         self.dj.anchor = a.shrink(2.);
@@ -1305,10 +1041,8 @@ impl Desk {
             ui.ctx.access_label(toggle.id, label);
             if clicked || toggle.changed() {
                 if self.extra.skip_dj_speech && speaking {
-                    self.dj_skip_speech(ui.ctx)
+                    self.dj_skip_speech()
                 }
-                self.player
-                    .send(PlayerCommand::SkipDjSpeech(self.extra.skip_dj_speech));
                 self.save();
             }
             if icon(
@@ -1470,7 +1204,7 @@ impl Desk {
         );
         if r.clicked() {
             if skip {
-                self.dj_skip_speech(ui.ctx)
+                self.dj_skip_speech()
             } else {
                 self.dj_pick(ui.ctx)
             }
@@ -1512,7 +1246,7 @@ impl Desk {
             ICE,
         );
         if r.clicked() && !self.dj.waiting() {
-            self.dj_load(ui.ctx, false, Some(query));
+            self.dj_load(ui.ctx, Some(query));
             // This one is asked for: offer another.
             self.dj.suggestion = (self.dj.suggestion + 1) % self.dj.suggestions.len();
         }
@@ -1593,7 +1327,7 @@ impl Desk {
             );
         }
         if ready && (enter || r.clicked()) {
-            self.dj_load(ui.ctx, false, Some(self.dj.draft.trim().to_owned()));
+            self.dj_load(ui.ctx, Some(self.dj.draft.trim().to_owned()));
         } else if r.hovered && (ready || busy) {
             tooltip(ui.ctx, r.id, button, label)
         }

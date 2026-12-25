@@ -1063,14 +1063,10 @@ impl Desk {
         shortcuts(ui);
     }
     fn quality_setting(&mut self, ui: &mut Ui) {
-        // Only Spotify's own player gets lossless songs.
-        let hosted = self.hosted();
         let mut options: Vec<(bool, AudioQuality)> =
             AudioQuality::ALL.iter().map(|q| (false, *q)).collect();
-        if hosted {
-            options.insert(1, (true, AudioQuality::High));
-        }
-        let now = (hosted && self.extra.lossless, self.extra.audio_quality);
+        options.insert(1, (true, AudioQuality::High));
+        let now = (self.extra.lossless, self.extra.audio_quality);
         let mut selected = options
             .iter()
             .position(|o| if now.0 { o.0 } else { *o == now })
@@ -1081,11 +1077,7 @@ impl Desk {
             .collect();
         let format = self.audio.format_label.as_str();
         let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
-        let mut note = String::from(if hosted {
-            tr("Auto lets Spotify choose what suits your connection. Lossless uses more data.")
-        } else {
-            tr("Auto picks the best quality available, up to 320 kbps. Playback requires Spotify Premium.")
-        });
+        let mut note = String::from(tr("Auto lets Spotify choose what suits your connection. Lossless uses more data."));
         if let Some(badge) = badge {
             let format = match format.starts_with("FLAC") {
                 true => format!("{badge}   ·   {format}"),
@@ -1105,7 +1097,6 @@ impl Desk {
             let (lossless, quality) = options[selected.min(options.len() - 1)];
             self.extra.lossless = lossless;
             self.extra.audio_quality = quality;
-            flywave_core::spclient::set_audio_quality(quality);
             self.refresh_soloist();
             self.save();
         }
@@ -1115,7 +1106,7 @@ impl Desk {
     }
     /// One row of Settings: its name, what it does and, at the end, the place
     /// for a control up to `control` wide.
-    fn setting_note(&self, ui: &mut Ui, label: &str, note: &str, control: f32) -> Rect {
+    pub fn setting_note(&self, ui: &mut Ui, label: &str, note: &str, control: f32) -> Rect {
         let w = ui.available_width();
         let size = (w * 0.47).min(control);
         let words = (w - size - 45.).max(60.);

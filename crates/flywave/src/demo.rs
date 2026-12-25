@@ -331,8 +331,15 @@ async fn a_list_fills_in() {
         let mut desk = Desk::open_session(session.clone(), false);
         desk.news = None;
         desk.extra.player_settled = true;
-        desk.player.set_auto_advance(false);
+        // Out of reach of the servers: what it would play stays here to see.
+        desk.extra.soloist = Some(true);
+        desk.prefs.shuffle = false;
         Bare(desk, light)
+    };
+    // The song it was asked for, and the order for Soloist.
+    let asked = |app: &Bare| {
+        let start = app.0.v.starting.as_ref()?;
+        Some((start.track.uri.clone(), start.command.clone()?))
     };
     let mut app = fresh();
     let uri = "spotify:playlist:demo";
@@ -364,7 +371,11 @@ async fn a_list_fills_in() {
     };
     let send = |app: &mut Bare, e: Event| app.0.jobs.tx.send(e).unwrap();
     let step = |host: &mut Headless, app: &mut Bare| {
-        for _ in 0..12 { host.step(app, 0.05, &[]); }
+        for _ in 0..12 {
+            // Its own thread says that it is off when it gets to run.
+            app.0.soloist.adopt("demo", false);
+            host.step(app, 0.05, &[]);
+        }
     };
 
     // Row 8 of the first songs: the second copy of its song.
@@ -380,16 +391,17 @@ async fn a_list_fills_in() {
     let entered = app.0.v.entered;
     app.0.play_index("Para volar bajo", uri, &l.tracks, 7);
     step(&mut host, &mut app);
-    assert!(app.0.v.pending_play.is_some() && app.0.player.snapshot().context_uri != uri);
+    assert!(app.0.v.pending_play.is_some() && asked(&app).is_none());
     send(&mut app, Event::Page(route.clone(), id, Ok(page(300, false))));
     step(&mut host, &mut app);
     assert!(app.0.v.pending_play.is_none() && app.0.v.preview.is_none());
     assert_eq!(app.0.v.entered, entered, "it came in twice");
     shot(&host, "lista-entera.png");
-    let state = app.0.player.snapshot();
-    assert_eq!((state.context_uri.as_str(), state.context_index, state.context_len), (uri, 7, 300));
+    let (first, order) = asked(&app).expect("nothing plays");
+    assert_eq!((app.0.v.sent.uri.as_str(), first.as_str()), (uri, "spotify:track:demo3"));
+    assert_eq!(order["options"]["skip_to"], serde_json::json!({ "track_index": 7, "track_uid": "fw7" }));
+    assert_eq!(order["context"]["pages"][0]["tracks"].as_array().map(Vec::len), Some(300));
     // Any song of the whole list, mixed also if the mode was lost meanwhile.
-    // Without a network the player is still busy with the song before.
     let mut app = fresh();
     let id = open(&mut app);
     send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
@@ -399,17 +411,13 @@ async fn a_list_fills_in() {
     app.0.player.set_shuffle(false);
     step(&mut host, &mut app);
     shot(&host, "lista-espera.png");
-    assert!(app.0.v.pending_play.is_some() && !app.0.player.snapshot().shuffle);
+    assert!(app.0.v.pending_play.is_some() && !app.0.audio.shuffle && asked(&app).is_none());
     send(&mut app, Event::Page(route.clone(), id, Ok(page(300, false))));
     step(&mut host, &mut app);
-    // The player hears of it on its own thread.
-    let start = Instant::now();
-    while !app.0.player.snapshot().shuffle || app.0.player.snapshot().context_index != 299 {
-        assert!(start.elapsed().as_secs() < 10, "not mixed");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let state = app.0.player.snapshot();
-    assert_eq!(state.now_playing.as_ref().map(|t| t.uri.as_str()), Some("spotify:track:demo149"));
+    let (last, order) = asked(&app).expect("nothing plays");
+    assert!(app.0.audio.shuffle, "not mixed");
+    assert_eq!((app.0.v.sent.uri.as_str(), last.as_str()), (uri, "spotify:track:demo149"));
+    assert_eq!(order["options"]["skip_to"]["track_uri"], "spotify:track:demo149");
 
     // What comes late stays out.
     send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
@@ -433,6 +441,111 @@ async fn a_list_fills_in() {
     send(&mut app, Event::Page(route.clone(), id, Err("Request timed out. Try again.")));
     step(&mut host, &mut app);
     assert!(app.0.shown(&route).is_none());
+}
+
+/// Songs from Spotify wait for Soloist, whichever way they are asked for, and
+/// the files on this computer do not.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the demo session"]
+async fn songs_wait_for_soloist() {
+    let session = AuthSession::from_default().await.ok().expect("demo session");
+    let fresh = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        (desk.extra.soloist, desk.prefs.shuffle) = (None, false);
+        desk.player.set_volume(0.);
+        assert!(!desk.v.guide.pairing());
+        desk
+    };
+    let file = |n: usize| Track { uri: format!("spotify:local:none{n}"), ..song(n) };
+    let list = [song(0), file(1), song(2), file(3)];
+    type Ask = fn(&mut Desk, &[Track]);
+    let asks: [Ask; 4] = [
+        |d, l| d.start("List", "spotify:playlist:demo", l, 2),
+        |d, l| d.single(&l[0]),
+        |d, l| assert!(d.queue_track_active(&l[0], false).is_err()),
+        |d, l| assert!(d.queue_track_active(&l[0], true).is_err()),
+    ];
+    for (n, ask) in asks.into_iter().enumerate() {
+        let mut desk = fresh();
+        ask(&mut desk, &list);
+        assert!(desk.v.guide.pairing(), "{n}: no guide");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(desk.player.snapshot().now_playing.is_none(), "{n}: it reached the player");
+    }
+    // The file that was chosen, and after it only files.
+    let mut desk = fresh();
+    desk.start("List", "spotify:playlist:demo", &list, 1);
+    std::thread::sleep(Duration::from_millis(60));
+    let now = desk.player.snapshot();
+    assert!(!desk.v.guide.pairing());
+    assert_eq!(now.now_playing.as_ref().unwrap().uri, list[1].uri);
+    let next: Vec<_> = now.upcoming.iter().map(|u| u.track.uri.as_str()).collect();
+    assert_eq!(next, [list[3].uri.as_str()]);
+    // Set up, the same song goes to Soloist and there is no guide.
+    let mut desk = fresh();
+    desk.extra.soloist = Some(true);
+    desk.start("List", "spotify:playlist:demo", &list, 2);
+    assert!(!desk.v.guide.pairing() && desk.v.starting.is_some());
+}
+
+/// The app is not reachable from the guide, but a new version and the way out
+/// of an account that cannot play are.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and the demo session"]
+async fn the_guide_is_no_trap() {
+    struct Bare(Desk, ImageId);
+    impl App for Bare {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            self.0.tick(ctx);
+            // It waits for the phone, which an account without Premium cannot do.
+            self.0.v.soloist.state = soloist::State::Pairing;
+            self.0.shell(ctx, self.1);
+            assert!(!matches!(self.0.update_tick(Some(ctx.time)), updater::Tick::Restart));
+        }
+    }
+    let mut host = Headless::new(1100, 760, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    css::apply_to_context(&mut host.ctx, ACCENT);
+    let light = glow(&mut host.ctx);
+    let session = AuthSession::from_default().await.ok().expect("demo session");
+    let mut desk = Desk::open_session(session, false);
+    (desk.extra.soloist, desk.extra.player_settled, desk.news) = (Some(true), false, None);
+    desk.extra.reduce = false;
+    desk.open_guide();
+    desk.updater = updater::tests::found(false);
+    let mut app = Bare(desk, light);
+    let shot = |host: &Headless, name: &str| {
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(1100, 760, host.pixels()).unwrap().save(PathBuf::from(dir).join(name)).unwrap();
+        }
+    };
+    let click = |host: &mut Headless, app: &mut Bare, pos| {
+        host.step(app, 0.03, &[E::PointerMoved(pos)]);
+        host.step(app, 0.03, &[E::PointerDown]);
+        host.step(app, 0.03, &[E::PointerUp]);
+    };
+    host.settle(&mut app, 0.6);
+    assert!(app.0.updater.visible(), "the new version does not show");
+    shot(&host, "guia-version.png");
+    let now = host.ctx.time;
+    app.0.updater.dismiss(now);
+    host.settle(&mut app, 0.6);
+    assert!(!app.0.updater.visible(), "it comes back by itself");
+    shot(&host, "guia-app.png");
+
+    let leave = vec2(550. - 390. + 90., 380. + 8. + 280. - 58.);
+    click(&mut host, &mut app, leave);
+    host.settle(&mut app, 0.4);
+    assert!(matches!(app.0.v.menu, Some(menus::Menu::Logout)));
+    shot(&host, "guia-salir.png");
+    click(&mut host, &mut app, vec2(430., 425.));
+    host.settle(&mut app, 0.4);
+    assert!(app.0.v.menu.is_none() && !app.0.v.logout && app.0.v.guide.pairing());
+    click(&mut host, &mut app, leave);
+    host.settle(&mut app, 0.4);
+    click(&mut host, &mut app, vec2(660., 425.));
+    host.settle(&mut app, 0.4);
+    assert!(app.0.v.logout);
 }
 
 /// The taskbar's heart with the window minimized: nothing is drawn meanwhile.

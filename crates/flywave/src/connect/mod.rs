@@ -1,7 +1,5 @@
-//! Same-account Spotify Connect receiver. No LAN listener or pairing credentials.
-mod commands;
-mod event_sender;
-mod state;
+//! Follows and controls the players of the same account through Spotify
+//! Connect. Nothing plays here: on this computer that is Soloist's work.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
@@ -70,29 +68,17 @@ pub(super) fn device_name() -> &'static str {
     })
 }
 
-/// Whether this app stays out of other apps' device lists because Soloist is
-/// the device that plays here.
-static HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn hide(hidden: bool) {
-    HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
+fn valid_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Whether Spotify lost this device. It never lists a hidden one.
-fn missing(cluster: &Cluster, id: &str) -> bool {
-    match cluster.device.get(id) {
-        Some(device) => device.is_offline,
-        None => !HIDDEN.load(std::sync::atomic::Ordering::Relaxed),
-    }
-}
-
-fn device(id: &str, volume: f32) -> DeviceInfo {
+fn device(id: &str) -> DeviceInfo {
     DeviceInfo {
         name: device_name().into(),
         device_id: id.into(),
         device_type: DeviceType::COMPUTER.into(),
         device_software_version: flywave_core::client::SPOTIFY_DESKTOP_VERSION.into(),
         spirc_version: "3.2.6".into(),
-        volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
         // Non-private sessions keep listening history, Last.fm scrobbling
         // and Spotify's Discord status in sync with this device.
@@ -114,7 +100,8 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
             supports_set_options_command: true,
             supports_gzip_pushes: true,
             supports_ping_request: true,
-            hidden: HIDDEN.load(std::sync::atomic::Ordering::Relaxed),
+            // Soloist is the device to choose here.
+            hidden: true,
             supported_types: vec!["audio/track".into(), "audio/episode".into()],
             ..Default::default()
         }),
@@ -528,7 +515,6 @@ struct Client {
     id: String,
     session: AuthSession,
     http: reqwest::Client,
-    sender: event_sender::Sender,
 }
 
 struct Link {
@@ -582,7 +568,6 @@ impl Link {
                 connection: connection.into(),
                 id: id.into(),
                 session: session.clone(),
-                sender: event_sender::Sender::new(session, http.clone(), id),
                 http,
             },
         })
@@ -780,14 +765,14 @@ impl Client {
     }
 }
 
-fn initial(id: &str, volume: f32) -> PutStateRequest {
+fn initial(id: &str) -> PutStateRequest {
     PutStateRequest {
         member_type: MemberType::CONNECT_STATE.into(),
         put_state_reason: PutStateReason::NEW_CONNECTION.into(),
         client_side_timestamp: timestamp(),
         message_id: 1,
         device: MessageField::some(Device {
-            device_info: MessageField::some(device(id, volume)),
+            device_info: MessageField::some(device(id)),
             player_state: MessageField::some(RemoteState::new()),
             ..Default::default()
         }),
@@ -834,7 +819,7 @@ fn changed_page(uri: &str) -> Option<Route> {
         return Some(Route::library());
     }
     let id = list.strip_prefix("playlist/")?;
-    state::valid_id(id).then(|| Route::item(&format!("spotify:playlist:{id}")))
+    valid_id(id).then(|| Route::item(&format!("spotify:playlist:{id}")))
 }
 
 /// What puts `uri` before everything else that comes next. Soloist ignores the
@@ -927,12 +912,6 @@ impl Keys {
     }
     fn request(&self, command: Value) {
         dispatch(&self.commands, &self.near, &self.target, command);
-    }
-}
-
-fn set_status(tx: &watch::Sender<ConnectState>, status: &str) {
-    if tx.borrow().status != status {
-        tx.send_modify(|s| s.status = status.into());
     }
 }
 
@@ -1042,7 +1021,7 @@ fn optimistic_volume(tx: &watch::Sender<ConnectState>, target: &str, raw: u32) {
 }
 
 impl Receiver {
-    pub fn spawn(session: AuthSession, jobs: Jobs, player: Player, id: String, on: bool) -> Self {
+    pub fn spawn(session: AuthSession, jobs: Jobs, id: String, on: bool) -> Self {
         let (enabled, mut flag) = watch::channel(on);
         let initial = ConnectState {
             local_id: id.clone(),
@@ -1067,7 +1046,6 @@ impl Receiver {
                     continue;
                 }
                 let mut delay = 1;
-                let mut publisher = state::Publisher::new(&id, player.snapshot());
                 while *flag.borrow() {
                     tx.send_modify(|s| {
                         s.enabled = true;
@@ -1087,7 +1065,7 @@ impl Receiver {
                             let result = tokio::select! {
                                 biased;
                                 _ = flag.changed() => None,
-                                r = link.listen(&jobs, &player, &tx, &mut publisher, &mut cmd_rx) => Some(r),
+                                r = link.listen(&jobs, &tx, &mut cmd_rx) => Some(r),
                             };
                             let Some(result) = result else {
                                 diagnostic("Disabled", 0);
@@ -1297,14 +1275,6 @@ impl Receiver {
     }
 }
 
-fn command(v: &Value) -> Option<Value> {
-    if let Some(data) = v["payload"].get("compressed") {
-        serde_json::from_slice(&payload(data)?).ok()
-    } else {
-        v["payload"].as_object().map(|_| v["payload"].clone())
-    }
-}
-
 impl Link {
     async fn send(&mut self, value: Value) -> Result<()> {
         timeout(
@@ -1319,27 +1289,17 @@ impl Link {
     async fn listen(
         &mut self,
         jobs: &Jobs,
-        player: &Player,
         view: &watch::Sender<ConnectState>,
-        state: &mut state::Publisher,
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
-        let cluster = self.put(&initial(&id, player.snapshot().volume)).await?;
-        if missing(&cluster, &id) {
+        let cluster = self.put(&initial(&id)).await?;
+        // A hidden device is not in the list, unless Spotify lost it.
+        if cluster.device.get(&id).is_some_and(|d| d.is_offline) {
             return Err("Device registration failed");
         }
         diagnostic("Registered", 0);
-        if state.registered(&cluster) {
-            diagnostic("Handoff during reconnect", 0);
-            player.send(PlayerCommand::SetPaused(true));
-        }
-        let mut remote_active = publish_cluster(
-            view,
-            &cluster,
-            &id,
-            Some(tr("Ready · Select Fly Wave in Spotify on your phone")),
-        );
+        let mut remote_active = publish_cluster(view, &cluster, &id, Some("Connected"));
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
         let worker_view = view.clone();
@@ -1362,12 +1322,8 @@ impl Link {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last_check = Instant::now();
         let mut last_refresh = Instant::now();
         let mut ping = None::<Instant>;
-        let mut last_state = None;
-        let mut last_key = String::new();
-        let mut tracker = event_sender::PlayTracker::new();
         loop {
             let v = tokio::select! {
                 _ = heartbeat.tick() => {
@@ -1384,69 +1340,11 @@ impl Link {
                     if ping.is_some_and(|p| p.elapsed() > Duration::from_secs(10)) {
                         return Err("Dealer heartbeat timed out");
                     }
-                    let snapshot = player.snapshot();
-                    if let Some(report) = tracker.observe(&snapshot, Instant::now(), timestamp()) {
-                        self.client.sender.report(report);
-                    }
-                    if state.update(snapshot) {
-                        if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
-                            self.client.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",id), vec![]).await?;
-                        } else {
-                            let cluster = self.put(&state.request).await?;
-                            remote_active = publish_cluster(view, &cluster, &id, None);
-                            if state.observe(&cluster) {
-                                diagnostic("Handoff after state update", 0);
-                                player.send(PlayerCommand::SetPaused(true));
-                            }
-                        }
-                        last_check = Instant::now();
+                    let every = Duration::from_secs(if remote_active { 3 } else { 15 });
+                    if last_refresh.elapsed() >= every {
                         last_refresh = Instant::now();
-                        let current = (state.request.is_active, state.request.device.player_state.is_paused);
-                        if last_state != Some(current) {
-                            diagnostic(match current {
-                                (false, _) => "Inactive",
-                                (true, true) => "Paused",
-                                (true, false) => "Playing",
-                            }, 0);
-                            last_state = Some(current);
-                        }
-                        set_status(view, if state.request.is_active {
-                            tr("Connected · Control Fly Wave from Spotify")
-                        } else { tr("Ready · Select Fly Wave in Spotify on your phone") });
-                    } else {
-                        if state.request.is_active && state.request.device.player_state.is_paused
-                            && last_check.elapsed() >= Duration::from_secs(60) {
-                            last_check = Instant::now();
-                            let cluster = match self.cluster().await {
-                                Ok(c) => c,
-                                Err(e) => {
-                                    diagnostic(e, 0);
-                                    continue;
-                                }
-                            };
+                        if let Ok(cluster) = self.cluster().await {
                             remote_active = publish_cluster(view, &cluster, &id, None);
-                            if state.observe(&cluster) {
-                                diagnostic("Handoff on pause", 0);
-                                player.send(PlayerCommand::SetPaused(true));
-                            }
-                            if missing(&cluster, &id) {
-                                return Err("Device missing on pause");
-                            }
-                        }
-                        let every = if remote_active {
-                            Duration::from_secs(3)
-                        } else {
-                            Duration::from_secs(15)
-                        };
-                        if last_refresh.elapsed() >= every {
-                            last_refresh = Instant::now();
-                            if let Ok(cluster) = self.cluster().await {
-                                remote_active = publish_cluster(view, &cluster, &id, None);
-                                if state.observe(&cluster) {
-                                    diagnostic("Handoff on refresh", 0);
-                                    player.send(PlayerCommand::SetPaused(true));
-                                }
-                            }
                         }
                     }
                     continue;
@@ -1480,18 +1378,6 @@ impl Link {
                     if uri == "cluster" {
                         if let Ok(update) = ClusterUpdate::parse_from_bytes(&bytes) {
                             remote_active = publish_cluster(view, &update.cluster, &id, None);
-                            if state.observe(&update.cluster) {
-                                diagnostic("Handoff to another device", 0);
-                                player.send(PlayerCommand::SetPaused(true));
-                            }
-                        }
-                    } else if uri == "connect/volume" {
-                        if let Ok(cmd) = SetVolumeCommand::parse_from_bytes(&bytes) {
-                            player.set_volume(cmd.volume.clamp(0, 65535) as f32 / 65535.);
-                            state.acknowledge(
-                                cmd.sent_by_device_id,
-                                cmd.command_options.message_id as u32,
-                            );
                         }
                     }
                 }
@@ -1499,39 +1385,8 @@ impl Link {
                     let Some(key) = v["key"].as_str().filter(|s| !s.is_empty()) else {
                         continue;
                     };
-                    let mut success =
-                        key == last_key || v["message_ident"] == "hm://connect-state/v1/ping";
-                    if !success && v["message_ident"] == "hm://connect-state/v1/player/command" {
-                        if let Some(body) = command(&v) {
-                            let cmd = &body["command"];
-                            let start =
-                                matches!(cmd["endpoint"].as_str(), Some("transfer" | "play"));
-                            let cluster = view.borrow().cluster.clone();
-                            if (start || (state.request.is_active && !state.yielding))
-                                && timeout(
-                                    Duration::from_secs(8),
-                                    commands::apply(cmd, jobs, player, cluster.as_ref()),
-                                )
-                                .await
-                                .ok()
-                                .flatten()
-                                .is_some()
-                            {
-                                state.acknowledge(
-                                    body["sent_by_device_id"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .into(),
-                                    body["message_id"].as_u64().unwrap_or_default() as u32,
-                                );
-                                if start {
-                                    state.activate();
-                                }
-                                last_key = key.into();
-                                success = true;
-                            }
-                        }
-                    }
+                    // Orders are for a player.
+                    let success = v["message_ident"] == "hm://connect-state/v1/ping";
                     self.send(json!({"type":"reply","key":key,"payload":{"success":success}}))
                         .await?;
                 }
@@ -1658,7 +1513,7 @@ mod tests {
         assert!(r.unseen(0).is_none());
         set_error(&tx, "Rate limited");
         assert_eq!(r.unseen(0).unwrap().error_seq, 0);
-        set_status(&tx, "Ready");
+        tx.send_modify(|s| s.status = "Ready".into());
         assert_eq!(r.unseen(0).unwrap().status, "Ready");
         assert!(r.unseen(0).is_none());
         // The window opens: the error is still there to show, once.
@@ -1726,14 +1581,14 @@ mod tests {
     }
 
     #[test]
-    fn dealer_gzip_and_invalid_request() {
+    fn dealer_gzip_and_invalid_payload() {
         use std::io::Write;
-        let body = json!({"command":{"endpoint":"skip_next"},"message_id":12});
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gz.write_all(body.to_string().as_bytes()).unwrap();
-        let request = json!({"payload":{"compressed":STANDARD.encode(gz.finish().unwrap())}});
-        assert_eq!(command(&request), Some(body));
-        assert!(command(&json!({"payload":{"compressed":"!"}})).is_none());
+        gz.write_all(b"cluster").unwrap();
+        let body = |bytes: &[u8]| json!(STANDARD.encode(bytes));
+        assert_eq!(payload(&body(&gz.finish().unwrap())).unwrap(), b"cluster");
+        assert_eq!(payload(&body(b"plain")).unwrap(), b"plain");
+        assert!(payload(&json!("!")).is_none() && payload(&json!(null)).is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1743,7 +1598,7 @@ mod tests {
         let session = AuthSession::from_default().await.ok().expect("session");
         let id = Uuid::new_v4().simple().to_string();
         let mut link = Link::open(&session, &id).await.unwrap();
-        let cluster = link.put(&initial(&id, 0.)).await.unwrap();
+        let cluster = link.put(&initial(&id)).await.unwrap();
         let target = cluster
             .device
             .iter()
@@ -1778,203 +1633,6 @@ mod tests {
         let _ = link.close().await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "uses two temporary devices on a signed-in account; requires no active device"]
-    async fn live_connect_command() {
-        let session = AuthSession::from_default()
-            .await
-            .map_err(|_| "session unavailable")
-            .expect("signed-in session");
-        let id = Uuid::new_v4().simple().to_string();
-        let controller = Uuid::new_v4().simple().to_string();
-        let mut target = Link::open(&session, &id).await.unwrap();
-        let mut phone = Link::open(&session, &controller).await.unwrap();
-        let player = Player::spawn(session.clone());
-        player.set_volume(0.);
-        let jobs = Jobs {
-            api: ApiClient::from_session(&session),
-            user: session.username().unwrap_or_default(),
-            tx: mpsc::channel().0,
-            limit: Arc::new(tokio::sync::Semaphore::new(1)),
-            tracks: Default::default(),
-        };
-        let (tx, mut status) = watch::channel(ConnectState::default());
-        let (_cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (interrupt, disconnect) = tokio::sync::oneshot::channel();
-        let (reopened, ready) = tokio::sync::oneshot::channel();
-        let scenario = async {
-            let cluster = phone.put(&initial(&controller, 0.)).await?;
-            if !cluster.active_device_id.is_empty() {
-                return Err("Another device is active");
-            }
-            status.changed().await.map_err(|_| "No receiver")?;
-            let token = session.token().await.map_err(|_| "No session")?;
-            let uri = "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T";
-            let send = |cmd: Value| {
-                phone.client.http.post(format!("{BASE}/player/command/from/{controller}/to/{id}"))
-                .bearer_auth(&token).header("X-Spotify-Connection-Id", &phone.client.connection)
-                .json(&json!({"command":cmd,"connection_type":"CONNECT","intent_id":Uuid::new_v4().to_string()}))
-            };
-            let play = json!({"endpoint":"play","context":{"uri":uri,"url":format!("context://{uri}")},
-                "play_origin":{"feature_identifier":"test"},"options":{"initially_paused":true,"seek_to":5000}});
-            let resp = send(play)
-                .send()
-                .await
-                .map_err(|_| "Command request failed")?;
-            if !resp.status().is_success() {
-                eprintln!("play HTTP {}", resp.status());
-                return Err("Command refused");
-            }
-            let _ = status
-                .wait_for(|s| s.status.starts_with("Connected"))
-                .await
-                .map_err(|_| "No state update")?;
-            let s = player.snapshot();
-            if !s.paused
-                || s.position_ms != 5000
-                || s.now_playing.as_ref().is_none_or(|t| t.uri != uri)
-            {
-                return Err("Paused selection did not reach player");
-            }
-            let cluster = phone.put(&initial(&controller, 0.)).await?;
-            if cluster.active_device_id != id || cluster.player_state.track.uri != uri {
-                return Err("Controller did not see track");
-            }
-            interrupt.send(()).map_err(|_| "Receiver stopped")?;
-            ready.await.map_err(|_| "Reconnect failed")?;
-            let _ = status
-                .wait_for(|s| s.status.starts_with("Connected"))
-                .await
-                .map_err(|_| "No reconnect")?;
-            let restored = phone.cluster().await?;
-            if restored.active_device_id != id
-                || !restored.player_state.is_paused
-                || restored.player_state.position_as_of_timestamp != 5000
-                || restored.player_state.playback_id != cluster.player_state.playback_id
-            {
-                return Err("Paused playback lost on reconnect");
-            }
-            let seek = json!({"endpoint":"seek_to","value":12345,"position":12345});
-            let resp = send(seek).send().await.map_err(|_| "Seek request failed")?;
-            if !resp.status().is_success() {
-                return Err("Seek refused");
-            }
-            status.changed().await.map_err(|_| "No seek update")?;
-            if player.snapshot().position_ms != 12345 {
-                return Err("Seek did not reach player");
-            }
-            for endpoint in ["resume", "pause"] {
-                let resp = send(json!({"endpoint":endpoint}))
-                    .send()
-                    .await
-                    .map_err(|_| "Transport error")?;
-                if !resp.status().is_success() {
-                    return Err("Transport command refused");
-                }
-                loop {
-                    status.changed().await.map_err(|_| "No update")?;
-                    let s = player.snapshot();
-                    if s.error.is_some() {
-                        return Err("Audio unavailable");
-                    }
-                    if (endpoint == "resume" && s.is_playing()) || (endpoint == "pause" && s.paused)
-                    {
-                        break;
-                    }
-                }
-            }
-            let cluster = phone.put(&initial(&controller, 0.)).await?;
-            if cluster.active_device_id != id
-                || !cluster.player_state.is_paused
-                || cluster.player_state.position_as_of_timestamp < 12000
-            {
-                return Err("Controller did not see paused playback");
-            }
-            let mut source = state::Publisher::new(&controller, Arc::new(PlayerState::default()));
-            let mut playing = (*player.snapshot()).clone();
-            playing.playing = true;
-            playing.paused = false;
-            playing.position_ms = 27000;
-            source.update(Arc::new(playing));
-            let cluster = phone.put(&source.request).await?;
-            if cluster.active_device_id != controller {
-                return Err("Transfer source not active");
-            }
-            let _ = status
-                .wait_for(|s| s.status.starts_with("Ready"))
-                .await
-                .map_err(|_| "No handoff")?;
-            let resp = phone.client.http.post(format!("{BASE}/connect/transfer/from/{controller}/to/{id}"))
-                .bearer_auth(&token).header("X-Spotify-Connection-Id",&phone.client.connection)
-                .json(&json!({"transfer_options":{"restore_paused":"pause","restore_position":"last_known"}}))
-                .send().await.map_err(|_| "Transfer request failed")?;
-            if !resp.status().is_success() {
-                eprintln!("transfer HTTP {}", resp.status());
-                return Err("Transfer refused");
-            }
-            let _ = status
-                .wait_for(|s| s.status.starts_with("Connected"))
-                .await
-                .map_err(|_| "No transfer")?;
-            if !player.snapshot().paused || player.snapshot().position_ms.abs_diff(27000) > 2000 {
-                return Err("Transfer position incorrect");
-            }
-            let volume = phone
-                .client
-                .http
-                .put(format!("{BASE}/connect/volume/from/{controller}/to/{id}"))
-                .bearer_auth(&token)
-                .header("X-Spotify-Connection-Id", &phone.client.connection)
-                .json(&json!({"volume": 1024, "connection_type":"CONNECT"}))
-                .send()
-                .await
-                .map_err(|_| "Volume request failed")?;
-            if !volume.status().is_success() {
-                eprintln!("volume HTTP {}", volume.status());
-                return Err("Volume refused");
-            }
-            status.changed().await.map_err(|_| "No volume update")?;
-            if (player.snapshot().volume * 65535. - 1024.).abs() > 1. {
-                return Err("Incorrect player volume");
-            }
-            // Stay paused through four Dealer heartbeats and the registration check.
-            tokio::time::sleep(Duration::from_secs(65)).await;
-            let check = Link::open(&session, &Uuid::new_v4().simple().to_string())
-                .await?
-                .cluster()
-                .await?;
-            if check.active_device_id != id
-                || !check.player_state.is_paused
-                || check.device.get(&id).is_none_or(|d| d.is_offline)
-                || check.player_state.position_as_of_timestamp.abs_diff(27000) > 2000
-            {
-                return Err("Paused receiver disappeared");
-            }
-            Ok(())
-        };
-        let mut state = state::Publisher::new(&id, player.snapshot());
-        let receiver = async {
-            tokio::select! {
-                r = target.listen(&jobs,&player,&tx,&mut state,&mut cmd_rx) => return r,
-                _ = disconnect => {}
-            }
-            target.close().await?;
-            target = Link::open(&session, &id).await?;
-            tx.send_modify(|s| s.status = "Connecting…".into());
-            let _ = reopened.send(());
-            target
-                .listen(&jobs, &player, &tx, &mut state, &mut cmd_rx)
-                .await
-        };
-        let outcome = tokio::select! {
-            r = receiver => r,
-            r = timeout(Duration::from_secs(100), scenario) => r.unwrap_or(Err("Timed out")),
-        };
-        player.stop();
-        let _ = tokio::join!(target.close(), phone.close());
-        outcome.unwrap();
-    }
-
     #[tokio::test]
     #[ignore = "registers a temporary inactive device in the signed-in Spotify account"]
     async fn live_connect_registration() {
@@ -1987,46 +1645,12 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let registered = link.put(&initial(&id, 0.0)).await;
+        let registered = link.put(&initial(&id)).await;
         let removed = link.close().await;
         let cluster = registered.unwrap();
-        assert!(cluster
-            .device
-            .get(&id)
-            .is_some_and(|d| d.name == "Fly Wave" && d.can_play));
+        // Registered, but not one to choose.
+        assert!(!cluster.device.contains_key(&id));
         assert!(cluster.active_device_id != id);
         removed.unwrap();
-    }
-
-    #[tokio::test]
-    #[ignore = "requires Fly Wave running with Spotify Connect enabled"]
-    async fn live_running_receiver() {
-        let prefs: Extras = serde_json::from_slice(
-            &std::fs::read(user_data::data_dir().join("interface.json")).unwrap(),
-        )
-        .unwrap();
-        let s = AuthSession::from_default()
-            .await
-            .map_err(|_| "session unavailable")
-            .unwrap();
-        let id = Uuid::new_v4().simple().to_string();
-        let link = Link::open(&s, &id).await.unwrap();
-        let cluster = link.cluster().await.unwrap();
-        eprintln!(
-            "desktop active={}, paused={}, other active={}",
-            cluster.active_device_id == prefs.connect_id,
-            cluster.player_state.is_paused,
-            !cluster.active_device_id.is_empty() && cluster.active_device_id != prefs.connect_id
-        );
-        let desktop = cluster
-            .device
-            .get(&prefs.connect_id)
-            .expect("desktop missing from cluster");
-        assert!(
-            !desktop.is_offline
-                && desktop.can_play
-                && desktop.name == "Fly Wave"
-                && desktop.capabilities.is_controllable
-        );
     }
 }

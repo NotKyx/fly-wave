@@ -5,7 +5,7 @@ Fly Wave es de Fly Labs, con [su propia licencia](LICENSE). Se apoya en estos pr
 | Proyecto | Qué aporta | Licencia |
 |---|---|---|
 | [Rustify](https://github.com/Davidonchik/rustify) | La base del código con la que empezó Fly Wave: ventana, catálogo y conexión con Spotify. El diseño actual, el DJ, la reproducción y las actualizaciones son de Fly Labs. | MIT, en [licenses/rustify.txt](licenses/rustify.txt) |
-| [librespot](https://github.com/librespot-org/librespot), con los cambios de [crmne](https://github.com/crmne/librespot) y los nuestros | Reproducción dentro de la app | MIT, en [vendor/librespot/LICENSE](vendor/librespot/LICENSE) |
+| [librespot](https://github.com/librespot-org/librespot), con los cambios de [crmne](https://github.com/crmne/librespot) y los nuestros | La reproducción de las versiones 0.2.6 y anteriores. Ya no va incluido. | MIT, en [licenses/librespot.txt](licenses/librespot.txt) |
 | [rust-glass](https://github.com/MasterKPG/rust-glass), modificado | El motor que dibuja la interfaz | [MIT](vendor/rust-glass/LICENSE-MIT) o [Apache-2.0](vendor/rust-glass/LICENSE-APACHE) |
 | Demás bibliotecas de Rust | Red, sonido, imágenes y otras | [licenses/rust-dependencies.txt](licenses/rust-dependencies.txt) |
 

@@ -646,7 +646,7 @@ impl Desk {
                         false,
                     )
                 {
-                    self.dj_skip_speech(ui.ctx);
+                    self.dj_skip_speech();
                 }
                 continue;
             }

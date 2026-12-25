@@ -18,7 +18,7 @@ pub enum Event {
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
     Scanned(bool),
-    Cache(Option<u64>),
+    Cache(u64),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
     /// The account's crossfade was changed on some device.
@@ -309,18 +309,16 @@ impl Jobs {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
     }
-    /// Measures or clears the songs kept here. Soloist clears its own.
-    pub fn cache(&self, clear: bool, hosted: bool) {
+    /// How much room Soloist's songs take.
+    pub fn cache(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || {
-            let cache = AudioCache::default_dir();
-            let res = if clear {
-                cache.clear().map(|()| 0)
-            } else {
-                cache.size().map(|own| own + if hosted { folder_size(&soloist::cache_dir()) } else { 0 })
-            };
-            j.send(Event::Cache(res.ok()))
+            j.send(Event::Cache(folder_size(&soloist::cache_dir())))
         });
+    }
+    /// Versions up to 0.2.6 could play on their own and kept songs for it.
+    pub fn drop_old_audio(&self) {
+        tokio::task::spawn_blocking(flywave_core::old_audio::clear);
     }
     pub fn history(&self) {
         let j = self.clone();

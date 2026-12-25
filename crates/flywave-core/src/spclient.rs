@@ -4,7 +4,6 @@ use crate::proto::{field_bytes, field_string, field_varint, first_bytes, parse_f
 use serde_json::Value;
 use flywave_proto::endpoints::*;
 use flywave_proto::DESKTOP_VERSION;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,10 +26,6 @@ impl AudioQuality {
         self as usize
     }
 
-    pub fn from_index(i: usize) -> Self {
-        Self::ALL.get(i).copied().unwrap_or(Self::Auto)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
@@ -39,16 +34,6 @@ impl AudioQuality {
             Self::Low => "Low 96 kbps",
         }
     }
-}
-
-static AUDIO_QUALITY: AtomicU8 = AtomicU8::new(AudioQuality::Auto as u8);
-
-pub fn audio_quality() -> AudioQuality {
-    AudioQuality::from_index(AUDIO_QUALITY.load(Ordering::Relaxed) as usize)
-}
-
-pub fn set_audio_quality(quality: AudioQuality) {
-    AUDIO_QUALITY.store(quality as u8, Ordering::Relaxed);
 }
 
 /// Resolved autoplay continuation for a playback context.
@@ -286,59 +271,6 @@ impl SpClient {
         }
         Ok(token)
     }
-
-    /// Official track relinking. Returns the playable audio track URI when
-    /// Spotify maps a track to another edition (e.g. explicit -> clean), or
-    /// provides a separate video version alongside the audio track.
-    pub async fn resolved_track_uri(&self, uri: &str) -> Option<String> {
-        if !uri.starts_with("spotify:track:") {
-            return None;
-        }
-        let url = format!(
-            "{SPCLIENT_BASE}{PATH_TRACK_PLAYBACK_MEDIA}{}?manifestFileFormat=file_ids_mp3",
-            encode_segment(uri)
-        );
-        let v = self.api.get_json(&url).await.ok()?;
-        playback_audio_uri(&v, uri)
-    }
-}
-
-/// Picks the audio track from a track-playback media response. Video versions
-/// (music videos) sit next to the audio track with `track_type: "VIDEO"` and
-/// must never be selected for playback; their audio can have extra intro/outro.
-fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
-    let media = v.get("media")?.as_object()?;
-    // Not every video says that it is one, but the song it belongs to does.
-    let videos: Vec<&str> = media
-        .values()
-        .filter_map(|entry| entry.get("video_version_uri")?.as_str())
-        .collect();
-    let mut audio = None;
-    let mut fallback = None;
-    for (key, entry) in media {
-        let item = entry.get("item").unwrap_or(entry);
-        let kind = item.get("track_type").and_then(Value::as_str).unwrap_or("");
-        if kind == "VIDEO" {
-            continue;
-        }
-        let resolved = item
-            .pointer("/metadata/uri")
-            .and_then(Value::as_str)
-            .filter(|u| !u.is_empty())
-            .unwrap_or(key.as_str());
-        if videos.contains(&key.as_str()) || videos.contains(&resolved) {
-            continue;
-        }
-        if kind == "AUDIO" {
-            if resolved == uri {
-                return None;
-            }
-            audio.get_or_insert(resolved);
-        } else if fallback.is_none() || resolved == uri {
-            fallback = Some(resolved);
-        }
-    }
-    audio.or(fallback).filter(|r| *r != uri).map(str::to_string)
 }
 
 /// Parses the JSON returned by `/context-resolve/v1/autoplay`.
@@ -424,81 +356,8 @@ mod tests {
     }
 
     #[test]
-    fn a_music_video_without_a_type_is_not_played() {
-        // Known by its key in one entry and by its own address in another.
-        let v = serde_json::json!({
-            "media": {
-                "spotify:track:a": {"item": {"metadata": {"uri": "spotify:track:clip"}}},
-                "spotify:track:b": {"item": {"metadata": {"uri": "spotify:track:a"}}},
-                "spotify:track:song": {"video_version_uri": "spotify:track:a"}
-            }
-        });
-        assert_eq!(
-            playback_audio_uri(&v, "spotify:track:asked").as_deref(),
-            Some("spotify:track:song")
-        );
-    }
-
-    #[test]
-    fn the_song_asked_for_is_kept_when_it_can_play() {
-        let audio = |uri: &str| serde_json::json!({"item": {"track_type": "AUDIO", "metadata": {"uri": uri}}});
-        let v = serde_json::json!({
-            "media": {
-                "spotify:track:other": audio("spotify:track:other"),
-                "spotify:track:song": audio("spotify:track:song")
-            }
-        });
-        assert_eq!(playback_audio_uri(&v, "spotify:track:song"), None);
-        assert_eq!(playback_audio_uri(&v, "spotify:track:other"), None);
-        // Another edition only when this one is not there.
-        assert_eq!(
-            playback_audio_uri(&v, "spotify:track:gone").as_deref(),
-            Some("spotify:track:other")
-        );
-    }
-
-    #[test]
     fn rejects_empty_autoplay_context() {
         let raw = br#"{"uri": "spotify:station:track:x", "pages": [{"tracks": []}]}"#;
         assert!(parse_autoplay_context(raw).is_err());
     }
-
-    #[test]
-    fn playback_media_prefers_audio_over_video_version() {
-        let v = serde_json::json!({
-            "media": {
-                "spotify:track:video": {
-                    "item": {
-                        "track_type": "VIDEO",
-                        "metadata": {"uri": "spotify:track:video"}
-                    },
-                    "video_version_uri": null
-                },
-                "spotify:track:audio": {
-                    "item": {
-                        "track_type": "AUDIO",
-                        "metadata": {"uri": "spotify:track:audio"}
-                    },
-                    "video_version_uri": "spotify:track:video"
-                }
-            }
-        });
-        assert_eq!(playback_audio_uri(&v, "spotify:track:audio"), None);
-        assert_eq!(
-            playback_audio_uri(&v, "spotify:track:relinked"),
-            Some("spotify:track:audio".into())
-        );
-        let video_only = serde_json::json!({
-            "media": {
-                "spotify:track:video": {
-                    "item": {
-                        "track_type": "VIDEO",
-                        "metadata": {"uri": "spotify:track:video"}
-                    }
-                }
-            }
-        });
-        assert_eq!(playback_audio_uri(&video_only, "spotify:track:video"), None);
-    }
-
 }

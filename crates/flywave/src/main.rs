@@ -51,7 +51,7 @@ use flywave_core::{
     discord, local_files, login, lyrics,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
-    ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
+    ApiClient, AuthSession, Pathfinder, SpClient, SpotifyError,
 };
 use flywave_player::{Player, PlayerCommand, PlayerState, RepeatMode, EQ_BANDS, EQ_MAX_DB};
 use std::{
@@ -437,9 +437,10 @@ impl App for FlyWave {
                 d.movie.release_video(ctx);
             }
             d.finish_edits();
+            d.v.guide.away();
             d.hosted_tick(None);
             d.audio = d.current_audio();
-            d.dj_hosted_tick(None);
+            d.dj_tick(None);
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&d.audio).is_err();
             }

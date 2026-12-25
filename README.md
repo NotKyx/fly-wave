@@ -96,7 +96,7 @@ En tu PC las cifras pueden cambiar.
 
 | Portada en grande | Asistente para conectar tu Spotify |
 |---|---|
-| <img src="docs/img/completa.webp" alt="La portada de la canción en grande sobre un fondo con sus colores"> | <img src="docs/img/vincular.webp" alt="Los tres pasos, con dibujos, para conectar tu Spotify"> |
+| <img src="docs/img/completa.webp" alt="La portada de la canción en grande sobre un fondo con sus colores"> | <img src="docs/img/vincular.webp" alt="Los dos toques, con dibujos, para elegir Fly Wave en el Spotify del móvil"> |
 
 <sub>Capturas de la app con canciones, artistas y portadas inventadas.</sub>
 
@@ -104,7 +104,7 @@ En tu PC las cifras pueden cambiar.
 
 1. Pulsa el botón [**Descargar**](#descargar) y abre el archivo, que queda en tu carpeta **Descargas**.
 2. Inicia sesión en la página de Spotify que se abre.
-3. Si tu cuenta lo necesita, un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, espera la descarga y elige «Fly Wave» una vez desde el Spotify de tu móvil. Después ya no hace falta el móvil.
+3. Un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, espera la descarga y elige «Fly Wave» una vez desde el Spotify de tu móvil. Después ya no hace falta el móvil.
 
 **Requisitos:** Windows 10 u 11 de 64 bits y Spotify Premium.
 
@@ -175,13 +175,13 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 > [!NOTE]
 > Este programa fue trabajado a detalle, combinando conocimientos de programación y *vibe coding* (desarrollo con ayuda de inteligencia artificial).
 
-Fly Wave nació a partir del código de [Rustify](https://github.com/Davidonchik/rustify) y reproduce con [librespot](https://github.com/librespot-org/librespot), ambos con licencia MIT. Gracias a sus autores. La lista completa está en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Fly Wave nació a partir del código de [Rustify](https://github.com/Davidonchik/rustify) y, hasta la versión 0.2.6, también reproducía con [librespot](https://github.com/librespot-org/librespot), ambos con licencia MIT. Gracias a sus autores. Hoy las canciones de Spotify suenan con Soloist, su reproductor oficial. La lista completa está en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Licencia
 
 Fly Wave es gratis. El código se puede leer, pero no es de código abierto: © 2026 Fly Labs, todos los derechos reservados. Los detalles están en [LICENSE](LICENSE).
 
-Rustify, librespot y los demás componentes incluidos conservan sus propias licencias, listadas en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Rustify y los demás componentes incluidos conservan sus propias licencias, listadas en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Fly Wave no está afiliado a Spotify AB. Spotify es una marca de Spotify AB.
 

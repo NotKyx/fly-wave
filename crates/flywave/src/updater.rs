@@ -1423,7 +1423,7 @@ impl News {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1495,7 +1495,7 @@ mod tests {
     }
 
     /// An updater whose check has just found a version.
-    fn found(manual: bool) -> Updater {
+    pub fn found(manual: bool) -> Updater {
         let (tx, rx) = mpsc::channel();
         tx.send(Ok(Some(release("99.0.0")))).unwrap();
         let mut u = Updater::default();
