@@ -7,7 +7,6 @@ pub enum SpotifyError {
     Status { status: u16, body: String },
     Json(serde_json::Error),
     Io(std::io::Error),
-    UnknownQuery(&'static str),
 }
 
 impl SpotifyError {
@@ -35,7 +34,6 @@ impl fmt::Display for SpotifyError {
             }
             SpotifyError::Json(e) => write!(f, "json error: {e}"),
             SpotifyError::Io(e) => write!(f, "io error: {e}"),
-            SpotifyError::UnknownQuery(name) => write!(f, "unknown GraphQL query: {name}"),
         }
     }
 }

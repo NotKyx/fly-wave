@@ -56,7 +56,7 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+                BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
                 SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
             },
@@ -104,15 +104,31 @@ mod imp {
         if search.visible && !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
-        let mut text = [0u16; 64];
-        let len = GetWindowTextW(hwnd, &mut text);
-        if len > 0
-            && String::from_utf16_lossy(&text[..len as usize]) == "Fly Wave"
-            && !search.found.contains(&hwnd)
-        {
+        let read = |text: [u16; 64], len: i32| {
+            String::from_utf16_lossy(&text[..usize::try_from(len).unwrap_or(0)])
+        };
+        let (mut title, mut class) = ([0u16; 64], [0u16; 64]);
+        let long = GetWindowTextW(hwnd, &mut title);
+        let wide = GetClassNameW(hwnd, &mut class);
+        if is_player(&read(title, long), &read(class, wide)) && !search.found.contains(&hwnd) {
             search.found.push(hwnd);
         }
         BOOL(1)
+    }
+
+    /// The name alone is not enough: a folder called like the app shows it too,
+    /// and closing that by force would take the whole desktop with it. Every
+    /// version so far has winit's own class.
+    fn is_player(title: &str, class: &str) -> bool {
+        title == "Fly Wave" && class == "Window Class"
+    }
+
+    #[test]
+    fn a_folder_with_the_same_name_is_not_the_player() {
+        assert!(is_player("Fly Wave", "Window Class"));
+        assert!(!is_player("Fly Wave", "CabinetWClass"));
+        assert!(!is_player("Fly Wave - notas", "Window Class"));
+        assert!(!is_player("", ""));
     }
 
     fn player_windows(visible: bool) -> Vec<HWND> {

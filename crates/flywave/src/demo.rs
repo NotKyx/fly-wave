@@ -162,7 +162,6 @@ async fn stage(w: u32, h: u32, scale: f32, covers: &std::path::Path) -> (Headles
     assert_eq!(desk.jobs.user, "");
     i18n::set(i18n::Language::Spanish);
     desk.news = None;
-    desk.player.set_auto_advance(false);
     // Whatever was asked for at start can't arrive any more.
     desk.loading.clear();
     desk.errors.clear();
@@ -443,8 +442,8 @@ async fn a_list_fills_in() {
     assert!(app.0.shown(&route).is_none());
 }
 
-/// Songs from Spotify wait for Soloist, whichever way they are asked for, and
-/// the files on this computer do not.
+/// Songs from Spotify wait for Soloist, whichever way they are asked for. Files
+/// that someone added to a list say why they do not play.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the demo session"]
 async fn songs_wait_for_soloist() {
@@ -472,20 +471,32 @@ async fn songs_wait_for_soloist() {
         std::thread::sleep(Duration::from_millis(60));
         assert!(desk.player.snapshot().now_playing.is_none(), "{n}: it reached the player");
     }
-    // The file that was chosen, and after it only files.
-    let mut desk = fresh();
-    desk.start("List", "spotify:playlist:demo", &list, 1);
-    std::thread::sleep(Duration::from_millis(60));
-    let now = desk.player.snapshot();
-    assert!(!desk.v.guide.pairing());
-    assert_eq!(now.now_playing.as_ref().unwrap().uri, list[1].uri);
-    let next: Vec<_> = now.upcoming.iter().map(|u| u.track.uri.as_str()).collect();
-    assert_eq!(next, [list[3].uri.as_str()]);
     // Set up, the same song goes to Soloist and there is no guide.
-    let mut desk = fresh();
-    desk.extra.soloist = Some(true);
+    let ready = || {
+        let mut desk = fresh();
+        desk.extra.soloist = Some(true);
+        desk
+    };
+    let going = |desk: &Desk| desk.v.starting.as_ref().map(|s| s.track.uri.clone());
+    let mut desk = ready();
     desk.start("List", "spotify:playlist:demo", &list, 2);
-    assert!(!desk.v.guide.pairing() && desk.v.starting.is_some());
+    assert!(!desk.v.guide.pairing() && desk.v.notice.is_none());
+    assert_eq!(going(&desk).as_deref(), Some(list[2].uri.as_str()));
+    // A file gives way to the next song. By itself there is nothing to play.
+    let mut desk = ready();
+    desk.start("List", "spotify:playlist:demo", &list, 1);
+    assert!(desk.v.notice.is_some());
+    assert_eq!(going(&desk).as_deref(), Some(list[2].uri.as_str()));
+    let alone: [Ask; 3] = [
+        |d, l| d.start("List", "spotify:playlist:demo", &l[1..2], 0),
+        |d, l| d.single(&l[1]),
+        |d, l| d.v.notice = d.queue_track_active(&l[1], false).err(),
+    ];
+    for ask in alone {
+        let mut desk = ready();
+        ask(&mut desk, &list);
+        assert!(desk.v.notice.is_some() && going(&desk).is_none() && !desk.v.guide.pairing());
+    }
 }
 
 /// The app is not reachable from the guide, but a new version and the way out

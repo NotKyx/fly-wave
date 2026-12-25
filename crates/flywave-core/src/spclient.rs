@@ -22,10 +22,6 @@ pub enum AudioQuality {
 impl AudioQuality {
     pub const ALL: [Self; 4] = [Self::Auto, Self::High, Self::Normal, Self::Low];
 
-    pub fn index(self) -> usize {
-        self as usize
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
@@ -50,7 +46,6 @@ pub struct SpClient {
     api: ApiClient,
 }
 
-
 // These caches are process-wide so the playback engine and background
 // prefetch/autoplay workers share learned format hints, Client-Tokens,
 // rate-limit cooldowns and pre-fetched audio even though each worker owns its
@@ -63,10 +58,6 @@ fn shared_client_token() -> &'static Mutex<Option<(String, Instant)>> {
 impl SpClient {
     pub fn new(api: ApiClient) -> Self {
         Self { api }
-    }
-
-    pub fn api(&self) -> &ApiClient {
-        &self.api
     }
 
     /// `[verified]` GET /playlist/v2/playlist/{id}?format=json
@@ -140,14 +131,6 @@ impl SpClient {
             )
             .await?;
         parse_autoplay_context(&raw)
-    }
-
-    /// `[verified]` GET /identity/v3/user/username/{username} -> protobuf bytes.
-    pub async fn user_profile_proto(&self, username: &str) -> Result<Vec<u8>, SpotifyError> {
-        let url = format!("{SPCLIENT_BASE}{PATH_IDENTITY_USER_USERNAME}{username}");
-        self.api
-            .get_bytes(&url, "application/protobuf")
-            .await
     }
 
     /// `[verified]` GET /user-profile-view/v3/profile/{username}?playlist_limit=...

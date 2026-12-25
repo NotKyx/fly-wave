@@ -133,39 +133,6 @@ fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyErro
     Ok(())
 }
 
-#[derive(Clone, Debug)]
-pub struct StoredRefreshInfo {
-    pub expires_in: u64,
-    pub rotated: bool,
-}
-
-/// Refreshes the stored standard OAuth session and immediately persists the
-/// (possibly rotated) refresh token + new access token. Use this instead of
-/// calling `auth::refresh_plain` directly, otherwise a rotated refresh token
-/// is lost and the stored session becomes unusable.
-pub async fn refresh_stored_session() -> Result<StoredRefreshInfo, SpotifyError> {
-    let mut session = load_stored_session().ok_or(SpotifyError::MissingToken)?;
-    let refreshed = crate::auth::refresh_plain(&session.refresh_token).await?;
-    let rotated = refreshed
-        .new_refresh_token
-        .as_deref()
-        .map(|t| !t.is_empty())
-        .unwrap_or(false);
-    if let Some(new_refresh) = refreshed.new_refresh_token {
-        if !new_refresh.is_empty() {
-            session.refresh_token = new_refresh;
-        }
-    }
-    session.access_token = refreshed.access_token;
-    let lifetime_ms = refreshed.expires_in.saturating_mul(1000).max(60_000);
-    session.expires_at_ms = now_ms().saturating_add(lifetime_ms);
-    save_stored_session(&session)?;
-    Ok(StoredRefreshInfo {
-        expires_in: refreshed.expires_in,
-        rotated,
-    })
-}
-
 /// Removes the stored device-login session (logout). Does not touch the
 /// official desktop `dbrts` credentials.
 pub fn logout() -> Result<(), SpotifyError> {
@@ -176,15 +143,6 @@ pub fn logout() -> Result<(), SpotifyError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(SpotifyError::Io(e)),
     }
-}
-
-/// Updates the persisted session after a refresh, preserving username/scope.
-pub fn update_stored_tokens(refresh_token: &str, access_token: &str, expires_at_ms: u64) {
-    let mut session = load_stored_session().unwrap_or_default();
-    session.refresh_token = refresh_token.to_string();
-    session.access_token = access_token.to_string();
-    session.expires_at_ms = expires_at_ms;
-    let _ = save_stored_session(&session);
 }
 
 /// Ignore late refresh replies after sign-out or switching accounts.

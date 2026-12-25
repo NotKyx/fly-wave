@@ -324,33 +324,6 @@ pub async fn move_playlist_items(
     Ok(())
 }
 
-/// Removes every occurrence of `track_uri` from a playlist by first resolving
-/// the playlist's row uids through `fetchPlaylist`.
-pub async fn remove_track_from_playlist(
-    api: &ApiClient,
-    playlist_uri: &str,
-    track_uri: &str,
-) -> Result<usize, SpotifyError> {
-    let sp = SpClient::new(api.clone());
-    let page = crate::catalog::load_playlist_for(&sp, api, playlist_uri, None).await?;
-    let uids: Vec<String> = page
-        .tracks
-        .iter()
-        .zip(page.uids.iter())
-        .filter(|(t, _)| t.uri == track_uri)
-        .map(|(_, u)| u.clone())
-        .filter(|u| !u.is_empty())
-        .collect();
-    if uids.is_empty() {
-        return Err(SpotifyError::Status {
-            status: 0,
-            body: format!("track {track_uri} not found in playlist {playlist_uri}"),
-        });
-    }
-    remove_from_playlist(api, playlist_uri, &uids).await?;
-    Ok(uids.len())
-}
-
 // ---------------------------------------------------------------------------
 // Rootlist + playlist metadata (ListChanges JSON on spclient playlist/v2)
 

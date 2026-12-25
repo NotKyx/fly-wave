@@ -167,8 +167,6 @@ impl Extras {
             self.soloist = Some(true);
             self.player_settled = false;
         }
-        // It is controlled through Connect.
-        self.no_connect = false;
     }
 }
 

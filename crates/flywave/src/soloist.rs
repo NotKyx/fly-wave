@@ -605,17 +605,26 @@ fn install(app: &Path, stage: &Path) -> Result<Build> {
     }
     let home = app.join(name);
     build.exe = home.join(EXE);
-    if !build.exe.is_file() {
-        // An antivirus may still be reading the new program.
-        let start = Instant::now();
-        while std::fs::rename(stage, &home).is_err() {
-            if start.elapsed() > Duration::from_secs(5) {
-                return Err("Soloist could not be saved");
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
+    place(stage, &home)?;
     Ok(build)
+}
+
+/// Puts a build where it belongs, unless it is there and whole.
+fn place(stage: &Path, home: &Path) -> Result<()> {
+    if home.join(EXE).is_file() {
+        return Ok(());
+    }
+    // What an antivirus left of it: nothing can take its place while it is there.
+    let _ = std::fs::remove_dir_all(home);
+    // It may still be reading the new program.
+    let start = Instant::now();
+    while std::fs::rename(stage, home).is_err() {
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("Soloist could not be saved");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
 }
 
 fn quality_level(quality: AudioQuality) -> Option<u8> {
@@ -1528,6 +1537,27 @@ mod tests {
         std::fs::create_dir(app.join("900-9.0")).unwrap(); // no program in it
         let found: Vec<u64> = builds(&app).iter().map(|b| b.built).collect();
         assert_eq!(found, [300, 100]);
+        std::fs::remove_dir_all(app).unwrap();
+    }
+
+    #[test]
+    fn a_player_that_an_antivirus_took_comes_back() {
+        let app = scratch();
+        let (home, stage) = (app.join("100-1.0"), app.join("staging-1"));
+        for dir in [&home, &stage] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("CHANGELOG.md"), b"").unwrap();
+        }
+        std::fs::write(stage.join(EXE), b"new").unwrap();
+        assert!(builds(&app).is_empty());
+        place(&stage, &home).unwrap();
+        assert_eq!(std::fs::read(home.join(EXE)).unwrap(), b"new");
+        assert_eq!(builds(&app).len(), 1);
+        // One that works is not touched.
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join(EXE), b"other").unwrap();
+        place(&stage, &home).unwrap();
+        assert_eq!(std::fs::read(home.join(EXE)).unwrap(), b"new");
         std::fs::remove_dir_all(app).unwrap();
     }
 

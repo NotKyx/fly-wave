@@ -438,7 +438,7 @@ impl Desk {
     /// Answers a request or, without one, begins another set.
     fn dj_load(&mut self, ctx: &mut Context, prompt: Option<String>) {
         if !self.hosted() {
-            let why = friendly(flywave_player::NEEDS_SOLOIST);
+            let why = needs_soloist();
             self.dj.show_feed(ctx.time, Feed::Line(why.into()));
             if soloist::SUPPORTED {
                 self.open_guide();
@@ -775,9 +775,7 @@ impl Desk {
         }
         let ready = intro.voices.is_empty() && intro.songs.is_some();
         if let Some(clip) = intro.clip.as_mut() {
-            // On repeat the voice would start again: then it is not cut short.
-            let once = self.local.repeat == RepeatMode::Off;
-            let lead = if ready && once { LEAD_MS } else { 0 };
+            let lead = if ready { LEAD_MS } else { 0 };
             if !skip && !intro.skipped && !clip.over(&self.local, lead) {
                 return;
             }
@@ -803,12 +801,7 @@ impl Desk {
             self.dj.spoken(time, &voice);
             voice.title = tr("DJ is speaking").into();
             voice.artist_names = self.dj_name().to_owned();
-            self.player.play_context(
-                tr("Spotify DJ").into(),
-                hosted::VOICE.into(),
-                vec![voice],
-                0,
-            );
+            self.player.say(tr("Spotify DJ").into(), hosted::VOICE.into(), voice);
         } else if let Some(songs) = intro.songs.take() {
             self.dj.intro = None;
             self.dj_hosted_request(&songs);

@@ -140,11 +140,6 @@ impl Pathfinder {
         Ok(v)
     }
 
-    /// `[verified]` getAlbum query.
-    pub async fn get_album(&self, uri: &str) -> Result<Value, SpotifyError> {
-        self.get_album_page(uri, 0).await
-    }
-
     /// Tracks of an album from `offset` on, at most [`ALBUM_PAGE`] of them.
     pub async fn get_album_page(&self, uri: &str, offset: usize) -> Result<Value, SpotifyError> {
         self.persisted(

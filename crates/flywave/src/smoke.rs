@@ -945,7 +945,6 @@ async fn live_tour() {
     host.ctx.theme.body_size = 15.;
     css::apply_to_context(&mut host.ctx, ACCENT);
     let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
-    desk.player.set_auto_advance(false);
     if let Ok(language) = std::env::var("FLY_TOUR_LANG") {
         // As someone who plays through Soloist and picks another language.
         desk.extra.soloist = Some(true);

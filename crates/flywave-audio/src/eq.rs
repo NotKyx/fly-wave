@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
-pub const EQ_FREQUENCIES: [f32; EQ_BANDS] = [60., 150., 400., 1000., 2400., 15000.];
 pub const EQ_MAX_DB: f32 = 12.;
 pub const PRO_FREQ: [f32; 12] = [
     30., 60., 95., 150., 250., 400., 630., 1000., 2400., 4800., 8000., 15000.,

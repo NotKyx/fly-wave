@@ -73,9 +73,6 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn is_playable(&self) -> bool {
-        self.playable
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,38 +372,6 @@ pub struct UserProfileView {
     pub followers_list: Vec<Card>,
     pub following_list: Vec<Card>,
     pub recent_artists: Vec<Card>,
-}
-
-#[derive(Clone, Debug)]
-pub enum Load<T> {
-    Idle,
-    Loading,
-    Ready(T),
-    Error(String),
-}
-
-impl<T> Load<T> {
-    pub fn is_loading(&self) -> bool {
-        matches!(self, Load::Loading)
-    }
-    pub fn ready(&self) -> Option<&T> {
-        match self {
-            Load::Ready(v) => Some(v),
-            _ => None,
-        }
-    }
-    pub fn error(&self) -> Option<&str> {
-        match self {
-            Load::Error(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl<T> Default for Load<T> {
-    fn default() -> Self {
-        Load::Idle
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1887,18 +1852,10 @@ pub async fn load_track_credits(
     Ok(parse_track_credits(&v))
 }
 
-pub fn parse_uri_kind(uri: &str) -> (EntityKind, String) {
-    if let Some(id) = uri.strip_prefix("spotify:track:") {
-        (EntityKind::Track, id.to_string())
-    } else if let Some(id) = uri.strip_prefix("spotify:album:") {
-        (EntityKind::Album, id.to_string())
-    } else if let Some(id) = uri.strip_prefix("spotify:artist:") {
-        (EntityKind::Artist, id.to_string())
-    } else if let Some(id) = uri.strip_prefix("spotify:playlist:") {
-        (EntityKind::Playlist, id.to_string())
-    } else {
-        (EntityKind::Other, uri.to_string())
-    }
+/// A file someone added to a playlist from their own device. Spotify has only
+/// its name.
+pub fn is_local_uri(uri: &str) -> bool {
+    uri.starts_with("spotify:local:")
 }
 
 pub fn format_ms(ms: u64) -> String {
@@ -1910,17 +1867,6 @@ pub fn format_ms(ms: u64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
-    }
-}
-
-pub fn format_duration_long(ms: u64) -> String {
-    let total_min = ms / 60000;
-    let h = total_min / 60;
-    let m = total_min % 60;
-    if h > 0 {
-        format!("{h} hr {m} min")
-    } else {
-        format!("{m} min")
     }
 }
 
@@ -1975,10 +1921,6 @@ pub async fn load_home(
 pub async fn load_browse(pf: &Pathfinder) -> Result<Vec<BrowseCard>, SpotifyError> {
     let v = pf.browse_all().await?;
     Ok(parse_browse(&v))
-}
-
-pub async fn load_search(pf: &Pathfinder, query: &str) -> Result<SearchData, SpotifyError> {
-    Ok(load_search_with_shows(pf, query).await?.0)
 }
 
 /// Loads one page of a result group. `next` of the returned data has the offset
@@ -2427,17 +2369,6 @@ async fn fetch_graphql_library_tracks(pf: &Pathfinder) -> Result<Vec<Track>, Spo
     Ok(tracks)
 }
 
-/// Loads playlist metadata + items in one paginated web-player GraphQL query
-/// (`fetchPlaylist`), falling back to the spclient playlist + per-track
-/// `getTrack` path if GraphQL is unavailable.
-pub async fn load_playlist(
-    sp: &SpClient,
-    api: &ApiClient,
-    uri: &str,
-) -> Result<PlaylistPage, SpotifyError> {
-    load_playlist_for(sp, api, uri, None).await
-}
-
 /// Loads the signed-in user's Liked Songs (server-side collection) with full
 /// track metadata. The returned page keeps [`COLLECTION_TRACKS_URI`] as `uri`.
 pub async fn load_liked_songs_for(
@@ -2520,134 +2451,6 @@ pub async fn load_playlist_for(
         }
     }
     Ok(page)
-}
-
-/// Loads the user's rootlist and metadata for each saved playlist.
-pub async fn load_library(
-    api: &ApiClient,
-    username: Option<String>,
-) -> Result<Vec<PlaylistSummary>, SpotifyError> {
-    let username = username.unwrap_or_default();
-    if username.is_empty() {
-        return Err(SpotifyError::Status {
-            status: 0,
-            body: "no username for library (use a DPoP session or store profile)".into(),
-        });
-    }
-    let sp = SpClient::new(api.clone());
-    let root = sp.rootlist_v2_json(&username).await?;
-    let uris: Vec<String> = root
-        .pointer("/contents/items")
-        .and_then(|i| i.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|it| it.get("uri").and_then(|u| u.as_str()))
-                .filter(|u| u.starts_with("spotify:playlist:"))
-                .map(|u| u.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut out: Vec<PlaylistSummary> = Vec::new();
-    for chunk in uris.chunks(12) {
-        let mut handles = Vec::new();
-        for (i, u) in chunk.iter().enumerate() {
-            let api2 = api.clone();
-            let uri2 = u.clone();
-            let viewer = username.clone();
-            handles.push(tokio::spawn(async move {
-                let id = uri2
-                    .strip_prefix("spotify:playlist:")
-                    .unwrap_or(&uri2)
-                    .to_string();
-                let sp2 = SpClient::new(api2.clone());
-                let res = match sp2.playlist_v2_json(&id).await {
-                    Ok(v) => {
-                        let mut summary = parse_playlist_summary(&v, &uri2);
-                        if summary.owner.is_empty()
-                            || summary.owner.eq_ignore_ascii_case(&viewer)
-                        {
-                            summary.owner = "You".to_string();
-                        }
-                        if summary.art.sources.is_empty() {
-                            let first_uri = v
-                                .pointer("/contents/items")
-                                .and_then(|it| it.as_array())
-                                .and_then(|items| {
-                                    items.iter().find_map(|it| {
-                                        let u = it.get("uri").and_then(|u| u.as_str())?;
-                                        if u.starts_with("spotify:track:") {
-                                            Some(u.to_string())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                });
-                            if let Some(track_uri) = first_uri {
-                                let pf = Pathfinder::new(api2);
-                                if let Ok(tv) = pf.get_track(&track_uri).await {
-                                    let t = tv.pointer("/data/trackUnion").unwrap_or(&tv);
-                                    let track = parse_track(t, &track_uri);
-                                    summary.art = track.art;
-                                }
-                            }
-                        }
-                        Some(summary)
-                    }
-                    Err(_) => None,
-                };
-                (i, res)
-            }));
-        }
-        let mut chunk_out: Vec<Option<PlaylistSummary>> = vec![None; chunk.len()];
-        for h in handles {
-            if let Ok((i, res)) = h.await {
-                if i < chunk_out.len() {
-                    chunk_out[i] = res;
-                }
-            }
-        }
-        out.extend(chunk_out.into_iter().flatten());
-    }
-    Ok(out)
-}
-
-/// Account library overview for a signed-in user: the server-side Liked Songs
-/// summary plus all playlists from the account's rootlist.
-#[derive(Clone, Debug, Default)]
-pub struct AccountLibrary {
-    pub liked_songs: PlaylistSummary,
-    pub playlists: Vec<PlaylistSummary>,
-}
-
-/// Fetches the Liked Songs summary and the account playlist list. Reading the
-/// library needs only a normal desktop/device bearer token and works for free
-/// accounts.
-pub async fn load_account_library(
-    api: &ApiClient,
-    username: &str,
-) -> Result<AccountLibrary, SpotifyError> {
-    if username.is_empty() {
-        return Err(SpotifyError::Status {
-            status: 0,
-            body: "no username for library (use a DPoP session or store profile)".into(),
-        });
-    }
-    let sp = SpClient::new(api.clone());
-    let liked_fut = async {
-        let v = sp.playlist_v2_json(LIKED_SONGS_PLAYLIST_ID).await?;
-        let mut summary = parse_playlist_summary(&v, LIKED_SONGS_URI);
-        if summary.owner.is_empty() || summary.owner.eq_ignore_ascii_case(username) {
-            summary.owner = "You".to_string();
-        }
-        Ok::<PlaylistSummary, SpotifyError>(summary)
-    };
-    let playlists_fut = load_library(api, Some(username.to_string()));
-    let (liked_songs, playlists) = tokio::join!(liked_fut, playlists_fut);
-    Ok(AccountLibrary {
-        liked_songs: liked_songs?,
-        playlists: playlists?,
-    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

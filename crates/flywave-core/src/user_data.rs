@@ -1,12 +1,7 @@
-//! Local user data that lives outside Spotify's own directories:
-//! an offline/UI cache of Liked Songs and UI/player preferences under
-//! `%LOCALAPPDATA%\flywave` on Windows, `~/Library/Application Support/flywave`
-//! on macOS and `~/.local/share/flywave` on Linux.
-//! The authoritative server-side Liked Songs
-//! collection is fetched through `catalog::load_liked_songs_for` and
-//! modified through `actions`.
+//! Settings and other data of this computer, under `%LOCALAPPDATA%\flywave` on
+//! Windows, `~/Library/Application Support/flywave` on macOS and
+//! `~/.local/share/flywave` on Linux.
 
-use crate::catalog::Track;
 use crate::error::SpotifyError;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -130,37 +125,6 @@ pub fn stable_device_id() -> String {
     .clone()
 }
 
-pub fn liked_path() -> PathBuf {
-    data_dir().join("liked.json")
-}
-
-pub fn load_liked_from(path: &Path) -> Vec<Track> {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Loads the locally persisted Liked Songs collection (newest first).
-pub fn load_liked() -> Vec<Track> {
-    load_liked_from(&liked_path())
-}
-
-pub fn save_liked_to(path: &Path, tracks: &[Track]) -> Result<(), SpotifyError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(tracks)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-pub fn save_liked(tracks: &[Track]) {
-    let _ = save_liked_to(&liked_path(), tracks);
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -169,18 +133,8 @@ pub struct Preferences {
     pub shuffle: bool,
     /// "off" | "context" | "track"
     pub repeat: String,
-    pub auto_advance: bool,
-    /// Maximum size of the decrypted audio cache in MiB.
+    /// How much room Soloist's songs may take, in MiB.
     pub audio_cache_limit_mb: u64,
-    pub last_context_uri: String,
-    pub last_context_label: String,
-    pub last_track_uri: String,
-    pub last_position_ms: u64,
-    /// Account that owns the saved playback snapshot; empty for older prefs.
-    pub last_account: String,
-    /// Folders scanned for local audio files.
-    #[serde(default)]
-    pub local_folders: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -189,14 +143,7 @@ impl Default for Preferences {
             volume: 0.8,
             shuffle: false,
             repeat: "off".into(),
-            auto_advance: true,
             audio_cache_limit_mb: 512,
-            last_context_uri: String::new(),
-            last_context_label: String::new(),
-            last_track_uri: String::new(),
-            last_position_ms: 0,
-            last_account: String::new(),
-            local_folders: Vec::new(),
         }
     }
 }
@@ -224,26 +171,6 @@ pub fn save_preferences(prefs: &Preferences) -> Result<(), SpotifyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Track;
-
-    #[test]
-    fn liked_roundtrip_and_missing_file() {
-        let dir = std::env::temp_dir().join(format!("flywave-liked-test-{}", std::process::id()));
-        let path = dir.join("liked.json");
-        let _ = fs::remove_dir_all(&dir);
-        assert!(load_liked_from(&path).is_empty());
-        let tracks = vec![Track {
-            uri: "spotify:track:a".into(),
-            title: "A".into(),
-            playable: true,
-            ..Default::default()
-        }];
-        save_liked_to(&path, &tracks).unwrap();
-        let loaded = load_liked_from(&path);
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].uri, "spotify:track:a");
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn damaged_settings_come_back_and_are_not_written_over() {
@@ -287,12 +214,12 @@ mod tests {
         assert!((loaded.volume - 0.42).abs() < 1e-6);
         assert!(loaded.shuffle);
         assert_eq!(loaded.repeat, "track");
-        p.last_account = "listener".into();
-        p.last_track_uri = "spotify:track:test".into();
-        save_preferences_to(&path, &p).unwrap();
+        // As 0.2.6 left it, with settings that are gone and one turned off.
+        fs::write(&path, r#"{"volume": 0.3, "auto_advance": false, "last_context_uri": "a",
+            "last_position_ms": 5, "last_account": "listener", "local_folders": ["D:\\Music"]}"#).unwrap();
         let loaded = load_preferences_from(&path);
-        assert_eq!(loaded.last_account, "listener");
-        assert_eq!(loaded.last_track_uri, "spotify:track:test");
+        assert!((loaded.volume - 0.3).abs() < 1e-6);
+        assert!(!path.with_extension("bad.json").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

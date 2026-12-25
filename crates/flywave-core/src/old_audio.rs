@@ -1,6 +1,7 @@
-//! Versions up to 0.2.6 could also play songs on their own and kept Spotify's
-//! encrypted files for it. Nothing reads them any more, and they can take
-//! 2 GB, so they go.
+//! Versions up to 0.2.6 could also play songs on their own. They kept Spotify's
+//! encrypted files for it, which can take 2 GB, and a list of the audio files
+//! on this computer. Nothing reads either any more, so they go. The listener's
+//! own files are never touched.
 
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -12,6 +13,7 @@ fn dir() -> PathBuf {
 }
 
 pub fn clear() -> io::Result<()> {
+    let _ = fs::remove_file(crate::user_data::data_dir().join("local_files.json"));
     clear_in(&dir())
 }
 

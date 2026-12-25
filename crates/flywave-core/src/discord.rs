@@ -28,19 +28,6 @@ pub struct DiscordActivity {
 }
 
 impl DiscordActivity {
-    pub fn now(details: impl Into<String>, state: impl Into<String>) -> Self {
-        Self {
-            details: details.into(),
-            state: state.into(),
-            start_timestamp: Some(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            ),
-            ..Self::default()
-        }
-    }
 
     /// Builds an activity for a track/position; the timer is adjusted by the
     /// current playback position so Discord shows the right elapsed time.
@@ -164,11 +151,6 @@ pub fn spawn() -> Option<DiscordPresence> {
         &configured_client_id()?,
         configured_asset(),
     ))
-}
-
-/// Performs only the IPC handshake (for diagnostics / CLI tests).
-pub fn test_handshake(client_id: &str) -> bool {
-    imp::connect_and_handshake(client_id.trim()).is_some()
 }
 
 /// Starts Rich Presence with an explicit client id (used by tests/CLI).
@@ -910,9 +892,15 @@ mod tests {
     fn live_discord_application() {
         let mut pipe = imp::connect_and_handshake(DEFAULT_CLIENT_ID).expect("Discord READY");
         let mut nonce = 1;
-        let mut activity = DiscordActivity::now("Fly Wave", "Rich Presence");
-        activity.end_timestamp = activity.start_timestamp.map(|s| s + 60);
-        activity.link = Some("https://open.spotify.com/".into());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let activity = DiscordActivity {
+            details: "Fly Wave".into(),
+            state: "Rich Presence".into(),
+            start_timestamp: Some(now),
+            end_timestamp: Some(now + 60),
+            link: Some("https://open.spotify.com/".into()),
+            ..Default::default()
+        };
         let reply = send_activity(&mut pipe, pid(), Some(&activity), None, &mut nonce);
         let cleared = send_activity(&mut pipe, pid(), None, None, &mut nonce);
         let data = &reply.expect("SET_ACTIVITY rejected")["data"];

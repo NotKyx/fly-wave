@@ -707,7 +707,6 @@ impl Desk {
                 }
                 self.paging(ui, s.next_offset, 50)
             }
-            Page::Files(ts) => self.files(ui, ts),
             Page::User(p) => self.user_page(ui, p),
             _ => (),
         }

@@ -16,8 +16,6 @@ pub enum Event {
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
-    Picked(Option<String>),
-    Scanned(bool),
     Cache(u64),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
@@ -42,7 +40,6 @@ pub struct Jobs {
     pub user: String,
     pub tx: mpsc::Sender<Event>,
     pub limit: Arc<tokio::sync::Semaphore>,
-    pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
 }
 /// The artists the listener likes most: those with more liked songs, and with
 /// more of the last ones played. `profile` adds who is not among the likes yet.
@@ -257,11 +254,6 @@ impl Jobs {
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
-            Route::Files => Page::Files(
-                tokio::task::spawn_blocking(local_files::all_tracks)
-                    .await
-                    .unwrap_or_default(),
-            ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
         })
     }
@@ -295,19 +287,6 @@ impl Jobs {
     pub fn outputs(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Outputs(Player::outputs())));
-    }
-    pub fn scan(&self, dirs: Vec<String>) {
-        let j = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let paths: Vec<_> = dirs.into_iter().map(PathBuf::from).collect();
-            j.send(Event::Scanned(
-                local_files::scan_and_register(&paths).is_ok(),
-            ));
-        });
-    }
-    pub fn pick_folder(&self) {
-        let j = self.clone();
-        tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
     }
     /// How much room Soloist's songs take.
     pub fn cache(&self) {
@@ -409,11 +388,6 @@ impl Jobs {
             for uri in uris.iter().filter(|u| u.starts_with("spotify:episode:")) {
                 if let Ok(ep) = podcast::load_episode(&pf, uri).await {
                     out.push(ep.as_track());
-                }
-            }
-            if let Ok(mut cache) = j.tracks.lock() {
-                for track in &out {
-                    cache.insert(track.uri.clone(), track.clone());
                 }
             }
             j.send(Event::ConnectTracks(uris, out));

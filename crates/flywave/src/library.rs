@@ -482,7 +482,7 @@ impl Desk {
                     );
                 }
             }
-            if !local_files::is_local_uri(&t.uri)
+            if !is_local_uri(&t.uri)
                 && icon(
                     ui,
                     id.with("like"),
@@ -548,91 +548,6 @@ impl Desk {
                     self.play_index(name, u, ts, i)
                 }
             }
-        }
-    }
-    pub fn files(&mut self, ui: &mut Ui, ts: &[Track]) {
-        title(ui, tr("Local Files"));
-        para(
-            ui,
-            tr("MP3, M4A, AAC, FLAC, Ogg and WAV. Drop a folder here or choose one below."),
-        );
-        ui.horizontal(|ui| {
-            if action(ui, tr("Add folder"), Icon::Plus, true) {
-                self.jobs.pick_folder()
-            }
-            if action(
-                ui,
-                if self.v.scanning {
-                    tr("Scanning…")
-                } else {
-                    tr("Rescan")
-                },
-                Icon::Repeat,
-                false,
-            ) {
-                self.scan()
-            }
-        });
-        for (i, path) in self.prefs.local_folders.clone().iter().enumerate() {
-            let a = row(ui, 36.);
-            text(
-                ui,
-                sub(a, 0., 0., a.width() - 47., 36.),
-                path,
-                14.,
-                Weight::Medium,
-                MUTED,
-            );
-            if !self.v.scanning
-                && icon(
-                    ui,
-                    ("remove", i),
-                    sub(a, a.width() - 34., 1., 34., 34.),
-                    Icon::Close,
-                    tr("Remove folder from library"),
-                    false,
-                )
-            {
-                self.prefs.local_folders.retain(|p| p != path);
-                self.save();
-                let root = PathBuf::from(path);
-                let jobs = self.jobs.clone();
-                self.v.scanning = true;
-                let keep: Vec<_> = self.prefs.local_folders.iter().map(PathBuf::from).collect();
-                tokio::task::spawn_blocking(move || {
-                    let mut files = local_files::load_registry();
-                    files.retain(|f| {
-                        !f.path.starts_with(&root) || keep.iter().any(|k| f.path.starts_with(k))
-                    });
-                    jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
-                });
-            }
-        }
-        self.v.editing |= ui
-            .search_field(&mut self.v.local_filter, tr("Filter local files"))
-            .focused;
-        let q = self.v.local_filter.trim().to_lowercase();
-        let filter: Vec<Track> = if q.is_empty() {
-            vec![]
-        } else {
-            ts.iter()
-                .filter(|t| {
-                    t.title.to_lowercase().contains(&q)
-                        || t.artist_names.to_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect()
-        };
-        let songs = if q.is_empty() { ts } else { &filter };
-        if songs.is_empty() {
-            empty(
-                ui,
-                Icon::Folder,
-                tr("No matching files"),
-                tr("Add a music folder or adjust your search."),
-            )
-        } else {
-            self.tracks(ui, tr("Local Files"), LOCAL, songs, None, None, None)
         }
     }
     pub fn settings(&mut self, ui: &mut Ui) {
@@ -787,9 +702,6 @@ impl Desk {
         }
         self.crossfade_setting(ui);
         self.soloist_settings(ui);
-        if self.hosted() && !cfg!(windows) {
-            para(ui, tr("Spotify’s player makes the sound itself, so the equalizer only changes files on this computer."));
-        }
         self.equalizer(ui);
         let enabled = ui.enabled;
         if self.audio.context_uri == flywave_core::dj::URI {
@@ -815,26 +727,11 @@ impl Desk {
         if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
             self.toggle_shuffle_active()
         }
-        // Spotify's player always goes on to the next song.
-        if !self.hosted() && self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
-            self.player.set_auto_advance(!self.audio.auto_advance)
-        }
         ui.enabled = enabled;
         if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
             self.extra.canvas ^= true
         }
-        // Soloist is controlled through Connect, so with it there is no choice.
-        if !self.hosted() {
-            let on = !self.extra.no_connect;
-            let status = self.connect.status();
-            let note = if on { tr(&status) } else { "" };
-            if self.switch_note(ui, tr("Spotify Connect (beta)"), note, on) {
-                self.extra.no_connect ^= true;
-                self.connect.enable(!self.extra.no_connect);
-                self.save();
-            }
-        }
-        if !self.extra.no_connect && discord::configured_client_id().is_some() {
+        if discord::configured_client_id().is_some() {
             para(
                 ui,
                 tr("Connect uses a private Spotify session, so Discord shows only Fly Wave."),
@@ -994,9 +891,6 @@ impl Desk {
                 false,
             ) {
                 self.popup(ui.ctx, Menu::Clear)
-            }
-            if action(ui, tr("Local Files"), Icon::Folder, false) {
-                self.go(Route::Files)
             }
         });
         section(ui, tr("About Fly Wave"));

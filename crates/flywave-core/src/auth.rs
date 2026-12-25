@@ -15,9 +15,6 @@ const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 pub struct AccessToken(pub String);
 
 impl AccessToken {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 
     /// Load from `SPOTIFY_ACCESS_TOKEN`, or the longest `Bearer BQ...` token in
     /// `SPOTIFY_TOKEN_FILE`. Kept for probe/debug workflows.
@@ -63,12 +60,10 @@ impl fmt::Debug for AccessToken {
     }
 }
 
-/// Result of a DPoP refresh. `Debug` redacts the token/nonce.
+/// Result of a refresh. `Debug` redacts the tokens.
 pub struct RefreshedToken {
     pub access_token: String,
     pub expires_in: u64,
-    pub token_type: String,
-    pub new_nonce: Option<String>,
     pub new_refresh_token: Option<String>,
 }
 
@@ -128,12 +123,6 @@ pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, Spotif
     Ok(RefreshedToken {
         access_token,
         expires_in: json.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(0),
-        token_type: json
-            .get("token_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        new_nonce: None,
         new_refresh_token: json
             .get("refresh_token")
             .and_then(|v| v.as_str())
@@ -235,12 +224,6 @@ impl AuthSession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-
-    /// Forces a refresh and returns the new access token.
-    pub async fn refresh(&self) -> Result<String, SpotifyError> {
-        let mut state = self.inner.state.lock().await;
-        self.refresh_locked(&mut state).await
     }
 
     async fn refresh_locked(&self, state: &mut SessionState) -> Result<String, SpotifyError> {

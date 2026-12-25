@@ -40,7 +40,7 @@ impl Clip {
     }
 
     pub fn decode(&self) -> std::result::Result<flywave_audio::DecodedAudio, String> {
-        let mut audio = flywave_audio::decode_file_bytes((*self.audio).clone(), "mp3")?;
+        let mut audio = flywave_audio::decode((*self.audio).clone(), "mp3")?;
         level_voice(&mut audio.samples, audio.sample_rate as usize * audio.channels as usize);
         Ok(audio)
     }
@@ -683,7 +683,7 @@ mod tests {
                     .collect();
                 let decoded = voices
                     .iter()
-                    .filter(|c| c.decode().is_ok_and(|d| d.duration_ms() > 100))
+                    .filter(|c| c.decode().is_ok_and(|d| d.samples.len() > d.sample_rate as usize / 10))
                     .count();
                 heard |= decoded > 0;
                 eprintln!("requested={request_mode} page={n} songs={} voice={} decoded={decoded} missed={} next={}",page.tracks.len()-voices.len(),voices.len(),page.missed_voice,page.next.is_some());

@@ -566,7 +566,7 @@ impl Desk {
             }
             if !small
                 && t.narration.is_none()
-                && !local_files::is_local_uri(&t.uri)
+                && !is_local_uri(&t.uri)
                 && icon(
                     ui,
                     "fav",
@@ -793,37 +793,21 @@ impl Desk {
         id: &'static str,
         label: &str,
         entries: &mut Vec<QueueEntry>,
-        clear: bool,
     ) {
         let b = row(ui, 26.);
         if b.intersects(&ui.clip) {
             text(
                 ui,
-                sub(b, 0., 0., b.width() - 82., 26.),
+                b,
                 label,
                 13.5,
                 Weight::Semibold,
                 ACCENT,
             );
-            if clear
-                && self.remote_target().is_none()
-                && pill(
-                    ui,
-                    "clear",
-                    sub(b, b.width() - 75., 0., 75., 26.),
-                    tr("Clear"),
-                    None,
-                    false,
-                )
-            {
-                self.player.send(PlayerCommand::ClearQueue)
-            }
         }
         if entries.is_empty() {
             return;
         }
-        let before: Vec<usize> = entries.iter().map(|e| e.snapshot).collect();
-        let old_keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         let (changed, responses) = ui.reorder_with_responses(id, entries, |ui, entry| {
             let b = row(ui, 44.);
             if !b.intersects(&ui.clip) {
@@ -863,36 +847,7 @@ impl Desk {
             );
         });
         if changed {
-            let mut from_local = 0usize;
-            let mut to_local = 0usize;
-            let mut best = 0usize;
-            for (old_i, key) in old_keys.iter().enumerate() {
-                if let Some(new_i) = entries.iter().position(|e| &e.key == key) {
-                    let d = new_i.abs_diff(old_i);
-                    if d > best {
-                        best = d;
-                        from_local = old_i;
-                        to_local = new_i;
-                    }
-                }
-            }
-            if best > 0 {
-                if let (Some(from), Some(to)) = (
-                    before.get(from_local).copied(),
-                    before.get(to_local).copied(),
-                ) {
-                    if from != to {
-                        if self.remote_target().is_some() || self.hosted() {
-                            ui.ctx.toast(
-                                Some(Icon::Info),
-                                tr("Queue is controlled on the active device."),
-                            );
-                        } else {
-                            self.player.move_upcoming(from, to);
-                        }
-                    }
-                }
-            }
+            ui.ctx.toast(Some(Icon::Info), tr("Queue is controlled on the active device."));
             return;
         }
         for (entry, r) in entries.iter().zip(responses.iter()) {
@@ -908,8 +863,6 @@ impl Desk {
                         Some(Icon::Info),
                         tr("Queue is controlled on the active device."),
                     );
-                } else {
-                    self.player.play_upcoming(entry.snapshot)
                 }
             }
             if r.secondary_clicked {
@@ -1067,7 +1020,6 @@ impl Desk {
                                 "queue-user",
                                 tr("Next in queue"),
                                 &mut user,
-                                true,
                             );
                         }
                         if !context.is_empty() {
@@ -1080,7 +1032,6 @@ impl Desk {
                                     audio.context_label.as_str()
                                 },
                                 &mut context,
-                                false,
                             );
                         }
                         if !autoplay.is_empty() {
@@ -1089,7 +1040,6 @@ impl Desk {
                                 "queue-autoplay",
                                 tr("Autoplay"),
                                 &mut autoplay,
-                                false,
                             );
                         }
                     })

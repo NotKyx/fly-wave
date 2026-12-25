@@ -81,7 +81,7 @@ En tu PC las cifras pueden cambiar.
 - **Pedirle música al DJ** de Spotify, con la voz y el nombre que tenga en tu cuenta.
 - **Seguir la letra**, ver los créditos y ordenar tu biblioteca.
 - **Controlar otros dispositivos** con Spotify Connect.
-- **Escuchar los archivos de tu PC**, con ecualizador.
+- **Ajustar el sonido** con el ecualizador y el Crossfade.
 - **Olvidarte de abrirlo:** puede iniciar con Windows y quedarse en la bandeja.
 
 ## Así se ve

@@ -315,7 +315,7 @@ pub fn artist_links(
         }
         let w = ui.ctx.measure(&ar.name, size, weight).x;
         let b = rect(x, a.top(), w.min(max_w), a.height());
-        let clickable = ar.uri.starts_with("spotify:") && !local_files::is_local_uri(&ar.uri);
+        let clickable = ar.uri.starts_with("spotify:") && !is_local_uri(&ar.uri);
         if clickable {
             targets.push((b, ar.clone()));
             let (left, right) =

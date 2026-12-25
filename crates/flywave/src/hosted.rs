@@ -100,10 +100,10 @@ fn request_over(before: Option<(bool, u64)>, now: Spot) -> bool {
     before.is_some() && (now.first || !now.inside)
 }
 
-/// Whether Spotify has this song. Files on this computer look alike, but only
-/// the app can play them, and their names stay here.
+/// Whether Spotify has this song. A file that someone added to a playlist
+/// looks alike, but there is only its name.
 pub fn ours(uri: &str) -> bool {
-    uri.starts_with("spotify:") && !local_files::is_local_uri(uri)
+    uri.starts_with("spotify:") && !is_local_uri(uri)
 }
 
 /// Whether another device than `here` plays.
@@ -346,7 +346,7 @@ fn list_command(
         .into_iter()
         .map(|i| json!({ "uri": tracks[i].uri, "uid": uid(i) }))
         .collect();
-    // Files on this computer were left out, so the place in the list moved.
+    // Files were left out, so the place in the list moved.
     let place = songs
         .iter()
         .position(|s| s["uid"] == uid(index))
@@ -401,16 +401,16 @@ impl Desk {
     pub fn volume_here(&self) -> bool {
         self.remote_target().is_none() || self.playing_here()
     }
-    /// Whether the song has to wait for Soloist to be set up: then the guide
-    /// is there, or the reason where there is no Soloist.
-    pub fn guide_first(&mut self, t: &Track) -> bool {
-        if self.hosted() || !ours(&t.uri) {
+    /// Whether songs have to wait for Soloist to be set up: then the guide is
+    /// there, or the reason where there is no Soloist.
+    pub fn guide_first(&mut self) -> bool {
+        if self.hosted() {
             return false;
         }
         if soloist::SUPPORTED {
             self.open_guide();
         } else {
-            self.player.play_track(t.clone());
+            self.v.notice = Some(needs_soloist());
         }
         true
     }
@@ -425,7 +425,6 @@ impl Desk {
         self.v.starting = None;
         self.v.parked = None;
         self.extra.adopt_soloist();
-        self.connect.enable(true);
         self.soloist
             .configure(Self::soloist_config(&self.extra, &self.prefs, self.local.volume));
         self.save();
@@ -473,7 +472,6 @@ impl Desk {
             let last = self.v.last_here.take();
             let last = last.filter(|(at, _)| gone && at.elapsed() < Duration::from_secs(10));
             let taken = self.local.is_playing()
-                || self.v.files_last.is_some()
                 || elsewhere(&self.v.connect, &self.v.soloist.device_id);
             let Some((_, shown)) = last.filter(|_| !taken) else {
                 return;
@@ -665,8 +663,7 @@ impl Desk {
         Some(all)
     }
 
-    /// Starts a selection through Soloist. `false` leaves it to the local
-    /// engine: without Soloist, and for files on this computer.
+    /// Starts a selection through Soloist. `false` when it is not set up.
     pub fn play_hosted(&mut self, s: Selection) -> bool {
         let Some((track, command)) = self.selection_command(&s) else {
             return false;
@@ -738,7 +735,6 @@ impl Desk {
             self.player.send(PlayerCommand::SetPaused(true));
         }
         self.v.parked = None;
-        self.v.files_last = None;
         self.v.starting = Some(Starting::new(track, command));
         self.v.soloist_notice = !self.flush_hosted();
     }
@@ -1336,7 +1332,6 @@ impl Desk {
         s.shuffle = self.audio.shuffle;
         s.repeat = self.audio.repeat;
         s.volume = local.volume;
-        s.auto_advance = local.auto_advance;
         s.error_serial = local.error_serial;
         Some(s)
     }

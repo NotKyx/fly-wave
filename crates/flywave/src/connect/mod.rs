@@ -178,7 +178,6 @@ impl DeviceKind {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Default, Debug)]
 pub struct DeviceView {
     pub id: String,
@@ -188,18 +187,11 @@ pub struct DeviceView {
     pub is_active: bool,
     pub is_self: bool,
     pub is_offline: bool,
-    pub is_group: bool,
-    pub is_private_session: bool,
     pub can_play: bool,
-    pub can_be_controlled: bool,
     pub can_transfer: bool,
     pub disable_volume: bool,
-    pub can_logout: bool,
-    pub can_rename: bool,
     pub brand: String,
     pub model: String,
-    pub software_version: String,
-    pub supported_types: Vec<String>,
 }
 
 impl DeviceView {
@@ -228,7 +220,6 @@ impl DeviceView {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Default, Debug)]
 pub struct RemoteTrackView {
     pub uri: String,
@@ -239,26 +230,9 @@ pub struct RemoteTrackView {
     pub artist_uri: String,
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Default, Copy, Debug)]
-pub struct RemoteRestrictions {
-    pub pause: bool,
-    pub resume: bool,
-    pub seek: bool,
-    pub skip_prev: bool,
-    pub skip_next: bool,
-    pub shuffle: bool,
-    pub repeat: bool,
-    pub add_queue: bool,
-    pub transfer: bool,
-    pub remote_control: bool,
-}
-
-#[allow(dead_code)]
 #[derive(Clone, Default, Debug)]
 pub struct RemotePlayerView {
     pub context_uri: String,
-    pub context_url: String,
     pub context_metadata: HashMap<String, String>,
     pub page_metadata: HashMap<String, String>,
     pub track: RemoteTrackView,
@@ -272,12 +246,9 @@ pub struct RemotePlayerView {
     pub is_playing: bool,
     pub is_paused: bool,
     pub is_buffering: bool,
-    pub playback_id: String,
-    pub session_id: String,
     pub shuffle: bool,
     pub repeat_context: bool,
     pub repeat_track: bool,
-    pub restrictions: RemoteRestrictions,
 }
 
 impl RemotePlayerView {
@@ -305,16 +276,12 @@ impl RemotePlayerView {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Default, Debug)]
 pub struct ClusterView {
     pub active_device_id: String,
     pub player: RemotePlayerView,
     pub devices: Vec<DeviceView>,
     pub changed_timestamp_ms: i64,
-    pub server_timestamp_ms: i64,
-    pub needs_state_updates: bool,
-    pub received_ms: u64,
 }
 
 impl ClusterView {
@@ -356,27 +323,10 @@ fn remote_track(t: &ProvidedTrack) -> RemoteTrackView {
     }
 }
 
-fn restrictions(r: &Restrictions) -> RemoteRestrictions {
-    RemoteRestrictions {
-        pause: !r.disallow_pausing_reasons.is_empty(),
-        resume: !r.disallow_resuming_reasons.is_empty(),
-        seek: !r.disallow_seeking_reasons.is_empty(),
-        skip_prev: !r.disallow_skipping_prev_reasons.is_empty(),
-        skip_next: !r.disallow_skipping_next_reasons.is_empty(),
-        shuffle: !r.disallow_toggling_shuffle_reasons.is_empty(),
-        repeat: !r.disallow_toggling_repeat_context_reasons.is_empty()
-            || !r.disallow_toggling_repeat_track_reasons.is_empty(),
-        add_queue: !r.disallow_add_to_queue_reasons.is_empty(),
-        transfer: !r.disallow_transferring_playback_reasons.is_empty(),
-        remote_control: !r.disallow_remote_control_reasons.is_empty(),
-    }
-}
-
 fn remote_player(p: &RemoteState) -> RemotePlayerView {
     let opts = &p.options;
     RemotePlayerView {
         context_uri: p.context_uri.clone(),
-        context_url: p.context_url.clone(),
         context_metadata: p
             .context_metadata
             .iter()
@@ -402,19 +352,15 @@ fn remote_player(p: &RemoteState) -> RemotePlayerView {
         is_playing: p.is_playing,
         is_paused: p.is_paused,
         is_buffering: p.is_buffering,
-        playback_id: p.playback_id.clone(),
-        session_id: p.session_id.clone(),
         shuffle: opts.shuffling_context,
         repeat_context: opts.repeating_context,
         repeat_track: opts.repeating_track,
-        restrictions: restrictions(&p.restrictions),
     }
 }
 
 fn device_view(id: &str, d: &DeviceInfo, active: &str, local_id: &str) -> DeviceView {
     let caps = &d.capabilities;
     let offline = d.is_offline;
-    let controllable = caps.is_controllable && !offline && !caps.connect_disabled;
     DeviceView {
         id: id.into(),
         name: if d.name.is_empty() {
@@ -427,21 +373,14 @@ fn device_view(id: &str, d: &DeviceInfo, active: &str, local_id: &str) -> Device
         is_active: id == active,
         is_self: id == local_id,
         is_offline: offline,
-        is_group: d.is_group,
-        is_private_session: d.is_private_session,
         can_play: d.can_play,
-        can_be_controlled: controllable,
         can_transfer: d.can_play
             && !offline
             && d.disallow_transfer_reasons.is_empty()
             && !caps.connect_disabled,
         disable_volume: caps.disable_volume,
-        can_logout: caps.supports_logout,
-        can_rename: caps.supports_rename,
         brand: d.brand.clone(),
         model: d.model.clone(),
-        software_version: d.device_software_version.clone(),
-        supported_types: caps.supported_types.clone(),
     }
 }
 
@@ -462,9 +401,6 @@ fn cluster_view(c: &Cluster, local_id: &str) -> ClusterView {
         player: remote_player(&c.player_state),
         devices,
         changed_timestamp_ms: c.changed_timestamp_ms,
-        server_timestamp_ms: c.server_timestamp_ms,
-        needs_state_updates: c.needs_state_updates,
-        received_ms: timestamp(),
     }
 }
 
@@ -1123,6 +1059,7 @@ impl Receiver {
         }
     }
 
+    #[cfg(test)]
     pub fn enable(&self, on: bool) {
         self.enabled.send_replace(on);
     }
@@ -1138,9 +1075,6 @@ impl Receiver {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-    pub fn status(&self) -> String {
-        self.state.borrow().status.clone()
     }
     pub fn snapshot(&self) -> ConnectState {
         self.state.borrow().clone()

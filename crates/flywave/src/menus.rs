@@ -251,7 +251,7 @@ impl Desk {
             }
             Song(t, src) => {
                 let track = (**t).clone();
-                let local = local_files::is_local_uri(&track.uri);
+                let local = is_local_uri(&track.uri);
                 list.push(Entry::new(Icon::Play, tr("Play"), Do::PlayTrack));
                 list.push(Entry::new(Icon::Forward, tr("Play next"), Do::Queue(true)));
                 if !local {
@@ -937,7 +937,7 @@ impl Desk {
                             ),
                             _ => (
                                 tr("Clear audio cache?"),
-                                tr("Downloaded audio will be fetched again as needed. Local files are kept.")
+                                tr("Downloaded audio will be fetched again as needed.")
                                     .into(),
                                 tr("Clear"),
                             ),
@@ -1278,8 +1278,6 @@ impl Desk {
                             &tf("{name} can be played again", &[("name", &name)]),
                         );
                     }
-                    self.player
-                        .set_blocked_artists(self.extra.blocked_artists.clone());
                     if blocked
                         && self
                             .audio

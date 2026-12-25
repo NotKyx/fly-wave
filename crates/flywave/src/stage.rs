@@ -101,22 +101,16 @@ impl Desk {
         }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.skip(&id, step);
-        } else if self.v.starting.is_some()
-            || self.resume_hosted(if step < 0 { 0 } else { 1 })
-        {
-            // Soloist takes it from here.
-        } else if step < 0 {
-            self.player.previous()
-        } else {
-            self.player.next()
+        } else if self.v.starting.is_none() {
+            self.resume_hosted(if step < 0 { 0 } else { 1 });
         }
     }
     /// Goes to the first song in the queue, wherever the music plays.
     fn play_up_next(&mut self) {
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.skip(&id, 1);
-        } else if self.v.starting.is_none() && !self.resume_hosted(1) {
-            self.player.play_upcoming(0);
+        } else if self.v.starting.is_none() {
+            self.resume_hosted(1);
         }
     }
     pub fn show_mode(&mut self, mode: usize, now: f64) {
@@ -1051,45 +1045,6 @@ impl Desk {
     }
     pub fn connect_pane(&mut self, ui: &mut Ui) {
         let snap = self.v.connect.clone();
-        if self.extra.no_connect || !snap.enabled {
-            let a = row(ui, 156.);
-            ui.painter().icon(
-                vec2(a.center().x, a.top() + 38.),
-                34.,
-                Icon::Devices,
-                ACCENT,
-            );
-            center(
-                ui,
-                sub(a, 0., 74., a.width(), 28.),
-                tr("Connect is off"),
-                19.,
-                Weight::Semibold,
-                WHITE,
-            );
-            center(
-                ui,
-                sub(a, 8., 104., a.width() - 16., 22.),
-                tr("Turn it on to control playback from another device."),
-                13.,
-                Weight::Regular,
-                MUTED,
-            );
-            let b = row(ui, 44.);
-            if pill(
-                ui,
-                "connect-enable",
-                Rect::from_center_size(b.center(), vec2(166., 38.)),
-                tr("Turn on Connect"),
-                Some(Icon::Devices),
-                true,
-            ) {
-                self.extra.no_connect = false;
-                self.connect.enable(true);
-                self.save();
-            }
-            return;
-        }
         let Some(cluster) = snap.cluster.clone() else {
             let a = row(ui, 170.);
             spinner(ui, a.center(), 1.);

@@ -836,12 +836,6 @@ impl Desk {
                 Route::Recents(0),
                 matches!(self.route, Route::Recents(_)),
             ),
-            (
-                Icon::Folder,
-                tr("Local Files"),
-                Route::Files,
-                self.route == Route::Files,
-            ),
         ];
         let step = if a.height() < 510. { 38. } else { 44. };
         let top = y + 64.;
@@ -867,6 +861,7 @@ impl Desk {
             ui.painter().fill(b, wing(16.), selection(0.11));
             ui.opacity = opacity;
         }
+        let links_end = top + step * links.len() as f32;
         for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
             let b = rect(x, top + i as f32 * step, w, step - 3.);
             if nav(ui, b, label, ic, on, narrow) {
@@ -892,7 +887,7 @@ impl Desk {
         if nav(ui, b, tr("Settings"), Icon::Gear, settings_on, narrow) {
             self.navigate_side(Route::Settings, 7)
         }
-        let y = top + step * 6. + 14.;
+        let y = links_end + 14.;
         if b.top() - y < 45. {
             return;
         }

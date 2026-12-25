@@ -275,7 +275,6 @@ impl Desk {
             user: account.clone(),
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
-            tracks: Default::default(),
         };
         let player = Player::spawn();
         let audio = player.snapshot();
@@ -283,8 +282,6 @@ impl Desk {
         player.set_volume(prefs.volume);
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
-        player.set_auto_advance(prefs.auto_advance);
-        player.set_blocked_artists(extra.blocked_artists.clone());
         player.set_shuffle(prefs.shuffle);
         player.set_repeat(match prefs.repeat.as_str() {
             "track" => RepeatMode::Track,
@@ -323,7 +320,7 @@ impl Desk {
                 s,
                 jobs.clone(),
                 extra.connect_id.clone(),
-                !extra.no_connect && live,
+                live,
             ),
             media: None,
             jobs,
@@ -391,7 +388,7 @@ impl Desk {
         self.jobs.history();
     }
     pub fn remember_history(&mut self, item: RecentItem) {
-        if item.uri.is_empty() || local_files::is_local_uri(&item.uri) {
+        if item.uri.is_empty() || is_local_uri(&item.uri) {
             return;
         }
         self.extra.hidden_recent.retain(|u| u != &item.uri);
@@ -502,7 +499,6 @@ impl Desk {
             p.volume = a.volume;
             if a.context_uri != flywave_core::dj::URI {
                 p.shuffle = a.shuffle;
-                p.auto_advance = a.auto_advance;
                 p.repeat = format!("{:?}", a.repeat).to_lowercase();
             }
         }
@@ -531,7 +527,7 @@ impl Desk {
         self.errors.clear();
         let liked = Route::item(LIKED);
         self.pages.retain(|r, _| {
-            matches!(r, Route::Home(_) | Route::Library(_) | Route::Files | Route::Profile)
+            matches!(r, Route::Home(_) | Route::Library(_) | Route::Profile)
                 || *r == liked
         });
         for r in self.pages.keys() {
@@ -881,8 +877,6 @@ impl Desk {
     pub fn open(&mut self, ctx: &mut Context, u: &str) {
         if let Some(r) = Route::link(u) {
             self.go(r)
-        } else if u == LOCAL {
-            self.go(Route::Files)
         } else {
             ctx.toast(
                 Some(Icon::Info),
@@ -965,7 +959,7 @@ impl Desk {
         if self.dj.introducing() || self.v.parked.is_some() {
             return None;
         }
-        if self.extra.no_connect || !self.v.connect.enabled {
+        if !self.v.connect.enabled {
             return None;
         }
         let cluster = self.v.connect.cluster.as_ref()?;
@@ -978,14 +972,6 @@ impl Desk {
             return None;
         }
         if local.is_playing() || local.audio_loading {
-            return None;
-        }
-        // A paused file stays the one to go on with.
-        if self.v.files_last.is_some()
-            && !own.map_or(cluster.player.is_active_playing(), |s| {
-                s.sound == soloist::Sound::Playing
-            })
-        {
             return None;
         }
         // Opens with nothing: servers keep the last song of a device that went
@@ -1083,30 +1069,19 @@ impl Desk {
         track: &Track,
         next: bool,
     ) -> std::result::Result<(), &'static str> {
-        let mixed = tr("Files on this computer and songs from Spotify can’t share a queue.");
-        let file = local_files::is_local_uri(&track.uri);
-        let waiting = self.v.parked.is_some() || self.v.starting.is_some();
-        if file && (waiting || self.remote_target().is_some()) {
-            return Err(mixed);
+        if !hosted::ours(&track.uri) {
+            return Err(not_here());
         }
-        if waiting {
+        if self.v.parked.is_some() || self.v.starting.is_some() {
             return Err(tr("Start the music first, then add songs to the queue."));
         }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.queue(&id, &track.uri, next);
-        } else if self.guide_first(track) {
-            return Err(friendly(flywave_player::NEEDS_SOLOIST));
-        } else if hosted::ours(&track.uri) {
-            let song = self.local.now_playing.as_ref();
-            if self.local.is_playing() && song.is_some_and(|t| local_files::is_local_uri(&t.uri)) {
-                return Err(mixed);
-            }
+        } else if self.guide_first() {
+            return Err(needs_soloist());
+        } else {
             // Nothing plays in Soloist, so there is no queue to add to.
             self.single(track);
-        } else if next {
-            self.player.play_next(track.clone());
-        } else {
-            self.player.add_to_queue(track.clone());
         }
         Ok(())
     }
@@ -1248,7 +1223,6 @@ impl Desk {
         if let Some(modes) = self.v.modes.filter(|_| here) {
             (state.shuffle, state.repeat) = (modes.shuffle, modes.repeat);
         }
-        state.auto_advance = local.auto_advance;
         // Its own word is newer than the servers'.
         state.audio_loading =
             remote.is_buffering && (!here || self.v.soloist.sound != soloist::Sound::Playing);
@@ -1328,7 +1302,7 @@ impl Desk {
                 self.v.connect_pending = None;
             }
         }
-        if !self.extra.no_connect && self.v.connect.enabled && self.v.connect.connected {
+        if self.v.connect.enabled && self.v.connect.connected {
             if let Some(cluster) = self.v.connect.cluster.clone() {
                 if cluster.active_is_remote(&self.extra.connect_id) {
                     let uris: Vec<String> = std::iter::once(&cluster.player.track)
@@ -1410,27 +1384,6 @@ impl Desk {
                 }
             }
         });
-    }
-    pub fn scan(&mut self) {
-        if !self.v.scanning {
-            self.v.scanning = true;
-            self.jobs.scan(self.prefs.local_folders.clone())
-        }
-    }
-    pub fn add_folder(&mut self, path: String) {
-        if self.v.scanning {
-            self.v.rescan = true
-        }
-        if !self
-            .prefs
-            .local_folders
-            .iter()
-            .any(|x| x.eq_ignore_ascii_case(&path))
-        {
-            self.prefs.local_folders.push(path);
-            self.save()
-        }
-        self.scan()
     }
     pub fn sync_discord(&mut self) {
         if !self.extra.discord {
@@ -1532,7 +1485,14 @@ impl Desk {
         if tracks.is_empty() {
             return;
         }
-        let start = place_left(ts, idx, |t| self.track_blocked(t));
+        let asked = place_left(ts, idx, |t| self.track_blocked(t));
+        let Some(start) = next_ours(&tracks, asked) else {
+            self.v.notice = Some(not_here());
+            return;
+        };
+        if start != asked {
+            self.v.notice = Some(not_here());
+        }
         let selection = hosted::Selection {
             label,
             uri,
@@ -1540,25 +1500,9 @@ impl Desk {
             index: start,
             position_ms: 0,
         };
-        if self.play_hosted(selection) || tracks.get(start).is_some_and(|t| self.guide_first(t)) {
-            return;
+        if !self.play_hosted(selection) {
+            self.guide_first();
         }
-        self.leave_hosted();
-        // The songs around a file are for Soloist, which cannot take turns.
-        let file = |t: &&Track| !hosted::ours(&t.uri);
-        let start = tracks[..start].iter().filter(file).count();
-        let tracks = tracks.iter().filter(file).cloned().collect();
-        self.player
-            .play_context(label.into(), uri.into(), tracks, start)
-    }
-    /// Files on this computer play in the app: Soloist makes room for them.
-    fn leave_hosted(&mut self) {
-        let coming = self.v.starting.take().is_some();
-        self.v.parked = None;
-        if self.playing_here() && (coming || self.audio.is_playing()) {
-            self.pause_active();
-        }
-        self.v.files_last = self.hosted().then(Instant::now);
     }
     pub fn single(&mut self, t: &Track) {
         if self.track_blocked(t) {
@@ -1574,11 +1518,11 @@ impl Desk {
             index: 0,
             position_ms: 0,
         };
-        if self.play_hosted(selection) || self.guide_first(t) {
-            return;
+        if !hosted::ours(&t.uri) {
+            self.v.notice = Some(not_here());
+        } else if !self.play_hosted(selection) {
+            self.guide_first();
         }
-        self.leave_hosted();
-        self.player.play_track(t.clone())
     }
     pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
         if r.uri() == flywave_core::dj::URI {
@@ -1686,13 +1630,6 @@ impl Desk {
         self.local = local.clone();
         self.note_sound();
         self.v.connect_remote = self.active_remote_id(local.as_ref()).unwrap_or_default();
-        // Something else plays by now. Right after the file was chosen that is
-        // only the song before it.
-        if !self.v.connect_remote.is_empty()
-            && self.v.files_last.is_some_and(|t| t.elapsed() > Duration::from_secs(5))
-        {
-            self.v.files_last = None;
-        }
         let starting = self.starting_state(local.as_ref());
         let audio = if let Some(state) = starting {
             Arc::new(state)
@@ -1971,22 +1908,6 @@ impl Desk {
                         ctx.toast(Some(icon), text)
                     }
                 }
-                Event::Picked(Some(path)) => self.add_folder(path),
-                Event::Picked(None) => (),
-                Event::Scanned(ok) => {
-                    self.v.scanning = false;
-                    if std::mem::take(&mut self.v.rescan) {
-                        self.scan()
-                    } else if ok {
-                        self.reload(Route::Files);
-                        ctx.toast(Some(Icon::Check), tr("Local files updated"))
-                    } else {
-                        ctx.toast(
-                            Some(Icon::Warning),
-                            tr("Scan failed. Check your music folders."),
-                        )
-                    }
-                }
                 Event::Cache(b) => self.v.cache_bytes = Some(b),
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
@@ -2076,11 +1997,10 @@ impl Desk {
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;
             let error = self.local.error.as_deref().unwrap_or_default();
-            if soloist::SUPPORTED && !self.hosted() && error == flywave_player::NEEDS_SOLOIST {
-                self.open_guide();
-            } else {
-                ctx.toast(Some(Icon::Warning), friendly(error));
-            }
+            ctx.toast(Some(Icon::Warning), friendly(error));
+        }
+        if let Some(why) = self.v.notice.take() {
+            ctx.toast(Some(Icon::Info), why);
         }
         if self.local.finished_serial != self.v.finished {
             self.v.finished = self.local.finished_serial;
@@ -2207,6 +2127,10 @@ pub fn place_left(tracks: &[Track], idx: usize, blocked: impl Fn(&Track) -> bool
         0
     }
 }
+/// The first song from here on that Spotify has, or else from the beginning.
+fn next_ours(tracks: &[Track], from: usize) -> Option<usize> {
+    (from..tracks.len()).chain(0..from).find(|&i| hosted::ours(&tracks[i].uri))
+}
 /// Whether a page loaded this long ago is worth asking for again. Only the
 /// listener's own lists change on other devices.
 fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
@@ -2218,7 +2142,7 @@ fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_be_old, place_left, Duration, Route, Track, LIKED};
+    use super::{may_be_old, next_ours, place_left, Duration, Route, Track, LIKED};
     use super::{ahead, moved_on, connect, merge_search_history, soloist, sounding, RecentItem};
 
     fn recent(uri: &str) -> RecentItem {
@@ -2259,13 +2183,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_a_list_gives_way_to_the_next_song() {
+        let list = |uris: &[&str]| -> Vec<Track> {
+            uris.iter().map(|uri| Track { uri: (*uri).into(), ..Default::default() }).collect()
+        };
+        let (song, file) = ("spotify:track:a", "spotify:local:a:b:c:9");
+        let mixed = list(&[file, song, file, file]);
+        assert_eq!(next_ours(&mixed, 0), Some(1));
+        assert_eq!(next_ours(&mixed, 1), Some(1));
+        assert_eq!(next_ours(&mixed, 2), Some(1), "after the last one, from the top");
+        assert_eq!(next_ours(&list(&[file, file]), 1), None);
+        assert_eq!(next_ours(&[], 0), None);
+    }
+
+    #[test]
     fn only_own_lists_are_asked_for_again() {
         let (new, old) = (Some(Duration::from_secs(60)), Some(Duration::from_secs(600)));
         let list = Route::item("spotify:playlist:a");
         for r in [Route::library(), Route::item(LIKED), list] {
             assert!(may_be_old(&r, old) && !may_be_old(&r, new));
         }
-        for r in [Route::home(), Route::Files, Route::item("spotify:album:a")] {
+        for r in [Route::home(), Route::Settings, Route::item("spotify:album:a")] {
             assert!(!may_be_old(&r, old));
         }
     }

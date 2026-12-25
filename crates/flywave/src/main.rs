@@ -48,7 +48,7 @@ use rust_glass::{input::Key, prelude::*};
 use flywave_core::{
     actions, canvas, crossfade,
     catalog::*,
-    discord, local_files, login, lyrics,
+    discord, login, lyrics,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
     ApiClient, AuthSession, Pathfinder, SpClient, SpotifyError,
@@ -538,14 +538,6 @@ impl App for FlyWave {
             let update = updater.offered().is_some() && !updater.visible();
             if chrome::controls(ctx, w, update) {
                 updater.open(ctx.time);
-            }
-        }
-    }
-    fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
-        if let Some(d) = self.desk.as_mut() {
-            if p.is_dir() {
-                d.add_folder(p.to_string_lossy().into_owned());
-                d.go(Route::Files)
             }
         }
     }

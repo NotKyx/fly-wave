@@ -3,7 +3,6 @@ pub use crate::i18n::Language;
 pub use flywave_core::spclient::AudioQuality;
 
 pub const LIKED: &str = COLLECTION_TRACKS_URI;
-pub const LOCAL: &str = "rustify:files";
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Home(String),
@@ -11,7 +10,6 @@ pub enum Route {
     Library(String),
     Item(String, u64),
     Recents(u64),
-    Files,
     Settings,
     Profile,
     Lyrics(String),
@@ -30,7 +28,6 @@ impl Route {
     pub fn uri(&self) -> &str {
         match self {
             Self::Item(u, _) | Self::Library(u) => u,
-            Self::Files => LOCAL,
             _ => "",
         }
     }
@@ -101,7 +98,6 @@ pub enum Page {
     Episode(podcast::Episode),
     Track(Track),
     Recent(RecentsPage),
-    Files(Vec<Track>),
     Profile(actions::UserProfile),
     Lyrics(lyrics::Lyrics),
     User(UserProfileView),
@@ -114,7 +110,6 @@ impl Page {
             Self::Artist(p) => (&p.name, &p.uri, &p.top_tracks),
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
             Self::Track(t) => (&t.title, &t.uri, std::slice::from_ref(t)),
-            Self::Files(ts) => (tr("Local Files"), LOCAL, ts),
             Self::Search(s, _) => (tr("Search"), "", &s.tracks),
             _ => return None,
         })
@@ -348,7 +343,6 @@ pub struct Extras {
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
-    pub no_connect: bool,
     pub skip_dj_speech: bool,
     /// New versions wait to be asked for instead of installing at startup.
     pub manual_updates: bool,
@@ -497,7 +491,6 @@ pub struct View {
     pub focus_search: bool,
     pub editing: bool,
     pub filter: usize,
-    pub local_filter: String,
     pub pane: Pane,
     pub last_pane: Pane,
     pub expanded: bool,
@@ -519,9 +512,9 @@ pub struct View {
     pub shelves: HashMap<Id, usize>,
     pub descriptions: HashSet<Id>,
     pub cache_bytes: Option<u64>,
-    pub scanning: bool,
-    pub rescan: bool,
     pub error_serial: u64,
+    /// To show as soon as there is a window for it.
+    pub notice: Option<&'static str>,
     pub finished: u64,
     pub saved_at: f64,
     /// What the settings files hold, to notice changes.
@@ -627,9 +620,6 @@ pub struct View {
     pub parked: Option<hosted::Parked>,
     /// What Soloist played when it was last seen as the active device.
     pub last_here: Option<(Instant, Arc<PlayerState>)>,
-    /// Since when a file on this computer is what the listener chose, with
-    /// Soloist quiet but still Spotify's active device.
-    pub files_last: Option<Instant>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -732,10 +722,16 @@ pub enum SleepTimer {
 pub fn may_be_offline(shown: &str) -> bool {
     shown == friendly("") || shown == tr("Request timed out. Try again.")
 }
+/// Why a file that someone added to a playlist does not play.
+pub fn not_here() -> &'static str {
+    tr("This song is a file from another device, so it can’t play here.")
+}
+/// Why a song from Spotify does not play while Soloist is not set up.
+pub fn needs_soloist() -> &'static str {
+    tr("Songs from Spotify need Spotify’s own player (Soloist).")
+}
 pub fn friendly(e: &str) -> &'static str {
-    if e == flywave_player::NEEDS_SOLOIST {
-        tr("Songs from Spotify need Spotify’s own player (Soloist).")
-    } else if e.contains("http status 429") {
+    if e.contains("http status 429") {
         tr("Spotify rate limit reached. Wait a minute and try again.")
     } else if e.contains("http status 403") {
         tr("This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.")
@@ -746,8 +742,6 @@ pub fn friendly(e: &str) -> &'static str {
         tr("Session expired. Sign in again from Settings.")
     } else if e.contains("output") {
         tr("Check your audio output device and try again.")
-    } else if e.contains("local file") {
-        tr("File unavailable. Rescan your music folders.")
     } else {
         tr("Couldn’t load this item. Check your connection and try again.")
     }
@@ -853,7 +847,6 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Library(_) => Some(2),
         Route::Item(u, _) if u == LIKED => Some(3),
         Route::Recents(_) => Some(4),
-        Route::Files => Some(5),
         Route::Settings => Some(7),
         _ => None,
     }

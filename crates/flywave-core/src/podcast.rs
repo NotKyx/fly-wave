@@ -308,11 +308,3 @@ pub async fn load_show(
     Ok(page)
 }
 
-/// Convenience wrapper loading the latest `limit` episodes of a show.
-pub async fn load_show_episodes(
-    pf: &Pathfinder,
-    uri: &str,
-    limit: u64,
-) -> Result<ShowPage, SpotifyError> {
-    load_show(pf, uri, 0, limit).await
-}
