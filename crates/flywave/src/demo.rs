@@ -548,7 +548,12 @@ async fn the_guide_is_no_trap() {
     click(&mut host, &mut app, leave);
     host.settle(&mut app, 0.4);
     assert!(matches!(app.0.v.menu, Some(menus::Menu::Logout)));
-    shot(&host, "guia-salir.png");
+    for language in i18n::Language::ALL {
+        i18n::set(language);
+        host.settle(&mut app, 0.1);
+        shot(&host, &format!("guia-salir-{language:?}.png"));
+    }
+    i18n::set(i18n::Language::English);
     click(&mut host, &mut app, vec2(430., 425.));
     host.settle(&mut app, 0.4);
     assert!(app.0.v.menu.is_none() && !app.0.v.logout && app.0.v.guide.pairing());

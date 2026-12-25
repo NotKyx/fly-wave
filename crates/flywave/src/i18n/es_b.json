@@ -69,7 +69,7 @@
   "Play or pause": "Reproducir o pausar",
   "Playback": "Reproducción",
   "This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.": "No se puede reproducir esta canción en tu cuenta. Puede estar restringida por la configuración de contenido explícito, no estar disponible en tu región o requerir Premium.",
-  "Playback will stop and you’ll be signed out on this device.": "La reproducción se detendrá y se cerrará tu sesión en este dispositivo.",
+  "You’ll be signed out on this device.": "Se cerrará tu sesión en este dispositivo.",
   "Playing": "Reproduciendo",
   "Playing next": "A continuación",
   "Playlist": "Lista de reproducción",

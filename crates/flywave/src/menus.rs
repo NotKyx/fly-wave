@@ -1560,6 +1560,26 @@ fn freeze_menu(ui: &mut Ui) {
     ui.opacity /= 0.4;
 }
 
+const SIGN_OUT_SIZE: Vec2 = vec2(506., 216.);
+/// What it takes away, with Soloist set up here and without it.
+const SIGN_OUT: [&str; 2] = [
+    "Your Soloist key is also removed from this computer.",
+    "You’ll be signed out on this device.",
+];
+
+#[test]
+fn what_signing_out_takes_away_can_be_read() {
+    let mut ctx = Context::new();
+    for language in i18n::Language::ALL {
+        for line in SIGN_OUT {
+            let text = i18n::lookup(language, line).unwrap_or(line);
+            assert!(text != line || language == i18n::Language::English, "{language:?}: {line}");
+            let width = ctx.measure(text, 14., Weight::Semibold).x;
+            assert!(width <= SIGN_OUT_SIZE.x - 2. * 28., "{language:?}: {width} for {text}");
+        }
+    }
+}
+
 fn sign_out_dialog(
     ctx: &mut Context,
     opened: f64,
@@ -1570,7 +1590,7 @@ fn sign_out_dialog(
     hosted: bool,
 ) -> Option<bool> {
     let screen = ctx.screen;
-    let area = Rect::from_center_size(screen.center(), vec2(506., 200.));
+    let area = Rect::from_center_size(screen.center(), SIGN_OUT_SIZE);
     let layer = ctx.layer(Id::new("sign-out-scrim"), Order::Modal);
     ctx.interact(
         Id::new("sign-out-block"),
@@ -1605,18 +1625,10 @@ fn sign_out_dialog(
                 Weight::Bold,
                 WHITE,
             );
-            center(
-                ui,
-                sub(a, 0., 39., a.width(), 24.),
-                if hosted {
-                    tr("Playback will stop. Your Soloist key is also removed from this computer.")
-                } else {
-                    tr("Playback will stop and you’ll be signed out on this device.")
-                },
-                14.,
-                Weight::Medium,
-                MUTED,
-            );
+            // The key on a line of its own: without it there is no music here.
+            let line = SIGN_OUT[usize::from(!hosted)];
+            center(ui, sub(a, 0., 37., a.width(), 23.), tr("Playback will stop."), 14., Weight::Medium, MUTED);
+            center(ui, sub(a, 0., 60., a.width(), 23.), tr(line), 14., Weight::Semibold, WHITE);
             let w = (a.width() - 12.) * 0.5;
             let cancel = rect(a.left(), a.bottom() - 54., w, 54.);
             let confirm = cancel.translate(vec2(w + 12., 0.));

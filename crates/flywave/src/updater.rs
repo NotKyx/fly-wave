@@ -1278,21 +1278,30 @@ fn highlights() -> impl Iterator<Item = &'static str> {
         .take_while(|line| !line.starts_with('#'))
         .filter_map(|line| line.strip_prefix("- "))
         .filter(|line| cfg!(windows) || !line.starts_with("Windows:"))
-        .take(3)
 }
 
-/// Top and height of each point, centred between the title and the button.
-fn news_rows(texts: &[f32]) -> Vec<(f32, f32)> {
-    let heights = texts.iter().map(|h| h.max(32.));
-    let total = heights.clone().sum::<f32>() + (texts.len() as f32 - 1.) * 8.;
-    let mut y = 217. - total * 0.5;
-    heights
-        .map(|height| {
-            let row = (y, height);
-            y += height + 8.;
-            row
-        })
-        .collect()
+const NEWS_WIDTH: f32 = 580.;
+const NEWS_BUTTON: f32 = 58.;
+/// What `welcome_panel` leaves around its content.
+const PADDING: f32 = 29.;
+
+fn news_style() -> TextStyle {
+    TextStyle::new(15.).weight(Weight::Medium).wrap(NEWS_WIDTH - 2. * PADDING - 62.)
+}
+
+/// Top and height of each point, below the title, and the height of the window
+/// around them. In a low window the last points are left out.
+fn news_rows(texts: &[f32], room: f32) -> (Vec<(f32, f32)>, f32) {
+    let size = |below: f32| below + 14. + NEWS_BUTTON + 2. * PADDING;
+    let (mut rows, mut below) = (Vec::new(), 140.);
+    for height in texts.iter().map(|h| h.max(32.)) {
+        if !rows.is_empty() && size(below + height) > room {
+            break;
+        }
+        rows.push((below, height));
+        below += height + 8.;
+    }
+    (rows, size(below - 8.))
 }
 
 fn pending_news(dir: &Path, current: &str) -> bool {
@@ -1376,7 +1385,11 @@ impl News {
         let mut done = ctx.input.take_key(Key::Escape)
             || ctx.input.take_key(Key::Enter)
             || ctx.input.take_key(Key::Space);
-        welcome_panel("updated", screen, vec2(534., 422.), t, 0.)
+        let style = news_style();
+        let heights: Vec<f32> =
+            highlights().map(|line| ctx.text.layout(line, &style).size.y).collect();
+        let (rows, tall) = news_rows(&heights, body.height() - 8.);
+        welcome_panel("updated", screen, vec2(NEWS_WIDTH, tall), t, top * 0.5)
             .order(Order::Popup)
             .show(ctx, |ui| {
                 let a = ui.available();
@@ -1388,10 +1401,6 @@ impl News {
                     false,
                 );
                 let width = a.width() - 62.;
-                let style = TextStyle::new(15.).weight(Weight::Medium).wrap(width);
-                let heights: Vec<f32> =
-                    highlights().map(|line| ui.layout_text(line, &style).size.y).collect();
-                let rows = news_rows(&heights);
                 for (i, (line, (y, height))) in highlights().zip(rows).enumerate() {
                     ui.painter()
                         .icon(sub(a, 22., y, 24., height).center(), 17., Icon::Check, ACCENT);
@@ -1402,7 +1411,7 @@ impl News {
                 }
                 done |= update_primary(
                     ui,
-                    sub(a, 0., 306., a.width(), 58.),
+                    sub(a, 0., a.height() - NEWS_BUTTON, a.width(), NEWS_BUTTON),
                     tr("OK"),
                     false,
                     0.,
@@ -1447,19 +1456,51 @@ pub mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(include_str!("../../../RELEASE_NOTES.md")
             .starts_with(&format!("# Fly Wave {CURRENT_VERSION}")));
-        assert!((1..=3).contains(&highlights().count()));
+        assert!((1..=5).contains(&highlights().count()));
     }
 
     #[test]
     fn news_fits_between_title_and_button() {
-        assert_eq!(news_rows(&[20.; 3]), [(161., 32.), (201., 32.), (241., 32.)]);
-        // Two lines each is the most that three points have room for.
-        let rows = news_rows(&[40.; 3]);
-        assert!(rows[0].0 >= 133. && rows[2].0 + rows[2].1 <= 302.);
+        let (rows, tall) = news_rows(&[20.; 3], 900.);
+        assert_eq!(rows, [(140., 32.), (180., 32.), (220., 32.)]);
+        assert_eq!(tall, 252. + 14. + NEWS_BUTTON + 2. * PADDING);
+        // A low window keeps the first points, and always one.
+        let (rows, tall) = news_rows(&[40.; 5], 450.);
+        assert!(rows.len() == 3 && tall <= 450.);
+        assert_eq!(news_rows(&[40.; 5], 0.).0.len(), 1);
+        // All of these notes are there in the smallest window the app has.
         let mut ctx = Context::new();
-        for line in highlights() {
-            // Short of the 414 points of a line, as a break leaves some empty.
-            assert!(ctx.measure(line, 15., Weight::Medium).x < 2. * 370., "{line}");
+        let heights: Vec<f32> =
+            highlights().map(|line| ctx.text.layout(line, &news_style()).size.y).collect();
+        let two_lines = ctx.text.layout("A\nA", &news_style()).size.y;
+        assert!(heights.iter().all(|h| *h <= two_lines + 1.), "{heights:?}");
+        let (rows, _) = news_rows(&heights, 540. - 36. - 8.);
+        assert_eq!(rows.len(), heights.len());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "draws what is new on a GPU, in FLYWAVE_SETUP_SHOTS"]
+    async fn news_screens() {
+        use rust_glass::headless::Headless;
+        struct Shown(News, ImageId);
+        impl App for Shown {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                background(ctx, self.1, 0x1fa39b);
+                self.0.show(ctx);
+            }
+        }
+        let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+        i18n::set(i18n::Language::Spanish);
+        for (w, h) in [(760, 540), (1340, 844)] {
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            host.ctx.theme.dark = true;
+            css::apply_to_context(&mut host.ctx, ACCENT);
+            let mut app = Shown(News::default(), glow(&mut host.ctx));
+            host.settle(&mut app, 0.6);
+            image::RgbaImage::from_raw(w, h, host.pixels())
+                .unwrap()
+                .save(dir.join(format!("novedades-{w}.png")))
+                .unwrap();
         }
     }
 
