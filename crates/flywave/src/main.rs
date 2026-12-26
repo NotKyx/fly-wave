@@ -12,6 +12,7 @@ mod fade;
 mod hosted;
 mod i18n;
 mod instance;
+mod last;
 mod media;
 mod model;
 mod onboarding;

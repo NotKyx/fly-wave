@@ -340,7 +340,7 @@ impl Desk {
                     liked,
                 );
                 let mut sort = self.playlist_sort_for(&l.uri, liked);
-                let mut order = playlist_sort_order(&l.tracks, sort);
+                let mut order = self.v.sorted.order(&l.tracks, sort);
                 self.controls(
                     ui,
                     name,
@@ -358,7 +358,7 @@ impl Desk {
                 let picked = self.playlist_sort_control(ui, &l.uri, liked);
                 if picked != sort {
                     sort = picked;
-                    order = playlist_sort_order(&l.tracks, sort);
+                    order = self.v.sorted.order(&l.tracks, sort);
                 }
                 let _ = sort;
                 self.tracks(

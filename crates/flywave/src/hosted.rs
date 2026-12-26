@@ -7,7 +7,7 @@ use flywave_player::RouteState;
 use serde_json::{json, Value};
 
 /// Names the app's own lists (search results, sorted playlists) for Soloist.
-const LIST: &str = "spotify:flywave:list";
+pub const LIST: &str = "spotify:flywave:list";
 /// Names what the DJ says here itself. Not the DJ's own address: this computer
 /// would tell Spotify that it plays, and Soloist would stop.
 pub const VOICE: &str = "rustify:dj-voice";
@@ -107,7 +107,7 @@ pub fn ours(uri: &str) -> bool {
 }
 
 /// Whether another device than `here` plays.
-fn elsewhere(connect: &connect::ConnectState, here: &str) -> bool {
+pub fn elsewhere(connect: &connect::ConnectState, here: &str) -> bool {
     connect.connected
         && connect.cluster.as_ref().is_some_and(|c| {
             !c.active_device_id.is_empty()
@@ -491,7 +491,7 @@ impl Desk {
             self.park(track, command, &shown);
         }
     }
-    fn park(&mut self, track: Track, command: Value, shown: &PlayerState) {
+    pub fn park(&mut self, track: Track, command: Value, shown: &PlayerState) {
         let mut shown = shown.clone();
         (shown.playing, shown.paused, shown.audio_loading) = (false, true, false);
         self.v.parked = Some(Parked { shown: Arc::new(shown), track, command });
@@ -508,9 +508,16 @@ impl Desk {
     }
     /// Plays the parked song. `false` when there is none.
     fn unpark(&mut self) -> bool {
-        let Some(p) = self.v.parked.take() else {
+        let Some(mut p) = self.v.parked.take() else {
             return false;
         };
+        if !self.v.started {
+            // From before the app opened. Its list can be there by now.
+            self.audio = p.shown.clone();
+            if let Some((track, command)) = self.resume_command(0) {
+                (p.track, p.command) = (track, command);
+            }
+        }
         self.v.started = true;
         self.v.modes = (p.shown.context_uri != dj::URI)
             .then(|| Modes::new(p.shown.shuffle, p.shown.repeat));
@@ -772,7 +779,7 @@ impl Desk {
         true
     }
     /// The current song, or one further on in the queue, as a new selection.
-    fn resume_command(&mut self, ahead: usize) -> Option<(Track, Value)> {
+    pub fn resume_command(&mut self, ahead: usize) -> Option<(Track, Value)> {
         let a = self.audio.clone();
         let now = a.now_playing.as_ref()?;
         if a.context_uri == dj::URI && ahead == 0 && now.narration.is_some() {
@@ -1113,10 +1120,11 @@ impl Desk {
         if let Some(volume) = self.soloist.heard_volume() {
             self.player.set_volume(volume);
         }
+        self.keep_last(false);
         self.flush_hosted();
         if self.v.parked.is_some()
             && (!held && self.v.soloist.sound == soloist::Sound::Playing
-                || elsewhere(&self.v.connect, &self.v.soloist.device_id))
+                || elsewhere(&self.v.connect, self.here_id()))
         {
             self.v.parked = None;
         }

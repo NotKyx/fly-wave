@@ -81,7 +81,7 @@ fn merge_search_history(
     out
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -283,11 +283,7 @@ impl Desk {
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
         player.set_shuffle(prefs.shuffle);
-        player.set_repeat(match prefs.repeat.as_str() {
-            "track" => RepeatMode::Track,
-            "context" => RepeatMode::Context,
-            _ => RepeatMode::Off,
-        });
+        player.set_repeat(last::repeat_named(&prefs.repeat));
         let mut device_id = flywave_core::user_data::stable_device_id();
         if !live {
             // Tests must not take the place of an app that is open.
@@ -347,6 +343,9 @@ impl Desk {
             v: View::default(),
         };
         d.v.connect = d.connect.snapshot();
+        // The servers still know the lists of the last run.
+        d.v.sent_serial = now_ms() / 1000;
+        d.recall_saved();
         if language_first || discord_migrated || new_id || search_history_migrated {
             d.save();
         }
@@ -489,11 +488,20 @@ impl Desk {
         self.v.saved_mark = self.mark();
     }
     fn gather(&mut self) {
-        let a = if self.playing_here() {
-            self.audio.clone()
-        } else {
-            self.player.snapshot()
-        };
+        let mut a = self.player.snapshot();
+        if self.playing_here() {
+            let (shuffle, repeat) = (a.shuffle, a.repeat);
+            a = self.audio.clone();
+            // Another device can have changed them for the music here.
+            if self.v.snapshot_ready && a.context_uri != flywave_core::dj::URI {
+                if a.shuffle != shuffle {
+                    self.player.set_shuffle(a.shuffle);
+                }
+                if a.repeat != repeat {
+                    self.player.set_repeat(a.repeat);
+                }
+            }
+        }
         let p = &mut self.prefs;
         if self.v.snapshot_ready {
             p.volume = a.volume;
@@ -509,6 +517,7 @@ impl Desk {
             return;
         }
         self.gather();
+        self.keep_last(true);
         let prefs = user_data::save_preferences(&self.prefs);
         let extras = user_data::save_settings(&extras_path(), &self.extra);
         // Otherwise it is tried again in a few seconds.
@@ -558,6 +567,7 @@ impl Desk {
         self.art.clear(ctx);
         let _ = user_data::save_settings(&extras_path(), &self.extra);
         user_data::forget_backup(&extras_path());
+        last::forget();
     }
     pub fn reload(&mut self, r: Route) {
         if r == Route::Settings {
@@ -970,8 +980,8 @@ impl Desk {
         if local.is_playing() || local.audio_loading {
             return None;
         }
-        // Opens with nothing: servers keep the last song of a device that went
-        // quiet, sometimes as still loading.
+        // Servers keep the last song of a device that went quiet, sometimes as
+        // still loading. Until something sounds, `recall` shows what was heard.
         if !self.v.started && !self.v.sounded {
             return None;
         }
@@ -1031,24 +1041,23 @@ impl Desk {
     }
     pub fn toggle_shuffle_active(&mut self) {
         let on = !self.audio.shuffle;
+        // Its own player keeps the last choice, for when nothing plays here.
+        self.player.set_shuffle(on);
         if self.set_modes_hosted(on, self.audio.repeat) {
             return;
         }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.set_shuffle(&id, on);
-        } else {
-            self.player.set_shuffle(on);
         }
     }
     pub fn set_repeat_active(&mut self, mode: RepeatMode) {
+        self.player.set_repeat(mode);
         if self.set_modes_hosted(self.audio.shuffle, mode) {
             return;
         }
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect
                 .set_repeat(&id, mode == RepeatMode::Track, mode == RepeatMode::Context);
-        } else {
-            self.player.set_repeat(mode);
         }
     }
     pub fn cycle_repeat_active(&mut self) {
@@ -1094,7 +1103,7 @@ impl Desk {
         self.connect.transfer(from, to, paused);
         ctx.request_repaint();
     }
-    fn build_remote_state(
+    pub fn build_remote_state(
         &self,
         cluster: &connect::ClusterView,
         local: &PlayerState,
@@ -1299,8 +1308,9 @@ impl Desk {
             }
         }
         if self.v.connect.enabled && self.v.connect.connected {
+            let newer = self.newer_elsewhere();
             if let Some(cluster) = self.v.connect.cluster.clone() {
-                if cluster.active_is_remote(&self.extra.connect_id) {
+                if newer || cluster.active_is_remote(&self.extra.connect_id) {
                     let uris: Vec<String> = std::iter::once(&cluster.player.track)
                         .chain(cluster.player.next.iter())
                         .take(24)
@@ -1320,6 +1330,9 @@ impl Desk {
                         self.jobs.connect_tracks(uris);
                     }
                 }
+            }
+            if newer {
+                self.recall_newer();
             }
         }
     }

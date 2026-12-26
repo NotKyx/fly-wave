@@ -275,6 +275,40 @@ impl StartAt {
     }
 }
 
+/// The order of the list on screen, kept until something it is sorted by changes.
+#[derive(Default)]
+pub struct Sorted {
+    mark: Option<u64>,
+    order: Arc<[usize]>,
+}
+impl Sorted {
+    pub fn order(&mut self, tracks: &[Track], setting: PlaylistSortSetting) -> Arc<[usize]> {
+        let mark = Some(sort_mark(tracks, setting));
+        if self.mark != mark {
+            self.order = playlist_sort_order(tracks, setting).into();
+            self.mark = mark;
+        }
+        self.order.clone()
+    }
+}
+/// Changes with the setting and with whatever `playlist_sort_order` looks at.
+fn sort_mark(tracks: &[Track], setting: PlaylistSortSetting) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (setting.key as u8, setting.desc, tracks.len()).hash(&mut hash);
+    for t in tracks {
+        match setting.key {
+            PlaylistSort::Custom => break,
+            PlaylistSort::Title => t.title.hash(&mut hash),
+            PlaylistSort::Artist => t.artist_names.hash(&mut hash),
+            PlaylistSort::Album => t.album.as_ref().map_or("", |a| &a.name).hash(&mut hash),
+            PlaylistSort::Added => t.added_at.hash(&mut hash),
+            PlaylistSort::Duration => t.duration_ms.hash(&mut hash),
+        }
+    }
+    hash.finish()
+}
+
 pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Vec<usize> {
     let mut order: Vec<usize> = (0..tracks.len()).collect();
     if setting.key == PlaylistSort::Custom || tracks.len() < 2 {
@@ -584,6 +618,7 @@ pub struct View {
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
+    pub sorted: Sorted,
     /// When the current UI language was picked, for the fade/slide swap.
     pub lang_at: f64,
     /// Scroll position of each search page and filter. The state of a scroll
@@ -648,6 +683,7 @@ pub struct View {
     pub modes: Option<hosted::Modes>,
     pub starting: Option<hosted::Starting>,
     pub parked: Option<hosted::Parked>,
+    pub last: last::Kept,
     /// What Soloist played when it was last seen as the active device.
     pub last_here: Option<(Instant, Arc<PlayerState>)>,
 }
@@ -948,6 +984,39 @@ mod tests {
         assert!(extra.local_recent.is_empty() && extra.hidden_recent.is_empty());
         assert!(extra.history.is_empty() && extra.dj_name.is_empty() && extra.soloist.is_none());
         assert!(extra.dark, "the look is of this computer");
+    }
+    #[test]
+    fn a_kept_order_is_never_an_old_one() {
+        let song = |name: &str, n: u64| Track {
+            title: name.into(),
+            artist_names: format!("{}", 9 - n),
+            album: Some(AlbumRef { name: format!("{}", n * 7 % 5), ..Default::default() }),
+            added_at: format!("{}", n * 3 % 5),
+            duration_ms: n * 5 % 7,
+            ..Default::default()
+        };
+        let mut tracks = vec![song("c", 1), song("a", 2), song("B", 3), song("d", 4)];
+        let settings = PLAYLIST_SORTS.iter().flat_map(|&key| [false, true].map(|desc| PlaylistSortSetting { key, desc }));
+        let mut kept: Vec<_> = settings.map(|s| (s, Sorted::default())).collect();
+        for step in 0..8 {
+            match step {
+                // Same songs and as many of them, in another place.
+                1 => tracks.swap(0, 3),
+                2 => tracks[1].title = "z".into(),
+                3 => tracks[2].duration_ms = 90,
+                4 => tracks[0].album = None,
+                5 => tracks[3].added_at.clear(),
+                6 => tracks[1].artist_names = "zz".into(),
+                7 => drop(tracks.remove(1)),
+                _ => {}
+            }
+            for (setting, sorted) in &mut kept {
+                assert_eq!(*sorted.order(&tracks, *setting), playlist_sort_order(&tracks, *setting)[..], "{step}");
+            }
+        }
+        let (setting, sorted) = &mut kept[2];
+        let first = sorted.order(&tracks, *setting);
+        assert!(Arc::ptr_eq(&first, &sorted.order(&tracks, *setting)), "sorted again");
     }
     #[test]
     fn a_song_without_its_name_is_asked_for_again() {

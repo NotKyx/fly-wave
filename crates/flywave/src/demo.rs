@@ -442,6 +442,97 @@ async fn a_list_fills_in() {
     assert!(app.0.shown(&route).is_none());
 }
 
+/// The song from before waits, paused at its second, and goes on from there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the demo session"]
+async fn the_last_song_waits_paused() {
+    let session = AuthSession::from_default().await.expect("demo session");
+    let fresh = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        (desk.extra.soloist, desk.extra.player_settled, desk.prefs.shuffle) = (Some(true), true, false);
+        desk
+    };
+    let list: Vec<_> = (0..5).map(song).collect();
+    let mut desk = fresh();
+    assert!(desk.remember(1).is_none(), "nothing plays");
+    desk.start("Para volar bajo", "spotify:playlist:demo", &list, 2);
+    desk.audio = desk.current_audio();
+    Arc::make_mut(&mut desk.audio).position_ms = 61_000;
+    desk.v.soloist.device_id = "pc".into();
+    let last = desk.remember(50_000).unwrap();
+    let last: last::Last = serde_json::from_slice(&serde_json::to_vec(&last).unwrap()).unwrap();
+
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    desk.audio = desk.current_audio();
+    let a = desk.audio.clone();
+    assert_eq!(a.now_playing.as_ref().map(|t| &t.uri), Some(&list[2].uri));
+    assert!(a.paused && !a.is_playing() && a.position_ms == 61_000);
+    assert_eq!((a.context_uri.as_str(), a.upcoming.len()), ("spotify:playlist:demo", 2));
+    assert!(desk.v.starting.is_none(), "it plays by itself");
+    desk.toggle();
+    let command = desk.v.starting.as_ref().and_then(|s| s.command.clone()).expect("nothing plays");
+    assert_eq!(command["options"]["seek_to"], 61_000);
+    assert_eq!(command["options"]["skip_to"]["track_uri"], list[2].uri.as_str());
+
+    // Heard on the phone since, which is closed now.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    let at = |ms: i64, playing: bool, device: &str| connect::ClusterView {
+        active_device_id: device.into(),
+        player: connect::RemotePlayerView {
+            context_uri: "spotify:album:demo7".into(),
+            track: connect::RemoteTrackView { uri: list[4].uri.clone(), ..Default::default() },
+            timestamp_ms: ms,
+            position_ms: 9_000,
+            duration_ms: 100_000,
+            playback_speed: 1.,
+            is_playing: true,
+            is_paused: !playing,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    desk.v.connect.connected = true;
+    desk.v.connect.cluster = Some(at(55_000, false, ""));
+    assert!(!desk.newer_elsewhere(), "the file is as new");
+    // Closed in the middle of a song, the servers think that it still plays
+    // here, and Soloist did not say its name yet.
+    desk.v.connect.cluster = Some(at(90_000, true, "pc"));
+    assert!(desk.v.soloist.device_id.is_empty() && !desk.newer_elsewhere());
+    desk.hosted_tick(None);
+    assert!(desk.v.parked.is_some(), "it is gone");
+    // The same song, not further than here.
+    let mut same = at(90_000, false, "");
+    same.player.track.uri = list[2].uri.clone();
+    desk.v.connect.cluster = Some(same.clone());
+    assert!(!desk.newer_elsewhere(), "it loses the second");
+    same.player.position_ms = 70_000;
+    desk.v.connect.cluster = Some(same);
+    assert!(desk.newer_elsewhere());
+    desk.v.connect.cluster = Some(at(90_000, true, "phone"));
+    assert!(!desk.newer_elsewhere(), "it still plays there");
+    desk.hosted_tick(None);
+    assert!(desk.v.parked.is_none(), "it hides the phone");
+    for (playing, device) in [(false, "phone"), (true, "")] {
+        let mut desk = fresh();
+        desk.recall(last.clone());
+        desk.v.connect.connected = true;
+        desk.v.connect.cluster = Some(at(90_000, playing, device));
+        assert!(desk.newer_elsewhere());
+        desk.recall_newer();
+        let shown = |d: &Desk| d.v.parked.as_ref().map(|p| (p.track.uri.clone(), p.shown.position_ms));
+        assert_eq!(shown(&desk), Some((list[2].uri.clone(), 61_000)), "without its name");
+        desk.v.remote_tracks.insert(list[4].uri.clone(), list[4].clone());
+        desk.recall_newer();
+        assert_eq!(shown(&desk), Some((list[4].uri.clone(), 9_000)));
+        assert!(!desk.newer_elsewhere(), "again and again");
+        // What the listener chooses stays.
+        desk.single(&list[0]);
+        assert!(!desk.newer_elsewhere());
+    }
+}
+
 /// A radio that takes long does not replace what was chosen meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a GPU and the demo session"]
@@ -519,6 +610,14 @@ async fn songs_wait_for_soloist() {
     desk.start("List", "spotify:playlist:demo", &list, 2);
     assert!(!desk.v.guide.pairing() && desk.v.notice.is_none());
     assert_eq!(going(&desk).as_deref(), Some(list[2].uri.as_str()));
+    // What was chosen for it is kept, also once it no longer plays here.
+    desk.v.snapshot_ready = true;
+    desk.toggle_shuffle_active();
+    desk.set_repeat_active(RepeatMode::Track);
+    std::thread::sleep(Duration::from_millis(60));
+    desk.v.starting = None;
+    desk.unsaved();
+    assert!(desk.prefs.shuffle && desk.prefs.repeat == "track");
     // A file gives way to the next song. By itself there is nothing to play.
     let mut desk = ready();
     desk.start("List", "spotify:playlist:demo", &list, 1);
