@@ -1,11 +1,12 @@
 use crate::error::SpotifyError;
-use crate::login::{load_stored_session, persist_rotation};
+use crate::login::{load_stored_session, rotate_session, session_path};
 use serde_json::json;
 use std::env;
 use std::fmt;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
@@ -144,7 +145,31 @@ struct SessionState {
     expires_at_ms: u64,
     /// Standard OAuth refresh token from the device login flow, when present.
     refresh_token: String,
+    /// The refresh token in the file, which stays behind if writing failed.
+    saved: String,
+    /// When to write again after that, in Unix milliseconds.
+    save_at: Option<u64>,
 }
+
+impl SessionState {
+    fn new(access_token: String, expires_at_ms: u64, refresh_token: String) -> Self {
+        let saved = refresh_token.clone();
+        Self { access_token, expires_at_ms, refresh_token, saved, save_at: None }
+    }
+    /// Without this the next start would use a token that is no longer good.
+    fn save(&mut self, path: &Path, now: u64) {
+        let (refresh, access) = (&self.refresh_token, &self.access_token);
+        match rotate_session(path, &self.saved, refresh, access, self.expires_at_ms) {
+            Ok(()) => {
+                self.saved = self.refresh_token.clone();
+                self.save_at = None;
+            }
+            Err(_) => self.save_at = Some(now.saturating_add(SAVE_AGAIN_MS)),
+        }
+    }
+}
+/// Another program, such as an antivirus, can hold the file for a moment.
+const SAVE_AGAIN_MS: u64 = 5_000;
 
 struct SessionInner {
     username: std::sync::Mutex<Option<String>>,
@@ -181,11 +206,11 @@ impl AuthSession {
                 inner: Arc::new(SessionInner {
                     username: std::sync::Mutex::new(username),
                     persist_standard: stored.is_some(),
-                    state: tokio::sync::Mutex::new(SessionState {
-                        access_token: token.0,
-                        expires_at_ms: u64::MAX,
-                        refresh_token: stored.map(|s| s.refresh_token).unwrap_or_default(),
-                    }),
+                    state: tokio::sync::Mutex::new(SessionState::new(
+                        token.0,
+                        u64::MAX,
+                        stored.map(|s| s.refresh_token).unwrap_or_default(),
+                    )),
                 }),
             });
         }
@@ -194,11 +219,11 @@ impl AuthSession {
             inner: Arc::new(SessionInner {
                 username: std::sync::Mutex::new(username),
                 persist_standard: true,
-                state: tokio::sync::Mutex::new(SessionState {
-                    access_token: stored.access_token,
-                    expires_at_ms: stored.expires_at_ms,
-                    refresh_token: stored.refresh_token,
-                }),
+                state: tokio::sync::Mutex::new(SessionState::new(
+                    stored.access_token,
+                    stored.expires_at_ms,
+                    stored.refresh_token,
+                )),
             }),
         };
         let token = session.token().await?;
@@ -239,12 +264,14 @@ impl AuthSession {
             state.expires_at_ms = now_ms().saturating_add(lifetime_ms.max(60_000));
             state.access_token = refreshed.access_token;
             if self.inner.persist_standard {
-                persist_rotation(
-                    &previous,
-                    &state.refresh_token,
-                    &state.access_token,
-                    state.expires_at_ms,
-                )?;
+                state.save(&session_path(), now_ms());
+                for _ in 0..3 {
+                    if state.save_at.is_none() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    state.save(&session_path(), now_ms());
+                }
             }
             return Ok(state.access_token.clone());
         }
@@ -255,6 +282,9 @@ impl AuthSession {
     pub async fn token(&self) -> Result<String, SpotifyError> {
         let mut state = self.inner.state.lock().await;
         let now = now_ms();
+        if state.save_at.is_some_and(|at| now >= at) {
+            state.save(&session_path(), now);
+        }
         if !state.access_token.is_empty()
             && (state.expires_at_ms == u64::MAX
                 || state.expires_at_ms.saturating_sub(now) > 60_000)
@@ -293,4 +323,55 @@ fn form_encode(s: &str) -> String {
             _ => format!("%{:02X}", b),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::login::{read_session, write_session, StoredSession};
+
+    #[test]
+    fn a_session_that_could_not_be_written_is_written_later() {
+        let dir = std::env::temp_dir().join(format!("flywave-rotation-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (path, blocked) = (dir.join("session.json"), dir.join("session.json.tmp"));
+        let on_disk = || read_session(&path).map(|s| s.refresh_token);
+        let stored = StoredSession { refresh_token: "one".into(), username: Some("me".into()), ..Default::default() };
+        write_session(&path, &stored).unwrap();
+        let mut state = SessionState::new("a".into(), 1, "one".into());
+
+        // Two renewals while the file cannot be written.
+        fs::create_dir(&blocked).unwrap();
+        for next in ["two", "three"] {
+            state.refresh_token = next.into();
+            state.save(&path, 100);
+            assert_eq!(state.save_at, Some(100 + SAVE_AGAIN_MS));
+        }
+        assert_eq!(on_disk().as_deref(), Some("one"));
+        fs::remove_dir(&blocked).unwrap();
+        state.save(&path, 9_000);
+        assert_eq!((on_disk().as_deref(), state.save_at), (Some("three"), None));
+        assert_eq!(read_session(&path).unwrap().username.as_deref(), Some("me"));
+
+        // A file that cannot be read now is not a session that was closed.
+        fs::rename(&path, dir.join("away")).unwrap();
+        fs::create_dir(&path).unwrap();
+        state.refresh_token = "four".into();
+        state.save(&path, 0);
+        assert!(state.save_at.is_some());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(dir.join("away"), &path).unwrap();
+        state.save(&path, 0);
+        assert_eq!(on_disk().as_deref(), Some("four"));
+
+        // Another account signed in, or nobody: it stays so.
+        write_session(&path, &StoredSession { refresh_token: "other".into(), ..stored }).unwrap();
+        state.refresh_token = "five".into();
+        state.save(&path, 0);
+        assert_eq!((on_disk().as_deref(), state.save_at), (Some("other"), None));
+        fs::remove_file(&path).unwrap();
+        state.save(&path, 0);
+        assert!(!path.exists() && state.save_at.is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

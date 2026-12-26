@@ -77,8 +77,12 @@ pub fn load_stored_session() -> Option<StoredSession> {
     read_session(&session_path())
 }
 
-fn read_session(path: &Path) -> Option<StoredSession> {
-    let bytes = fs::read(path).ok()?;
+pub(crate) fn read_session(path: &Path) -> Option<StoredSession> {
+    decode_session(path, fs::read(path).ok()?)
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
+fn decode_session(path: &Path, bytes: Vec<u8>) -> Option<StoredSession> {
     #[cfg(windows)]
     let (session, legacy) = dpapi::decode(bytes).ok()?;
     #[cfg(target_os = "macos")]
@@ -102,7 +106,7 @@ pub fn save_stored_session(session: &StoredSession) -> Result<(), SpotifyError> 
     write_session(&session_path(), session)
 }
 
-fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyError> {
+pub(crate) fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -145,17 +149,9 @@ pub fn logout() -> Result<(), SpotifyError> {
     }
 }
 
-/// Ignore late refresh replies after sign-out or switching accounts.
-pub(crate) fn persist_rotation(
-    previous: &str,
-    refresh: &str,
-    access: &str,
-    expiry: u64,
-) -> Result<(), SpotifyError> {
-    rotate_session(&session_path(), previous, refresh, access, expiry)
-}
-
-fn rotate_session(
+/// Writes renewed tokens over `previous`. Ignores late replies after sign-out
+/// or switching accounts. A file that cannot be read now is an error instead.
+pub(crate) fn rotate_session(
     path: &Path,
     previous: &str,
     refresh: &str,
@@ -163,7 +159,12 @@ fn rotate_session(
     expiry: u64,
 ) -> Result<(), SpotifyError> {
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(mut current) = read_session(path).filter(|s| s.refresh_token == previous) else {
+    let bytes = match fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    let current = decode_session(path, bytes).filter(|s| s.refresh_token == previous);
+    let Some(mut current) = current else {
         return Ok(());
     };
     current.refresh_token = refresh.into();
