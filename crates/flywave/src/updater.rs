@@ -13,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_API: &str = "https://api.github.com/repos/NotKyx/fly-wave/releases/latest";
-/// How often an open app looks for a new version.
-const EVERY: Duration = Duration::from_secs(30 * 60);
+/// How often an open app looks for a new version. GitHub answers 60 requests an
+/// hour to each address, which several computers can share.
+const EVERY: Duration = Duration::from_secs(10 * 60);
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
