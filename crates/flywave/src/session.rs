@@ -1077,6 +1077,9 @@ impl Desk {
         if !hosted::ours(&track.uri) {
             return Err(not_here());
         }
+        if self.queue_waiting(track, next) {
+            return Ok(());
+        }
         if self.v.parked.is_some() || self.v.starting.is_some() {
             return Err(tr("Start the music first, then add songs to the queue."));
         }

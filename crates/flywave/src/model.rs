@@ -684,6 +684,9 @@ pub struct View {
     pub starting: Option<hosted::Starting>,
     pub parked: Option<hosted::Parked>,
     pub last: last::Kept,
+    /// The listener's queue while the song from before waits. Soloist gets it
+    /// once it plays.
+    pub queued: Vec<Track>,
     /// What Soloist played when it was last seen as the active device.
     pub last_here: Option<(Instant, Arc<PlayerState>)>,
 }

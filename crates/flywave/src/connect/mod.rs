@@ -1197,6 +1197,14 @@ impl Receiver {
             paused,
         });
     }
+    /// Next, once the player has all that was sent before. Asked for directly
+    /// it would come first.
+    pub fn skip_after(&self, target: &str) {
+        let _ = self.commands.send(Request::Command {
+            target: target.into(),
+            command: json!({"endpoint": "skip_next"}),
+        });
+    }
     pub fn set_volume(&self, target: &str, volume: f32) {
         if target.is_empty() {
             return;

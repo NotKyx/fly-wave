@@ -100,16 +100,37 @@ pub struct Spot {
     position_ms: f64,
     at_ms: u64,
     speed: f64,
+    /// When the song came on, while the player only counts from its start.
+    began_ms: Option<u64>,
+    /// How much further in than that a mixed song began.
+    further_ms: f64,
 }
 
 impl Spot {
     pub fn position_at(&self, now_ms: u64) -> u64 {
+        (self.counted(now_ms) + self.further_ms).max(0.) as u64
+    }
+    /// The place by the player's own count.
+    fn counted(&self, now_ms: u64) -> f64 {
         let gone = now_ms.saturating_sub(self.at_ms) as f64;
-        (self.position_ms + gone * self.speed).max(0.) as u64
+        self.position_ms + gone * self.speed
     }
     fn stop_or_go(&mut self, speed: f64, now_ms: u64) {
-        self.position_ms = self.position_at(now_ms) as f64;
+        self.position_ms = self.counted(now_ms);
         (self.at_ms, self.speed) = (now_ms, speed);
+    }
+    /// Notes where the servers say that the song was at `since_ms`. A song that
+    /// is mixed in begins further on, but the player counts it from zero until
+    /// the transition is over. The servers know at once.
+    fn came_in(&mut self, uri: &str, place_ms: u64, since_ms: u64, now_ms: u64) {
+        let Some(began) = self.began_ms.filter(|_| self.uri == uri) else {
+            return;
+        };
+        let further = place_ms as f64 - self.counted(now_ms);
+        // Not what they still say of an earlier time that it played.
+        if since_ms + 3_000 >= began && further > 1_500. {
+            self.further_ms = self.further_ms.max(further);
+        }
     }
 }
 
@@ -396,6 +417,13 @@ impl Soloist {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+    /// Where Spotify's servers say that its song was, and when.
+    pub fn came_in(&self, uri: &str, place_ms: i64, since_ms: i64) {
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(spot) = status.spot.as_mut() {
+            spot.came_in(uri, place_ms.max(0) as u64, since_ms.max(0) as u64, now_ms());
+        }
     }
     /// Uses a Soloist that was started outside the app.
     #[cfg(test)]
@@ -1419,15 +1447,20 @@ impl Runner {
         if let Some(uri) = event["item"]["uri"].as_str() {
             if spot.uri != uri {
                 let speed = f64::from(u8::from(playing));
-                *spot = Spot { uri: uri.into(), position_ms: 0., at_ms: now, speed };
+                *spot = Spot { uri: uri.into(), at_ms: now, speed, began_ms: Some(now), ..Spot::default() };
             }
         }
         let place = &event["position"];
         if let Some(ms) = place["position_ms"].as_f64() {
+            let counted = spot.counted(now);
             spot.position_ms = ms;
             // The clock is this computer's, so never ahead of now.
             spot.at_ms = place["timestamp_ms"].as_f64().map_or(now, |t| (t as u64).min(now));
             spot.speed = place["speed"].as_f64().unwrap_or(1.);
+            // It knows its place now, or the listener went elsewhere.
+            if (spot.counted(now) - counted).abs() > 1_000. {
+                (spot.began_ms, spot.further_ms) = (None, 0.);
+            }
         } else if event["status"].is_string() && playing != (spot.speed > 0.) {
             spot.stop_or_go(f64::from(u8::from(playing)), now);
         }
@@ -1698,6 +1731,69 @@ mod tests {
         hear(serde_json::json!({"type": "playback_changed", "status": "playing"}));
         let s = hear(serde_json::json!({"type": "track_changed", "item": {"uri": "spotify:track:b"}}));
         assert!(s.uri == "spotify:track:b" && s.position_at(now_ms()) < 100);
+    }
+
+    #[test]
+    fn a_mixed_song_comes_in_where_the_servers_say() {
+        use serde_json::json;
+        let runner = Runner {
+            root: PathBuf::new(),
+            account: String::new(),
+            port: Default::default(),
+            status: Default::default(),
+            level: Default::default(),
+            wake: Default::default(),
+            rest: Default::default(),
+            orders: mpsc::channel().1,
+            config: Config::default(),
+            update: None,
+            waiting_key: None,
+            online: || true,
+        };
+        let refused = AtomicBool::new(false);
+        let hear = |event: serde_json::Value| runner.heard(&event.to_string(), &refused, &mut false);
+        let at = || runner.status.lock().unwrap().spot.as_ref().unwrap().position_at(now_ms());
+        let near = |ms: u64| (ms..ms + 400).contains(&at());
+        // What the servers say of a song: where it was, and how long ago.
+        let servers = |uri: &str, ms: u64, ago: u64| {
+            let now = now_ms();
+            runner.status.lock().unwrap().spot.as_mut().unwrap().came_in(uri, ms, now - ago, now)
+        };
+        let place = |ms: u64| json!({"position_ms": ms, "timestamp_ms": now_ms(), "speed": 1.});
+        let next = |uri: &str| {
+            hear(json!({"type": "track_changed", "item": {"uri": uri}}));
+            hear(json!({"type": "playback_state", "status": "playing", "item": {"uri": uri}, "position": place(0)}));
+            hear(json!({"type": "position_sync", "position": place(0)}));
+        };
+        hear(json!({"type": "playback_state", "status": "playing", "item": {"uri": "a"}, "position": place(200_000)}));
+        next("b");
+        servers("a", 200_000, 0);
+        servers("b", 90_000, 60_000);
+        assert!(near(0), "that was another song, or another time");
+        servers("b", 70_000, 0);
+        assert!(near(70_000), "{}", at());
+        // It says the same once more, and it is told the same once more.
+        hear(json!({"type": "playback_state", "status": "playing", "position": place(0)}));
+        servers("b", 70_000, 0);
+        assert!(near(70_000), "{}", at());
+        // Stopped before the transition is over.
+        hear(json!({"type": "playback_changed", "status": "paused"}));
+        assert!(near(70_000), "{}", at());
+        hear(json!({"type": "playback_changed", "status": "playing"}));
+        // When it is over, Soloist says where it is by itself.
+        hear(json!({"type": "position_sync", "position": place(70_900)}));
+        servers("b", 75_000, 0);
+        assert!(near(70_900), "{}", at());
+        // A song from its start, which the servers tell a little later.
+        next("c");
+        servers("c", 300, 0);
+        assert!(near(0), "{}", at());
+        // The listener went elsewhere in it: the servers' word is from before.
+        next("d");
+        servers("d", 30_000, 0);
+        hear(json!({"type": "position_sync", "position": place(5_000)}));
+        servers("d", 30_000, 0);
+        assert!(near(5_000), "{}", at());
     }
 
     #[test]

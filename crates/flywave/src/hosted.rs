@@ -283,9 +283,12 @@ fn context_command(context: &str, from: Option<&str>, mut options: Value) -> Val
     if let Some(uri) = from {
         options["skip_to"] = json!({ "track_uri": uri });
     }
+    // Soloist gets the transitions of a mixed playlist only when asked for them.
+    let playlist = context.starts_with("spotify:playlist:") && context != dj::URI;
+    let lens = if playlist { "?spotify-apply-lenses=mix" } else { "" };
     json!({
         "endpoint": "play",
-        "context": { "uri": context, "url": format!("context://{context}") },
+        "context": { "uri": context, "url": format!("context://{context}{lens}") },
         "play_origin": { "feature_identifier": "flywave" },
         "options": options,
     })
@@ -512,8 +515,9 @@ impl Desk {
             return false;
         };
         if !self.v.started {
-            // From before the app opened. Its list can be there by now.
-            self.audio = p.shown.clone();
+            // From before the app opened. Its list can be there by now. What
+            // the listener queued is not part of it.
+            self.show_without_queue(&p.shown);
             if let Some((track, command)) = self.resume_command(0) {
                 (p.track, p.command) = (track, command);
             }
@@ -527,6 +531,12 @@ impl Desk {
             start.upcoming = p.shown.upcoming.clone();
         }
         true
+    }
+    fn show_without_queue(&mut self, shown: &PlayerState) {
+        let mut shown = shown.clone();
+        let list = shown.upcoming.iter().skip(self.v.queued.len()).cloned();
+        shown.upcoming = Arc::new(list.collect());
+        self.audio = Arc::new(shown);
     }
     /// Pauses a song on its way to Soloist. `false` when there is none.
     pub fn pause_starting(&mut self) -> bool {
@@ -578,7 +588,9 @@ impl Desk {
         } else {
             return false;
         };
-        if let Some(next) = upcoming.first() {
+        // Soloist gets the queue once it plays, and only then goes on to it.
+        let queued = !self.v.queued.is_empty();
+        if let Some(next) = upcoming.first().filter(|_| !queued) {
             let same = command.and_then(|c| next_in_list(c, &next.track.uri));
             let modes = Modes::new(self.audio.shuffle, self.audio.repeat);
             let (track, command) = if let Some(command) = same {
@@ -596,7 +608,7 @@ impl Desk {
             }
             return true;
         }
-        if self.v.sent.uri == dj::URI {
+        if self.v.sent.uri == dj::URI && !queued {
             return false;
         }
         // In shuffle only Soloist knows what comes next.
@@ -839,7 +851,21 @@ impl Desk {
         })
     }
     /// Plays what is on screen but not in Soloist yet. `false` when that is not the case.
-    pub fn resume_hosted(&mut self, ahead: usize) -> bool {
+    pub fn resume_hosted(&mut self, mut ahead: usize) -> bool {
+        let queued = self.v.queued.len();
+        let shown = self.v.parked.as_ref().filter(|_| ahead > 0 && queued > 0).map(|p| p.shown.clone());
+        if let Some(shown) = shown.filter(|_| !self.v.started) {
+            if ahead <= queued {
+                self.unpark();
+                self.v.queued.drain(..ahead - 1);
+                if let Some(start) = self.v.starting.as_mut() {
+                    start.skip = true;
+                }
+                return true;
+            }
+            self.show_without_queue(&shown);
+            ahead -= queued;
+        }
         // What comes after it is only known once it plays.
         let alone = |p: &Parked| ahead == 0 || p.shown.upcoming.is_empty();
         if self.v.parked.as_ref().is_some_and(alone) {
@@ -1071,6 +1097,10 @@ impl Desk {
 
     /// `ctx` is missing while the window is hidden; messages wait for it.
     pub fn hosted_tick(&mut self, mut ctx: Option<&mut Context>) {
+        if let Some(cluster) = self.v.connect.cluster.as_ref().filter(|_| self.playing_here()) {
+            let p = &cluster.player;
+            self.soloist.came_in(&p.track.uri, p.position_ms, p.timestamp_ms);
+        }
         let status = self.soloist.status();
         // The old process can still answer for a moment after a restart was asked.
         let held = self.v.soloist_hold.is_some_and(|t| {
@@ -1127,6 +1157,7 @@ impl Desk {
                 || elsewhere(&self.v.connect, self.here_id()))
         {
             self.v.parked = None;
+            self.v.queued.clear();
         }
         if self.v.soloist.astray
             && self.v.soloist.state == soloist::State::Ready
@@ -1222,8 +1253,16 @@ impl Desk {
                     || cluster.player.context_uri == self.v.sent.context
                         && start.at.elapsed() > Duration::from_millis(1500))
         });
-        if confirmed && self.v.starting.take().is_some_and(|s| s.skip && !s.pause) {
-            self.connect.skip(&self.v.soloist.device_id, 1);
+        if let Some(start) = self.v.starting.take_if(|_| confirmed) {
+            let (here, queued) = (&self.v.soloist.device_id, std::mem::take(&mut self.v.queued));
+            for song in &queued {
+                self.connect.queue(here, &song.uri, false);
+            }
+            match start.skip && !start.pause {
+                true if queued.is_empty() => self.connect.skip(here, 1),
+                true => self.connect.skip_after(here),
+                false => {}
+            }
         }
         self.modes_tick();
         self.skip_blocked();
@@ -1539,6 +1578,18 @@ mod tests {
         assert_eq!(c["options"]["player_options_override"], json!({}));
         let dj = &dj_options(0)["player_options_override"];
         assert!(dj["shuffling_context"] == false && dj["repeating_context"] == false);
+    }
+
+    #[test]
+    fn a_playlist_is_asked_for_with_its_mix() {
+        let context = |uri: &str| context_command(uri, None, options(0))["context"].clone();
+        let list = context("spotify:playlist:a");
+        assert_eq!(list["url"], "context://spotify:playlist:a?spotify-apply-lenses=mix");
+        assert_eq!(list["uri"], "spotify:playlist:a", "the name it is known by here");
+        // The DJ's address looks like a playlist, but it is a programme.
+        for plain in [dj::URI, "spotify:album:a", "spotify:show:a", "spotify:track:a", "spotify:user:a:collection"] {
+            assert_eq!(context(plain)["url"], format!("context://{plain}"));
+        }
     }
 
     #[test]

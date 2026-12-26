@@ -47,6 +47,24 @@ pub struct Last {
 pub struct Kept {
     last: Last,
     written: Option<(Instant, String, bool)>,
+    /// The listener added to its queue, so it stays the song that waits.
+    added: bool,
+}
+
+/// What comes next with the listener's queue first, as Spotify plays it, and
+/// before that the queue by itself.
+fn queue_first(next: &[UpcomingItem]) -> (Vec<Track>, Vec<UpcomingItem>) {
+    let queued = |u: &&UpcomingItem| matches!(u.source, UpcomingSource::UserQueue(_));
+    let (first, rest): (Vec<_>, Vec<_>) = next.iter().partition(queued);
+    let songs = first.iter().map(|u| u.track.clone()).collect();
+    (songs, first.into_iter().chain(rest).cloned().collect())
+}
+/// Adds a song to both, before or after the others that were queued.
+fn queue_song(queued: &mut Vec<Track>, next: &mut Vec<UpcomingItem>, song: &Track, first: bool) {
+    let place = if first { 0 } else { queued.len() };
+    queued.insert(place, song.clone());
+    let source = UpcomingSource::UserQueue(place);
+    next.insert(place, UpcomingItem { source, track: song.clone() });
 }
 
 impl Desk {
@@ -84,7 +102,8 @@ impl Desk {
     /// Writes it when it changed, or now if the app may be closing.
     pub fn keep_last(&mut self, now: bool) {
         // Still the one from before: its time must stay the old one.
-        if cfg!(test) || self.v.parked.is_some() && !self.v.started {
+        let untouched = !self.v.started && !self.v.last.added;
+        if cfg!(test) || self.v.parked.is_some() && untouched {
             return;
         }
         let playing = self.audio.is_playing();
@@ -152,10 +171,24 @@ impl Desk {
         self.hosted()
             && self.extra.player_settled
             && !self.v.started
+            && !self.v.last.added
             && self.v.starting.is_none()
             && self.remote_target().is_none()
     }
-    fn park_last(&mut self, shown: PlayerState) {
+    /// Queues a song after the one from before, which Soloist does not have yet.
+    /// `false` when there is none.
+    pub fn queue_waiting(&mut self, song: &Track, first: bool) -> bool {
+        let Some(p) = self.v.parked.as_mut().filter(|_| !self.v.started) else {
+            return false;
+        };
+        let next = Arc::make_mut(&mut Arc::make_mut(&mut p.shown).upcoming);
+        queue_song(&mut self.v.queued, next, song, first);
+        self.v.last.added = true;
+        true
+    }
+    fn park_last(&mut self, mut shown: PlayerState) {
+        let (queued, next) = queue_first(&shown.upcoming);
+        (self.v.queued, shown.upcoming) = (queued, Arc::new(next));
         self.audio = Arc::new(shown.clone());
         if let Some((track, command)) = self.resume_command(0) {
             self.park(track, command, &shown);
@@ -214,5 +247,31 @@ impl Desk {
             }
             self.v.last.last = last;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_are_queued_while_the_last_one_waits() {
+        let song = |name: &str| Track { uri: format!("spotify:track:{name}"), ..Default::default() };
+        let item = |name: &str, source| UpcomingItem { source, track: song(name) };
+        use UpcomingSource as S;
+        let saved = [item("a", S::Context(0)), item("q", S::UserQueue(1)), item("b", S::Autoplay(2))];
+        let (mut queued, mut next) = queue_first(&saved);
+        let names = |queued: &[Track], next: &[UpcomingItem]| {
+            let name = |t: &Track| t.uri.rsplit(':').next().unwrap().to_owned();
+            let both: [Vec<_>; 2] = [queued.iter().map(name).collect(), next.iter().map(|u| name(&u.track)).collect()];
+            both.map(|v| v.concat())
+        };
+        assert_eq!(names(&queued, &next), ["q", "qab"]);
+        queue_song(&mut queued, &mut next, &song("x"), false);
+        assert_eq!(names(&queued, &next), ["qx", "qxab"], "after the others");
+        queue_song(&mut queued, &mut next, &song("y"), true);
+        assert_eq!(names(&queued, &next), ["yqx", "yqxab"], "it plays next");
+        let own = next.iter().take_while(|u| matches!(u.source, S::UserQueue(_))).count();
+        assert_eq!(own, queued.len(), "shown apart from the list");
     }
 }

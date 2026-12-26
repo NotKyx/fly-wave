@@ -475,6 +475,21 @@ async fn the_last_song_waits_paused() {
     assert_eq!(command["options"]["seek_to"], 61_000);
     assert_eq!(command["options"]["skip_to"]["track_uri"], list[2].uri.as_str());
 
+    // Songs added meanwhile wait for Soloist, and the list goes whole.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    desk.queue_track_active(&song(7), false).unwrap();
+    desk.queue_track_active(&song(8), true).unwrap();
+    desk.audio = desk.current_audio();
+    let coming: Vec<_> = desk.audio.upcoming.iter().map(|u| u.track.uri.clone()).collect();
+    assert_eq!(coming, [song(8), song(7), list[3].clone(), list[4].clone()].map(|t| t.uri));
+    desk.skip(1);
+    let start = desk.v.starting.as_ref().unwrap();
+    let command = start.command.clone().unwrap();
+    assert!(command["context"]["url"].as_str().unwrap().contains("spotify:playlist:demo"));
+    assert_eq!(command["options"]["skip_to"]["track_uri"], list[2].uri.as_str());
+    assert_eq!(desk.v.queued.len(), 2, "nothing is lost before it plays");
+
     // Heard on the phone since, which is closed now.
     let mut desk = fresh();
     desk.recall(last.clone());
