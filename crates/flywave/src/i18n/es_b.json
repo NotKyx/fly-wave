@@ -404,5 +404,11 @@
   "It’s already playing": "Ya está sonando",
   "Now choose Fly Wave": "Ahora elige Fly Wave",
   "Show the code": "Ver el código",
-  "This song is a file from another device, so it can’t play here.": "Esta canción es un archivo de otro equipo y no puede sonar aquí."
+  "This song is a file from another device, so it can’t play here.": "Esta canción es un archivo de otro equipo y no puede sonar aquí.",
+  "Mixed by {owner}": "Mezclada por {owner}",
+  "Mixed by you": "Mezclada por ti",
+  "Key": "Tono",
+  "Auto transition": "Automática",
+  "Custom transition": "Personalizada",
+  "No transition": "Sin transición"
 }

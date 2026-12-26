@@ -319,8 +319,12 @@ impl Desk {
                 } else {
                     item_title(&l.uri, &l.title)
                 };
-                let mut meta =
-                    format!("{}   ·   {}", label(&l.owner), song_count(l.total_tracks as u64));
+                let owner = match self.v.mixes.contains_key(&l.uri) {
+                    true if l.owner == "You" => tr("Mixed by you").to_owned(),
+                    true => tf("Mixed by {owner}", &[("owner", label(&l.owner))]),
+                    false => label(&l.owner).to_owned(),
+                };
+                let mut meta = format!("{owner}   ·   {}", song_count(l.total_tracks as u64));
                 // Not known until the whole list is there.
                 if self.v.preview.as_ref().is_none_or(|(r, _)| r != route) {
                     meta += &format!("   ·   {}", format_duration_long(l.total_ms));

@@ -49,7 +49,11 @@ pub struct Kept {
     written: Option<(Instant, String, bool)>,
     /// The listener added to its queue, so it stays the song that waits.
     added: bool,
+    /// Play was pressed before its list was there.
+    hold: Option<Instant>,
 }
+/// The list can stay away, with the window closed or without a network.
+const LIST_WAIT: Duration = Duration::from_secs(6);
 
 /// What comes next with the listener's queue first, as Spotify plays it, and
 /// before that the queue by itself.
@@ -194,6 +198,43 @@ impl Desk {
             self.park(track, command, &shown);
         }
         self.v.modes = None;
+        // Spotify does not know the order chosen here, so it takes the whole
+        // list. Liked Songs always load when the app opens.
+        let list = self.audio.context_uri.clone();
+        if list != LIKED && self.needs_list(&list) {
+            self.ensure(&Route::item(&list));
+        }
+    }
+    /// Play or pause while its list is still on its way. `false` when it is not.
+    pub fn wait_for_list(&mut self) -> bool {
+        let coming = self.v.parked.as_ref().filter(|_| !self.v.started).is_some_and(|p| {
+            let list = &p.shown.context_uri;
+            self.needs_list(list) && self.loading.contains_key(&Route::item(list))
+        });
+        if coming {
+            let hold = self.v.last.hold.is_none();
+            self.v.last.hold = hold.then(Instant::now);
+            if let Some(p) = self.v.parked.as_mut() {
+                Arc::make_mut(&mut p.shown).audio_loading = hold;
+            }
+        }
+        coming
+    }
+    /// Plays it as soon as the list is there, or without it after a while.
+    pub fn list_came(&mut self) {
+        let Some(since) = self.v.last.hold else {
+            return;
+        };
+        let Some(p) = self.v.parked.as_mut().filter(|_| !self.v.started) else {
+            self.v.last.hold = None;
+            return;
+        };
+        let coming = self.loading.contains_key(&Route::item(&p.shown.context_uri));
+        if !coming || since.elapsed() > LIST_WAIT {
+            Arc::make_mut(&mut p.shown).audio_loading = false;
+            self.v.last.hold = None;
+            self.unpark();
+        }
     }
     /// Whether the servers know of something heard on another device since.
     pub fn newer_elsewhere(&self) -> bool {

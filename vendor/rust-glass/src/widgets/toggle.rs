@@ -15,6 +15,7 @@ use crate::widgets::thumb::{load_thumb, store_thumb, thumb_glass, thumb_rect};
 pub struct Toggle<'a> {
     on: &'a mut bool,
     label: &'a str,
+    name: &'a str,
     tint: Color,
     scale: f32,
 }
@@ -22,12 +23,17 @@ pub struct Toggle<'a> {
 impl<'a> Toggle<'a> {
     /// Creates a switch for `on`.
     pub fn new(on: &'a mut bool) -> Self {
-        Self { on, label: "", tint: Color::GREEN, scale: 1.0 }
+        Self { on, label: "", name: "", tint: Color::GREEN, scale: 1.0 }
     }
     /// Shows `label` before the switch. In a vertical layout the row then
     /// takes the full width, with the switch at the end.
     pub fn label(mut self, label: &'a str) -> Self {
         self.label = label;
+        self
+    }
+    /// Tells screen readers what it is, when the label is drawn elsewhere.
+    pub fn name(mut self, name: &'a str) -> Self {
+        self.name = name;
         self
     }
     /// Sets the color when on. The default is green.
@@ -79,7 +85,7 @@ impl Widget for Toggle<'_> {
             *self.on = !*self.on;
         }
         if let Some(n) = ui.access(id, Role::Switch, rect) {
-            n.label(self.label).toggled(*self.on);
+            n.label(if self.label.is_empty() { self.name } else { self.label }).toggled(*self.on);
         }
         r.changed = before != *self.on;
         let home = if *self.on { x1 } else { x0 };

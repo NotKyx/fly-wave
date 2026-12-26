@@ -12,6 +12,7 @@ pub mod dj;
 pub mod error;
 pub mod login;
 pub mod lyrics;
+pub mod mix;
 pub mod old_audio;
 pub mod pathfinder;
 pub mod podcast;

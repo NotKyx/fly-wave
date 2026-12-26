@@ -1,4 +1,5 @@
 use super::*;
+use flywave_core::mix::Seam;
 use menus::Menu;
 use rust_glass::animation::Spring;
 impl Desk {
@@ -270,14 +271,22 @@ impl Desk {
             return;
         }
         let w = ui.available_width();
-        let album = w > 680.
+        let mix = self.v.mixes.get(u).cloned();
+        // Speed and key take the place of the plays, before that of the album.
+        let album = w > if mix.is_some() { 900. } else { 680. }
             && !u.starts_with("spotify:album:")
             && ts
                 .iter()
                 .take(30)
                 .any(|t| t.album.as_ref().is_some_and(|al| !al.name.is_empty()));
         let has_plays = ts.iter().any(|t| t.playcount.is_some());
-        let plays = has_plays && if album { w >= 900. } else { w >= 700. };
+        let wide = if album { w >= 900. } else { w >= 700. };
+        let plays = has_plays && mix.is_none() && wide;
+        let tones = mix.as_ref().filter(|_| wide);
+        let columns = plays || tones.is_some();
+        // In another order the songs just follow each other.
+        let seams = mix.as_ref().filter(|_| self.playlist_sort_for(u, false).key == PlaylistSort::Custom);
+        let step = if seams.is_some() { 60. + SEAM } else { 60. };
         let liked_page = u == LIKED || u == LIKED_SONGS_URI;
         let added = liked_page && w > 820.;
         const DATE_W: f32 = 150.;
@@ -285,7 +294,7 @@ impl Desk {
         let title_w = if album {
             (w * if added { 0.38 } else { 0.43 } - 36.).max(120.)
         } else {
-            w - 267. - if plays { 151. } else { 0. }
+            w - 267. - if columns { 151. } else { 0. }
         };
         let head = row(ui, 28.);
         text(
@@ -334,6 +343,11 @@ impl Desk {
                 FAINT,
             );
         }
+        if tones.is_some() {
+            for (x, name) in [(302., "BPM"), (238., tr("Key"))] {
+                center(ui, sub(head, w - x, 0., 62., 28.), name, 14., Weight::Medium, FAINT);
+            }
+        }
         ui.painter().icon(
             vec2(head.right() - 84., head.center().y),
             16.,
@@ -347,13 +361,20 @@ impl Desk {
         );
         let len = order.map_or(ts.len(), |o| o.len().min(ts.len()));
         let n = limit.unwrap_or(len).min(len);
-        let area = row(ui, 60. * n as f32);
-        let first = ((ui.clip.top() - area.top()) / 60.).floor().max(0.) as usize;
-        let last = (((ui.clip.bottom() - area.top()) / 60.).ceil().max(0.) as usize).min(n);
+        let area = row(ui, step * n as f32 - (step - 60.));
+        let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
+        let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(n);
         for i in first..last {
             let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
             let t = &ts[src];
-            let b = sub(area, 0., 60. * i as f32, w, 58.);
+            let b = sub(area, 0., step * i as f32, w, 58.);
+            let next = seams.filter(|_| i + 1 < n).and_then(|mix| {
+                let next = ts.get(order.map_or(i + 1, |o| o.get(i + 1).copied().unwrap_or(i + 1)))?;
+                Some(mix.seam(&t.uri, &next.uri))
+            });
+            if let Some(seam) = next {
+                draw_seam(ui, b, seam);
+            }
             let id = ui.make_id(("track", limit, i, &t.uri));
             let source = editable.and_then(|l| {
                 l.uids
@@ -450,7 +471,7 @@ impl Desk {
                 let album_w = (w
                     - title_w
                     - 295.
-                    - if plays { 140. } else { 0. }
+                    - if columns { 140. } else { 0. }
                     - if added { DATE_W + 24. } else { 0. })
                 .max(60.);
                 let a = sub(b, title_w + 119., 0., album_w, 58.);
@@ -480,6 +501,15 @@ impl Desk {
                         Weight::Regular,
                         MUTED,
                     );
+                }
+            }
+            if let Some(tone) = tones.and_then(|mix| mix.tone(&t.uri)) {
+                let bpm = format!("{:.0}", tone.bpm);
+                center(ui, sub(b, w - 302., 0., 62., 58.), &bpm, 14.5, Weight::Regular, MUTED);
+                if !tone.key.is_empty() {
+                    let chip = Rect::from_center_size(sub(b, w - 238., 0., 62., 58.).center(), vec2(34., 20.));
+                    ui.painter().fill(chip, wing(7.), Color::hex(tone.color));
+                    center(ui, chip, &tone.key, 12.5, Weight::Bold, Color::hex(0x17181c));
                 }
             }
             if !is_local_uri(&t.uri)
@@ -1049,10 +1079,35 @@ impl Desk {
     pub fn switch_note(&self, ui: &mut Ui, label: &str, note: &str, mut value: bool) -> bool {
         let a = self.setting_note(ui, label, note, 56.);
         ui.in_rect(label, sub(a, a.width() - 56., 5., 56., 28.), |ui| {
-            ui.add(Toggle::new(&mut value).tint(accent_color()).scale(0.86))
+            ui.add(Toggle::new(&mut value).name(label).tint(accent_color()).scale(0.86))
         })
         .changed()
     }
+}
+
+/// The room between two songs of a mixed playlist.
+const SEAM: f32 = 28.;
+
+/// How a song goes over to the next one, on a line from cover to cover.
+fn draw_seam(ui: &mut Ui, song: Rect, seam: Seam) {
+    let name = match seam {
+        Seam::Auto => tr("Auto transition"),
+        Seam::Custom => tr("Custom transition"),
+        Seam::Cut => tr("No transition"),
+    };
+    let c = if seam == Seam::Custom { text_color().fade(0.86) } else { muted_color() };
+    let line = rect(song.left() + 65.25, song.bottom() - 7., 1.5, 7. + SEAM + 2. + 7.);
+    ui.painter().fill(line, 0.75, sky().fade(0.22));
+    let w = ui.ctx.measure(name, 12.5, Weight::Semibold).x.ceil();
+    let chip = rect(song.left() + 44., song.bottom() + 4., w + 38., 22.);
+    if !chip.intersects(&ui.clip) {
+        return;
+    }
+    let mut p = ui.painter();
+    p.fill(chip, wing(8.), petrol());
+    p.fill(chip, wing(8.), sky().fade(if seam == Seam::Custom { 0.17 } else { 0.09 }));
+    p.icon(vec2(chip.left() + 15., chip.center().y), 14., Icon::Wave, c);
+    text(ui, sub(chip, 28., 0., w + 4., 22.), name, 12.5, Weight::Semibold, c);
 }
 
 /// How wide the lists, sliders and choices of Settings can be.

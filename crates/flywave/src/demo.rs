@@ -916,3 +916,80 @@ async fn a_shown_video_leaves_memory() {
     app.0.movie.release_video(&mut host.ctx);
     assert!(app.0.movie.frames.is_empty() && app.0.movie.light().is_none());
 }
+
+/// What can be asked of the song from before while it waits: its queue, its list
+/// in an order of the listener's own, and another device.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the demo session"]
+async fn the_waiting_song_takes_orders() {
+    let session = AuthSession::from_default().await.expect("demo session");
+    let fresh = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        (desk.extra.soloist, desk.extra.player_settled, desk.prefs.shuffle) = (Some(true), true, false);
+        desk
+    };
+    let list: Vec<_> = (0..12).map(song).collect();
+    let uri = "spotify:playlist:demo";
+    let mut desk = fresh();
+    desk.start("Lista", uri, &list, 2);
+    desk.audio = desk.current_audio();
+    Arc::make_mut(&mut desk.audio).position_ms = 61_000;
+    let mut last = desk.remember(50_000).unwrap();
+    last.next.truncate(3);
+    let command = |d: &Desk| d.v.starting.as_ref().and_then(|s| s.command.clone()).expect("nothing plays");
+
+    // Queue, and Next before play.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    desk.queue_track_active(&song(7), false).unwrap();
+    desk.queue_track_active(&song(8), true).unwrap();
+    desk.audio = desk.current_audio();
+    let coming: Vec<_> = desk.audio.upcoming.iter().map(|u| u.track.uri.clone()).collect();
+    assert_eq!(coming, [song(8), song(7), song(3), song(4), song(5)].map(|t| t.uri));
+    desk.skip(1);
+    let c = command(&desk);
+    assert!(c["context"]["url"].as_str().unwrap().contains(uri), "{c}");
+    assert_eq!(c["options"]["skip_to"]["track_uri"], song(2).uri.as_str());
+    assert_eq!(desk.v.queued.len(), 2);
+    // A song of the list, past the queue.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    desk.queue_track_active(&song(7), false).unwrap();
+    desk.audio = desk.current_audio();
+    assert!(desk.play_upcoming_hosted(2));
+    assert_eq!(command(&desk)["options"]["skip_to"]["track_uri"], song(4).uri.as_str());
+    assert_eq!(desk.v.queued.len(), 1);
+
+    // In an order of the listener's own the list is asked for, and waited for.
+    let mut desk = fresh();
+    desk.extra.playlist_sort.insert(uri.into(), PlaylistSortSetting::new(PlaylistSort::Title));
+    desk.recall(last.clone());
+    let route = Route::item(uri);
+    assert!(desk.loading.contains_key(&route), "it is not asked for");
+    desk.toggle();
+    assert!(desk.v.starting.is_none() && desk.current_audio().audio_loading, "it does not wait");
+    desk.toggle();
+    assert!(!desk.current_audio().audio_loading, "a second press is a pause");
+    desk.toggle();
+    desk.loading.remove(&route);
+    desk.pages.insert(route, Arc::new(Page::List(PlaylistPage { uri: uri.into(), tracks: list.clone(), ..Default::default() })));
+    desk.hosted_tick(None);
+    let c = command(&desk);
+    assert_eq!(c["context"]["pages"][0]["tracks"].as_array().map(Vec::len), Some(12), "it is cut short");
+    assert_eq!(c["options"]["seek_to"], 61_000);
+    // One in Spotify's order needs nothing.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    assert!(!desk.loading.contains_key(&Route::item(uri)));
+    desk.toggle();
+    assert!(command(&desk)["context"]["url"].is_string());
+
+    // To another device.
+    let mut desk = fresh();
+    assert!(!desk.send_waiting("phone", 1.), "there is nothing to send");
+    desk.recall(last.clone());
+    desk.queue_track_active(&song(7), false).unwrap();
+    assert!(desk.send_waiting("phone", 1.));
+    assert!(desk.v.parked.is_some() && desk.v.starting.is_none() && desk.v.queued.is_empty());
+    assert_eq!(desk.v.connect_pending, Some(("phone".into(), 1.)));
+}

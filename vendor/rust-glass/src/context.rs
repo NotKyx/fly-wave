@@ -900,6 +900,11 @@ impl Context {
     pub fn shows_focus(&self, id: Id) -> bool {
         self.theme.focus_ring && self.focus == Some(id) && self.focus_by_key
     }
+    /// Returns `true` while some widget has focus from the keyboard. Space and
+    /// Enter are for it then, and not for the app's own shortcuts.
+    pub fn keyboard_focus(&self) -> bool {
+        self.focus.is_some() && self.focus_by_key
+    }
     fn move_focus(&mut self, dir: i32) {
         if self.focus_list.is_empty() {
             return;
@@ -1418,6 +1423,27 @@ mod tests {
         run(&mut c, &[Event::Key(Key::Tab)]);
         run(&mut c, &[Event::Key(Key::Space)]);
         assert_eq!(clicked, Some(b));
+    }
+
+    #[test]
+    fn a_click_takes_the_keys_back_from_a_widget() {
+        let mut c = Context::new();
+        let a = Id::new("a");
+        let run = |c: &mut Context, ev: &[Event]| {
+            frame(c, ev, |c| {
+                let l = c.layer(Id::new("l"), Order::Content);
+                c.focusable(a);
+                c.interact(a, rect(0.0, 0.0, 9.0, 9.0), Rect::EVERYTHING, l, Sense::Click);
+            });
+            c.keyboard_focus()
+        };
+        assert!(!run(&mut c, &[]));
+        assert!(run(&mut c, &[Event::Key(Key::Tab)]));
+        assert!(!run(&mut c, &[Event::PointerMoved(vec2(4.0, 4.0)), Event::PointerDown]));
+        run(&mut c, &[Event::PointerUp]);
+        assert!(run(&mut c, &[Event::Key(Key::Tab)]));
+        c.set_focus(None);
+        assert!(!run(&mut c, &[]));
     }
 
     #[test]

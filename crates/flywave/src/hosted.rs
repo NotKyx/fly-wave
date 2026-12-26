@@ -278,6 +278,21 @@ fn dj_options(position_ms: u64) -> Value {
     options
 }
 
+/// The same for another device, which only gets ready: play was not pressed.
+fn waiting_there(mut command: Value, shuffle: bool, repeat: RepeatMode) -> Value {
+    let options = &mut command["options"];
+    options["initially_paused"] = json!(true);
+    // The DJ brings its own. Other players take these well from the start.
+    if options["player_options_override"] == json!({}) {
+        options["player_options_override"] = json!({
+            "shuffling_context": shuffle,
+            "repeating_context": repeat == RepeatMode::Context,
+            "repeating_track": repeat == RepeatMode::Track,
+        });
+    }
+    command
+}
+
 /// Plays a playlist, album or show as Spotify has it, from one of its songs.
 fn context_command(context: &str, from: Option<&str>, mut options: Value) -> Value {
     if let Some(uri) = from {
@@ -509,8 +524,28 @@ impl Desk {
             self.park(start.track, command, &shown);
         }
     }
+    /// Takes the parked song to another device, where it waits too. `false`
+    /// when there is none.
+    pub fn send_waiting(&mut self, to: &str, now: f64) -> bool {
+        let Some(p) = self.v.parked.as_ref() else {
+            return false;
+        };
+        let (shown, mut command) = (p.shown.clone(), p.command.clone());
+        if !self.v.started {
+            self.show_without_queue(&shown);
+            if let Some((_, fresh)) = self.resume_command(0) {
+                command = fresh;
+            }
+        }
+        self.connect.play(to, waiting_there(command, shown.shuffle, shown.repeat));
+        for song in std::mem::take(&mut self.v.queued) {
+            self.connect.queue(to, &song.uri, false);
+        }
+        self.v.connect_pending = Some((to.into(), now));
+        true
+    }
     /// Plays the parked song. `false` when there is none.
-    fn unpark(&mut self) -> bool {
+    pub fn unpark(&mut self) -> bool {
         let Some(mut p) = self.v.parked.take() else {
             return false;
         };
@@ -554,7 +589,7 @@ impl Desk {
     /// Play or pause for a song that Soloist does not play yet. `false` when
     /// there is none.
     pub fn toggle_waiting(&mut self) -> bool {
-        if self.unpark() {
+        if self.wait_for_list() || self.unpark() {
             return true;
         }
         let Some(start) = self.v.starting.as_mut() else {
@@ -670,6 +705,13 @@ impl Desk {
             .then(|| format!("spotify:user:{}:collection", self.jobs.user));
         }
         (known_context(uri) && sort == PlaylistSortSetting::default()).then(|| uri.to_owned())
+    }
+    /// Whether only the loaded list says which songs come next, because the
+    /// listener sorted it here.
+    pub fn needs_list(&self, uri: &str) -> bool {
+        (known_context(uri) || uri == LIKED)
+            && !self.pages.contains_key(&Route::item(uri))
+            && self.own_context(uri, 0).is_none()
     }
     /// The songs of a loaded list as `start` plays them.
     fn page_songs(&self, uri: &str) -> Option<Vec<Track>> {
@@ -1151,6 +1193,7 @@ impl Desk {
             self.player.set_volume(volume);
         }
         self.keep_last(false);
+        self.list_came();
         self.flush_hosted();
         if self.v.parked.is_some()
             && (!held && self.v.soloist.sound == soloist::Sound::Playing
@@ -1578,6 +1621,23 @@ mod tests {
         assert_eq!(c["options"]["player_options_override"], json!({}));
         let dj = &dj_options(0)["player_options_override"];
         assert!(dj["shuffling_context"] == false && dj["repeating_context"] == false);
+    }
+
+    #[test]
+    fn a_waiting_song_waits_on_the_other_device_too() {
+        let list = context_command("spotify:playlist:a", Some("spotify:track:b"), options(61_000));
+        let there = waiting_there(list.clone(), true, RepeatMode::Track);
+        assert_eq!(there["context"], list["context"]);
+        assert_eq!(there["options"]["skip_to"], list["options"]["skip_to"]);
+        assert_eq!(there["options"]["seek_to"], 61_000);
+        assert_eq!(there["options"]["initially_paused"], true, "nobody pressed play");
+        let modes = &there["options"]["player_options_override"];
+        assert!(modes["shuffling_context"] == true && modes["repeating_track"] == true);
+        assert_eq!(modes["repeating_context"], false);
+        // The DJ's songs keep their order.
+        let dj = context_command(dj::URI, None, dj_options(0));
+        let there = waiting_there(dj.clone(), true, RepeatMode::Context);
+        assert_eq!(there["options"]["player_options_override"], dj["options"]["player_options_override"]);
     }
 
     #[test]

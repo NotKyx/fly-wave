@@ -582,6 +582,10 @@ impl Desk {
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
         self.v.asked_at.insert(r.clone(), Instant::now());
+        // At the same time, so that the list opens as it stays.
+        if r.uri().starts_with("spotify:playlist:") {
+            self.jobs.mix(r.uri().to_owned());
+        }
         self.jobs.load(r, self.serial)
     }
     /// Asks again for a list that other devices may have changed since. The
@@ -1306,8 +1310,13 @@ impl Desk {
                 .as_ref()
                 .map(|c| c.active_device_id.as_str())
                 .unwrap_or_default();
-            if active == target || ctx.time - at > 8. {
+            let there = active == target;
+            if there || ctx.time - at > 8. {
                 self.v.connect_pending = None;
+            }
+            // The song that waited here waits there now, and is shown from there.
+            if there && self.v.parked.take().is_some() {
+                self.v.started = true;
             }
         }
         if self.v.connect.enabled && self.v.connect.connected {
@@ -1925,6 +1934,17 @@ impl Desk {
                     }
                 }
                 Event::Cache(b) => self.v.cache_bytes = Some(b),
+                Event::Mix(uri, found) => {
+                    let (pages, loading) = (&self.pages, &self.loading);
+                    self.v.mixes.retain(|uri, _| {
+                        let r = Route::item(uri);
+                        pages.contains_key(&r) || loading.contains_key(&r)
+                    });
+                    match found {
+                        Some(mix) => self.v.mixes.insert(uri, mix),
+                        None => self.v.mixes.remove(&uri),
+                    };
+                }
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
                 }

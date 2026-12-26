@@ -1,6 +1,7 @@
 //! Network and blocking work live outside the render loop. Each signed-in
 //! session owns a separate channel, so a late reply cannot reach a new account.
 use super::*;
+use flywave_core::mix::{load_mix, Mix};
 use native::decode_canvas;
 
 pub enum Event {
@@ -33,6 +34,8 @@ pub enum Event {
     Preview(Route, u64, Arc<Page>),
     /// Spotify said then that this page has changed.
     Elsewhere(Route, Instant),
+    /// Whether a playlist is mixed, and how.
+    Mix(String, Option<Arc<Mix>>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -181,6 +184,15 @@ impl Jobs {
                 .map_err(|_| tr("Request timed out. Try again."))
                 .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
             j.send(Event::Page(r, id, data));
+        });
+    }
+    pub fn mix(&self, playlist: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            // Without an answer what was known stays.
+            if let Ok(found) = load_mix(&j.api, &playlist).await {
+                j.send(Event::Mix(playlist, found.map(Arc::new)));
+            }
         });
     }
     pub fn preview(&self, r: Route, id: u64) {

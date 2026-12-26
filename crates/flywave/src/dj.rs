@@ -1027,7 +1027,7 @@ impl Desk {
             }
             let toggle = ui.in_rect("auto", sub(row, 121., 4.5, 51., 27.), |ui| {
                 ui.add(
-                    Toggle::new(&mut self.extra.skip_dj_speech).tint(accent_color())
+                    Toggle::new(&mut self.extra.skip_dj_speech).name(label).tint(accent_color())
                         .tint(MINT)
                         .scale(0.85),
                 )

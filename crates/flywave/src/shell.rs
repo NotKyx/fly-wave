@@ -57,7 +57,8 @@ impl Desk {
             } else if self.v.pane != Pane::None {
                 self.v.pane = Pane::None
             } else {
-                self.v.expanded = false
+                self.v.expanded = false;
+                ctx.set_focus(None)
             }
             return;
         }
@@ -83,7 +84,8 @@ impl Desk {
         if self.v.editing {
             return;
         }
-        if ctx.input.take_key(Key::Space) {
+        // A button chosen with Tab is pressed with it instead.
+        if !ctx.keyboard_focus() && ctx.input.take_key(Key::Space) {
             self.toggle()
         }
         if ctx.input.take_key(Key::Char('l')) {

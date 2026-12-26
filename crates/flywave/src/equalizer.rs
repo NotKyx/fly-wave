@@ -365,7 +365,7 @@ impl Desk {
         }
         ui.enabled = could;
         ui.in_rect("eq-switch", sub(head, w - 54., 7., 54., 28.), |ui| {
-            ui.add(Toggle::new(&mut self.extra.eq_enabled).tint(accent_color()).scale(0.86))
+            ui.add(Toggle::new(&mut self.extra.eq_enabled).name(tr("Equalizer")).tint(accent_color()).scale(0.86))
         });
         let on = ui.ctx.animate_bool(
             ui.make_id("eq-brightness"),
@@ -556,7 +556,7 @@ impl Desk {
         let amp = self.player.equalizer().preamp_db();
         if ui
             .in_rect("auto-preamp", sub(foot, 0., 7., 49., 28.), |ui| {
-                ui.add(Toggle::new(&mut auto).tint(accent_color()).scale(0.75))
+                ui.add(Toggle::new(&mut auto).name(tr("Auto preamp")).tint(accent_color()).scale(0.75))
             })
             .changed()
         {

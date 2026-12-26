@@ -1080,6 +1080,8 @@ impl Desk {
         let local_id = snap.local_id.clone();
         let active = cluster
             .active()
+            // A song that waits here is not on the device that played last.
+            .filter(|_| self.v.parked.is_none())
             .cloned()
             .or_else(|| cluster.device(&local_id).cloned())
             .or_else(|| {
@@ -1269,6 +1271,8 @@ impl Desk {
                                         Some(Icon::Info),
                                         tr("This device can't receive playback."),
                                     );
+                                } else if self.send_waiting(&dev.id, ui.ctx.time) {
+                                    // It goes there paused, as it is here.
                                 } else if cluster.active_device_id.is_empty() {
                                     ui.ctx.toast(
                                         Some(Icon::Info),

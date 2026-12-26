@@ -601,7 +601,9 @@ pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32)
     let t = ui
         .ctx
         .animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
-    ui.focus_ring(id, a, 12.);
+    // Around the shape of what is there: a row, a button or a card.
+    let round = if a.width() > a.height() * 5. { 14. } else { (a.width().min(a.height()) * 0.5).min(24.) };
+    ui.focus_ring(id, a, wing(round + 3.5));
     (r, t)
 }
 pub fn press(ui: &mut Ui, r: &Response) -> f32 {

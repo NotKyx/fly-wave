@@ -106,7 +106,7 @@ impl Desk {
         let switch = sub(a, a.width() - 70., ((top - 28.) * 0.5).round(), 56., 28.);
         ui.in_rect("crossfade-on", switch, |ui| {
             ui.add_enabled(known.is_some(), |ui| {
-                ui.add(Toggle::new(&mut next.on).tint(accent_color()).scale(0.86))
+                ui.add(Toggle::new(&mut next.on).name(tr("Crossfade")).tint(accent_color()).scale(0.86))
             })
         });
         self.v.fade.held = false;

@@ -123,6 +123,8 @@ impl ApiClient {
     }
 
     pub async fn get_with_headers(&self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, SpotifyError> {
+        #[cfg(test)]
+        let url = &self.local(url);
         let resp = self
             .send_auth(|token| {
                 let mut req = self.http
@@ -173,6 +175,8 @@ impl ApiClient {
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
         let body = std::sync::Arc::new(body);
+        #[cfg(test)]
+        let url = &self.local(url);
         let resp = self
             .send_auth(|token| {
                 let mut req = self

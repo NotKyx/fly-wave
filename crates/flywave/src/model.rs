@@ -619,6 +619,8 @@ pub struct View {
     pub history_at: f64,
     pub search_filter: usize,
     pub sorted: Sorted,
+    /// What is known of the mixed playlists among the loaded pages.
+    pub mixes: HashMap<String, Arc<flywave_core::mix::Mix>>,
     /// When the current UI language was picked, for the fade/slide swap.
     pub lang_at: f64,
     /// Scroll position of each search page and filter. The state of a scroll

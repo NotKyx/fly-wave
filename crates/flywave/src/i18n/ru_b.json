@@ -404,5 +404,11 @@
   "It’s already playing": "Уже играет",
   "Now choose Fly Wave": "Теперь выберите Fly Wave",
   "Show the code": "Показать код",
-  "This song is a file from another device, so it can’t play here.": "Эта песня — файл с другого устройства, здесь она не воспроизводится."
+  "This song is a file from another device, so it can’t play here.": "Эта песня — файл с другого устройства, здесь она не воспроизводится.",
+  "Mixed by {owner}": "Микс: {owner}",
+  "Mixed by you": "Ваш микс",
+  "Key": "Тон",
+  "Auto transition": "Автоматически",
+  "Custom transition": "Свой переход",
+  "No transition": "Без перехода"
 }

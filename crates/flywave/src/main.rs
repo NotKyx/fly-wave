@@ -481,7 +481,6 @@ impl App for FlyWave {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
-        ctx.theme.focus_ring = false;
         ctx.theme.body_size = 15.;
         ctx.theme.glass_tint = 0.22;
         ctx.theme.thick.blur = 32.;
