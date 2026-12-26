@@ -1,9 +1,9 @@
-# Fly Wave 0.2.8
+# Fly Wave 0.2.9
 
 ## What’s new
 
-- Al abrir, te espera la última canción: en pausa y en el segundo donde la dejaste. También si la escuchaste en el móvil.
-- El aleatorio y el modo de repetir se quedan como los elegiste, aunque pases la música a otro dispositivo.
-- Listas grandes más fluidas: con miles de canciones, ordenar por título, artista o álbum ya no frena el movimiento.
-- La sesión se guarda mejor: si un antivirus bloquea el archivo, Fly Wave lo reintenta y no tienes que volver a entrar.
-- Arreglos: una radio lenta ya no quita la canción que pusiste, y la cola recupera los títulos tras un corte de internet.
+- Las listas mezcladas de Spotify suenan con sus transiciones, y muestran el BPM, el tono y cómo se une cada canción.
+- Recién abierta la app ya puedes añadir a la cola o pasar la canción a otro dispositivo, sin darle antes a reproducir.
+- Si ordenaste una lista por título o artista, al abrir la app sigue entera y en tu orden, no solo las canciones próximas.
+- Con el teclado: Tab muestra qué botón está elegido, y Espacio o Intro lo pulsan.
+- Las actualizaciones llegan antes: con la app abierta busca versiones nuevas cada 10 minutos en vez de cada 30.

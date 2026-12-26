@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "flywave"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "flywave-audio"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "cpal",
  "symphonia",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "flywave-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "base64 0.22.1",
  "flywave-audio",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "flywave-player"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "flywave-audio",
  "flywave-core",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "flywave-proto"
-version = "0.2.8"
+version = "0.2.9"
 
 [[package]]
 name = "fnv"
