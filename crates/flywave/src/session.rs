@@ -216,6 +216,21 @@ fn connect_toast(message: &str) -> String {
     }
 }
 
+/// Signs Soloist in with the session of the app. It runs in a thread of its own.
+fn soloist_signer(session: &AuthSession, account: &str) -> Option<soloist::Signer> {
+    use flywave_core::pairing::{pair, PairError};
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let (session, account) = (session.clone(), account.to_owned());
+    (!account.is_empty()).then(|| {
+        Arc::new(move |port| {
+            runtime.block_on(async {
+                let token = session.token().await.map_err(|_| PairError::Network)?;
+                pair(&token, &account, port).await
+            })
+        }) as soloist::Signer
+    })
+}
+
 impl Desk {
     pub fn playlist_sort_for(&self, uri: &str, liked: bool) -> PlaylistSortSetting {
         self.extra
@@ -302,8 +317,9 @@ impl Desk {
         }
         let mut soloist_config = Self::soloist_config(&extra, &prefs, prefs.volume);
         soloist_config.on &= live;
+        let signer = soloist_signer(&s, &account).filter(|_| live);
         let mut d = Self {
-            soloist: soloist::Soloist::spawn(&account, soloist_config),
+            soloist: soloist::Soloist::spawn(&account, soloist_config, signer),
             #[cfg(windows)]
             setup_child: None,
             dj: Default::default(),

@@ -14,6 +14,7 @@ pub mod login;
 pub mod lyrics;
 pub mod mix;
 pub mod old_audio;
+pub mod pairing;
 pub mod pathfinder;
 pub mod podcast;
 pub mod release;

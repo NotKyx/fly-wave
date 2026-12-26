@@ -1,6 +1,7 @@
 //! The first-run screen: gets music playing before anything else. That takes
-//! Soloist, Spotify's own player: a personal key, and choosing it once from a
-//! Spotify app, which is the only way Soloist signs in.
+//! Soloist, Spotify's own player: a personal key, and signing it in. The app does
+//! that by itself; if it cannot, the listener chooses Soloist once from a
+//! Spotify app.
 
 use super::*;
 use soloist::State;
@@ -330,19 +331,19 @@ fn draw(
                     Some(true) => tr("We’ve got your key"),
                     _ => tr("Turn on your music"),
                 },
-                tr("Step 1 of 3  ·  Your free Spotify key"),
+                tr("Step 1 of 2  ·  Your free Spotify key"),
             ),
             Step::Preparing => (
                 tr("Setting up the player"),
-                tr("Step 2 of 3  ·  Nothing to do here"),
+                tr("Step 2 of 2  ·  Nothing to do here"),
             ),
             Step::Play => (
                 tr("Play a song on your phone"),
-                tr("Step 3 of 3  ·  Phone on this same Wi-Fi"),
+                tr("One more step  ·  Phone on this same Wi-Fi"),
             ),
             Step::Pair => (
                 tr("Now choose Fly Wave"),
-                tr("Step 3 of 3  ·  Phone on this same Wi-Fi"),
+                tr("One more step  ·  Phone on this same Wi-Fi"),
             ),
             Step::Broken => (tr("The player isn’t ready"), tr("Your music needs one more try")),
             Step::Done => (tr("All set"), tr("Fly Wave now plays on its own")),
@@ -352,12 +353,14 @@ fn draw(
         let reached = match step {
             Step::Checking | Step::Broken => 0,
             Step::Key => 1,
-            Step::Preparing => 2,
-            Step::Play | Step::Pair | Step::Done => 3,
+            Step::Preparing | Step::Done => 2,
+            Step::Play | Step::Pair => 3,
         };
         if reached > 0 {
-            for i in 0..3 {
-                let bar = sub(a, w * 0.5 - 78. + 54. * i as f32, 138., 48., 4.);
+            // The phone is one step more, for when it is needed.
+            let steps = reached.max(2);
+            for i in 0..steps {
+                let bar = sub(a, w * 0.5 + 3. - 27. * steps as f32 + 54. * i as f32, 138., 48., 4.);
                 let color = if i < reached { accent_color() } else { Color::white(0.14) };
                 ui.painter().fill(bar, Corner::Capsule, color);
             }
@@ -517,7 +520,7 @@ fn draw(
                 center(
                     ui,
                     Rect::from_center_size(c + vec2(0., 62.), vec2(w, 28.)),
-                    tr("You won’t need your phone or the Spotify app again."),
+                    tr("You don’t need your phone or the Spotify app."),
                     15.,
                     Weight::Medium,
                     WHITE,

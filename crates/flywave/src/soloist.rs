@@ -5,7 +5,7 @@
 //! Spotify, starts it without a window, and drives it through Connect. A
 //! thread here owns the process; the window only reads [`Status`].
 use crate::beacon::Beacon;
-use flywave_core::spclient::AudioQuality;
+use flywave_core::{pairing::PairError, spclient::AudioQuality};
 use flywave_player::Player;
 use std::{
     io::{BufRead, Read, Write},
@@ -53,7 +53,8 @@ pub enum State {
     NeedsKey,
     /// Spotify did not accept the saved key.
     BadKey,
-    /// Running, but not yet chosen from a signed-in Spotify app.
+    /// Running, but it could not sign in by itself: it has to be chosen from a
+    /// signed-in Spotify app.
     Pairing,
     Ready,
     NoDownload,
@@ -362,11 +363,88 @@ pub fn plausible_key(text: &str) -> Option<&str> {
     fits.then_some(text)
 }
 
-impl Soloist {
-    pub fn spawn(account: &str, config: Config) -> Self {
-        Self::spawn_in(root(), account, config)
+/// Signs the player that waits at this port in to the account of the app.
+pub type Signer = Arc<dyn Fn(u16) -> std::result::Result<(), PairError> + Send + Sync>;
+
+/// Signing in without a Spotify app, before the listener is asked to use one.
+struct Own {
+    /// Gone once it did not work.
+    signer: Option<Signer>,
+    tries: u32,
+    next: Instant,
+    /// Since when its port is looked for.
+    looking: Option<Instant>,
+    answer: Option<Receiver<std::result::Result<(), PairError>>>,
+    given: Option<Instant>,
+    /// The last try failed for something that passes, such as the network.
+    cut: bool,
+}
+const OWN_TRIES: u32 = 3;
+const OWN_PAUSE: Duration = Duration::from_secs(3);
+/// For the player to open its port, and to sign in with what it was given.
+const OWN_WAIT: Duration = Duration::from_secs(15);
+
+impl Own {
+    fn new(signer: Option<Signer>) -> Self {
+        let next = Instant::now();
+        Self { signer, tries: 0, next, looking: None, answer: None, given: None, cut: false }
     }
-    pub fn spawn_in(root: PathBuf, account: &str, config: Config) -> Self {
+    /// Goes on with it. `false` once only a Spotify app can help.
+    fn go_on(&mut self, port: impl Fn() -> Option<u16>) -> bool {
+        let Some(signer) = self.signer.clone() else {
+            return false;
+        };
+        if self.given.is_some_and(|at| at.elapsed() < OWN_WAIT) {
+            return true;
+        }
+        if let Some(answer) = &self.answer {
+            let said = match answer.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+                Ok(said) => Some(said),
+            };
+            self.answer = None;
+            match said {
+                Some(Ok(())) => {
+                    self.given = Some(Instant::now());
+                    return true;
+                }
+                Some(Err(e)) if e.is_temporary() => {
+                    self.cut = true;
+                    self.next = Instant::now() + OWN_PAUSE;
+                }
+                _ => {
+                    self.cut = false;
+                    self.tries = OWN_TRIES;
+                }
+            }
+        }
+        let looked = self.looking.is_some_and(|at| at.elapsed() >= OWN_WAIT);
+        if self.given.is_some() || self.tries >= OWN_TRIES || looked {
+            self.signer = None;
+            return false;
+        }
+        if Instant::now() < self.next {
+            return true;
+        }
+        let Some(port) = port() else {
+            self.looking.get_or_insert_with(Instant::now);
+            self.next = Instant::now() + Duration::from_millis(300);
+            return true;
+        };
+        (self.tries, self.looking) = (self.tries + 1, None);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(signer(port)));
+        self.answer = Some(rx);
+        true
+    }
+}
+
+impl Soloist {
+    pub fn spawn(account: &str, config: Config, signer: Option<Signer>) -> Self {
+        Self::spawn_in(root(), account, config, signer)
+    }
+    pub fn spawn_in(root: PathBuf, account: &str, config: Config, signer: Option<Signer>) -> Self {
         let wake = Arc::new(AtomicBool::new(false));
         let rest = Arc::new(AtomicBool::new(false));
         let level = Arc::new(Mutex::new(Level {
@@ -390,6 +468,7 @@ impl Soloist {
             update: None,
             waiting_key: None,
             online: reachable,
+            signer,
         };
         let done = stopped.clone();
         std::thread::spawn(move || {
@@ -864,6 +943,7 @@ struct Runner {
     /// Whether Spotify can be reached. Soloist reports a missing network as a
     /// failed login too, which says nothing about the key.
     online: fn() -> bool,
+    signer: Option<Signer>,
 }
 
 impl Runner {
@@ -1232,6 +1312,7 @@ impl Runner {
         let mut signed_out = Instant::now();
         let mut quick = false;
         let mut beacon: Option<Beacon> = None;
+        let mut own = Own::new(self.signer.clone());
         let mut looked = Instant::now();
         // The network is only checked when it would explain what went wrong.
         let mut checked = false;
@@ -1343,13 +1424,14 @@ impl Runner {
             }
             if login == Some(false) && !process.refused.load(Ordering::Relaxed) {
                 // Signing in with a saved pairing takes a moment.
-                self.set(if signed_out.elapsed() < restore {
-                    State::Starting
-                } else {
-                    State::Pairing
-                });
+                let alone = signed_out.elapsed() < restore
+                    || own.go_on(|| crate::beacon::listening_port(&build.exe));
+                if !alone && std::mem::take(&mut own.cut) && !(self.online)() {
+                    return End::Offline;
+                }
+                self.set(if alone { State::Starting } else { State::Pairing });
                 if beacon.is_none()
-                    && signed_out.elapsed() >= restore
+                    && !alone
                     && looked.elapsed() > Duration::from_millis(500)
                 {
                     looked = Instant::now();
@@ -1358,6 +1440,9 @@ impl Runner {
             } else if login == Some(true) {
                 // From now on Spotify's servers list it.
                 beacon = None;
+                if own.tries > 0 {
+                    own = Own::new(self.signer.clone());
+                }
             }
             let often = if login == Some(true) { 20 } else { 2 };
             if open && asked.elapsed() > Duration::from_secs(often) {
@@ -1709,6 +1794,7 @@ mod tests {
             update: None,
             waiting_key: None,
             online: || true,
+            signer: None,
         };
         let refused = AtomicBool::new(false);
         let hear = |event: serde_json::Value| {
@@ -1749,6 +1835,7 @@ mod tests {
             update: None,
             waiting_key: None,
             online: || true,
+            signer: None,
         };
         let refused = AtomicBool::new(false);
         let hear = |event: serde_json::Value| runner.heard(&event.to_string(), &refused, &mut false);
@@ -1851,6 +1938,7 @@ mod tests {
             update: None,
             waiting_key: None,
             online: || true,
+            signer: None,
             port: Default::default(),
         };
         runner.set(State::Downloading);
@@ -1877,6 +1965,7 @@ mod tests {
                 update: None,
                 waiting_key: None,
                 online,
+                signer: None,
             };
             (runner, orders)
         };
@@ -1917,6 +2006,7 @@ mod tests {
             update: None,
             waiting_key: None,
             online: || true,
+            signer: None,
         };
         runner("one").claim();
         let key = root.join("data").join("credentials").join("api_key");
@@ -1937,7 +2027,7 @@ mod tests {
             on: true,
             ..Default::default()
         };
-        let soloist = Soloist::spawn_in(root.clone(), "test", on);
+        let soloist = Soloist::spawn_in(root.clone(), "test", on, None);
         let until = |what: &str, secs: u64, wanted: &[State]| {
             let start = Instant::now();
             loop {
@@ -1971,6 +2061,101 @@ mod tests {
         assert_eq!(soloist.status().state, State::Off);
         // Nothing holds the program any more.
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The whole way of a new listener, but for the phone. In a folder of its own,
+    /// which goes away at the end, and without renewing the stored session: the
+    /// open app would lose it. Nothing plays.
+    #[test]
+    #[ignore = "uses the signed-in account and the Soloist key on the clipboard; downloads Soloist"]
+    fn live_pairs_without_a_phone() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                // It holds the key, and the player can take a moment to let go.
+                for _ in 0..50 {
+                    if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                eprintln!("delete this folder by hand: {}", self.0.display());
+            }
+        }
+        let stored = flywave_core::load_stored_session().expect("no session: sign in to Fly Wave first");
+        let left = stored.expires_at_ms.saturating_sub(now_ms()) / 60_000;
+        assert!(left >= 5, "the session has {left} min left: leave Fly Wave open for a while and try again");
+        let user = stored.username.clone().expect("the session has no name: open Fly Wave and try again");
+        let mut clipboard = arboard::Clipboard::new().unwrap();
+        let text = clipboard.get_text().unwrap_or_default();
+        let key = plausible_key(&text).filter(|k| k.starts_with("spak_")).expect("copy the Soloist key first").to_owned();
+        let _ = clipboard.clear();
+
+        let gone = Gone(scratch());
+        let on = Config { on: true, ..Default::default() };
+        let (token, name) = (stored.access_token.clone(), user.clone());
+        let signer: Signer = Arc::new(move |port| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let said = runtime.block_on(flywave_core::pairing::pair(&token, &name, port));
+            eprintln!("offered to it: {said:?}");
+            said
+        });
+        let soloist = Soloist::spawn_in(gone.0.clone(), &user, on, Some(signer));
+        let until = |what: &str, secs: u64, wanted: State| {
+            let start = Instant::now();
+            while soloist.status().state != wanted {
+                let state = soloist.status().state;
+                assert!(start.elapsed() < Duration::from_secs(secs), "{what}: still {state:?}");
+                assert_ne!(state, State::Pairing, "it needs the phone");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            eprintln!("{what}: {:.1} s", start.elapsed().as_secs_f32());
+        };
+        until("1. downloaded", 90, State::NeedsKey);
+        soloist.set_key(key);
+        until("2. signed in without a phone", 60, State::Ready);
+        soloist.close();
+    }
+
+    #[test]
+    fn the_phone_is_only_asked_for_when_it_cannot_sign_in_alone() {
+        use std::sync::atomic::AtomicU32;
+        let asked = Arc::new(AtomicU32::new(0));
+        let own = |answer: fn() -> std::result::Result<(), PairError>| {
+            let asked = asked.clone();
+            asked.store(0, Ordering::SeqCst);
+            Own::new(Some(Arc::new(move |port| {
+                assert_eq!(port, 7);
+                asked.fetch_add(1, Ordering::SeqCst);
+                answer()
+            })))
+        };
+        // Goes on without the pauses between tries.
+        let run = |own: &mut Own| {
+            for _ in 0..200 {
+                own.next = Instant::now();
+                if !own.go_on(|| Some(7)) || own.given.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            asked.load(Ordering::SeqCst)
+        };
+        assert!(!Own::new(None).go_on(|| Some(7)), "nobody to sign it in");
+        let mut o = own(|| Ok(()));
+        assert!(run(&mut o) == 1 && o.go_on(|| Some(7)), "it takes a moment to sign in");
+        o.given = Instant::now().checked_sub(OWN_WAIT);
+        assert!(!o.go_on(|| Some(7)), "it never did");
+        // Spotify said no, so asking again changes nothing.
+        let mut o = own(|| Err(PairError::Spotify(400, String::new())));
+        assert!(run(&mut o) == 1 && !o.go_on(|| Some(7)) && !o.cut);
+        let mut o = own(|| Err(PairError::Network));
+        assert!(run(&mut o) == OWN_TRIES && !o.go_on(|| Some(7)) && o.cut);
+        // One that does not listen yet, and one that never does.
+        let mut o = own(|| Ok(()));
+        assert!(o.go_on(|| None) && o.tries == 0);
+        o.looking = Instant::now().checked_sub(OWN_WAIT);
+        assert!(!o.go_on(|| None));
     }
 
     #[test]

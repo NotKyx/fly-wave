@@ -134,7 +134,7 @@ fn packet(ip: Ipv4Addr, port: u16, ttl: u32) -> Vec<u8> {
 /// The port where this program waits for Spotify's apps. Its control port is
 /// open to this computer only, so it is never the one returned.
 #[cfg(windows)]
-fn listening_port(exe: &Path) -> Option<u16> {
+pub fn listening_port(exe: &Path) -> Option<u16> {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
@@ -165,7 +165,7 @@ fn listening_port(exe: &Path) -> Option<u16> {
     None
 }
 #[cfg(not(windows))]
-fn listening_port(_: &Path) -> Option<u16> {
+pub fn listening_port(_: &Path) -> Option<u16> {
     None
 }
 

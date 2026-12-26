@@ -638,6 +638,7 @@ async fn live_soloist() {
             root.into(),
             "",
             soloist::Config::default(),
+            None,
         );
     }
     // The app's own Soloist, or one that already runs with this device ID.
