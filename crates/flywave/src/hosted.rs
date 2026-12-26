@@ -1017,6 +1017,7 @@ impl Desk {
     }
     /// Goes to a song in the queue. `false` when this is not possible here.
     pub fn play_upcoming_hosted(&mut self, position: usize) -> bool {
+        self.v.radio = None;
         if self.v.starting.is_some() {
             return true; // The queue is still the one from before.
         }

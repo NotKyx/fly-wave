@@ -431,9 +431,37 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
 ];
 /// Interface sizes offered, in percent.
 pub const SIZES: [&str; 7] = ["70%", "80%", "90%", "100%", "110%", "120%", "130%"];
+/// Songs that came without their details, how often, and when to ask again:
+/// soon after a short cut, rarely for one that is gone.
+#[derive(Default)]
+pub struct Missing(HashMap<String, (i32, f64)>);
+impl Missing {
+    pub fn due(&self, uri: &str, now: f64) -> bool {
+        self.0.get(uri).is_none_or(|(_, at)| now >= *at)
+    }
+    pub fn missed(&mut self, uri: String, now: f64) {
+        let (times, at) = self.0.entry(uri).or_default();
+        *at = now + 5. * 4f64.powi(*times);
+        *times = (*times + 1).min(3);
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
 impl Extras {
     pub fn size_index(&self) -> usize {
         (self.size_step.clamp(-3, 3) + 3) as usize
+    }
+    /// What belongs to the account that signs out, not to this computer.
+    pub fn forget_account(&mut self) {
+        self.soloist = None;
+        self.player_settled = false;
+        self.dj_name.clear();
+        self.dj_heard.clear();
+        self.dj_place = Default::default();
+        self.history.clear();
+        self.local_recent.clear();
+        self.hidden_recent.clear();
     }
     /// The next frame is drawn with the chosen size and colors.
     pub fn apply_look(&self, ctx: &mut Context) {
@@ -586,7 +614,9 @@ pub struct View {
     pub connect: connect::ConnectState,
     pub remote_tracks: HashMap<String, Track>,
     pub connect_fetching: HashSet<String>,
-    pub connect_skipped: HashSet<String>,
+    pub connect_skipped: Missing,
+    /// The radio that is on its way, until something else is chosen.
+    pub radio: Option<u64>,
     pub connect_fetch_at: f64,
     pub connect_remote: String,
     pub connect_pending: Option<(String, f64)>,
@@ -902,6 +932,35 @@ pub fn recent_item_from_track(t: &Track) -> RecentItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_next_account_sees_nothing_of_the_last() {
+        let searched = RecentItem { uri: "spotify:search:mine".into(), ..Default::default() };
+        let mut extra = Extras {
+            local_recent: vec![searched],
+            hidden_recent: vec!["spotify:artist:mine".into()],
+            history: vec!["mine".into()],
+            dj_name: "X".into(),
+            soloist: Some(true),
+            dark: true,
+            ..Default::default()
+        };
+        extra.forget_account();
+        assert!(extra.local_recent.is_empty() && extra.hidden_recent.is_empty());
+        assert!(extra.history.is_empty() && extra.dj_name.is_empty() && extra.soloist.is_none());
+        assert!(extra.dark, "the look is of this computer");
+    }
+    #[test]
+    fn a_song_without_its_name_is_asked_for_again() {
+        let (mut missing, uri) = (Missing::default(), "spotify:track:a");
+        assert!(missing.due(uri, 0.));
+        let mut now = 100.;
+        for wait in [5., 20., 80., 320., 320.] {
+            missing.missed(uri.into(), now);
+            assert!(!missing.due(uri, now + wait - 1.) && missing.due(uri, now + wait), "{wait}");
+            now += wait;
+        }
+        assert!(missing.due("spotify:track:b", 0.));
+    }
     #[test]
     fn a_place_stays_at_its_item_through_widths() {
         let list = Some((ListKind::Cards, 57.));

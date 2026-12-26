@@ -1259,7 +1259,10 @@ impl Desk {
                             .map(|t| t.uri.clone())
                             .unwrap_or_default()
                     };
-                    self.jobs.radio(label, context, seed);
+                    self.serial += 1;
+                    self.v.radio = Some(self.serial);
+                    self.v.pending_play = None;
+                    self.jobs.radio(self.serial, label, context, seed);
                     ctx.toast(Some(Icon::Music), tr("Starting radio…"));
                 }
                 Do::BlockArtist { uri, name, blocked } => {

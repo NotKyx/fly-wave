@@ -1061,11 +1061,12 @@ impl Desk {
                 MUTED,
             );
             let b = row(ui, 42.);
+            let w = pill_width(ui.ctx, tr("Try again"));
             if !snap.connected
                 && pill(
                     ui,
                     "connect-retry",
-                    Rect::from_center_size(b.center(), vec2(126., 36.)),
+                    Rect::from_center_size(b.center(), vec2(w, 36.)),
                     tr("Try again"),
                     Some(Icon::Repeat),
                     false,

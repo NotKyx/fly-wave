@@ -459,6 +459,7 @@ impl Desk {
             .show_prompt(ctx.time, prompt.as_deref().unwrap_or(tr(PICK)));
         self.dj.show_feed(ctx.time, Feed::Thinking);
         self.v.pending_play = None;
+        self.v.radio = None;
         self.dj_intro_stop();
         let Some(request) = prompt else {
             self.dj.clock = ctx.time;

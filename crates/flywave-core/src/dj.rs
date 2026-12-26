@@ -357,6 +357,10 @@ pub async fn pick(
             .await
             .map_err(failed)?;
         top = page_url(&session["pages"][0]);
+        if top.is_none() && kept.is_none() {
+            // Asking again at once would get the same answer.
+            return Err("Spotify did not return a DJ session.");
+        }
         if greet {
             welcome = Line::metadata(&session["metadata"], "welcome");
         }
@@ -609,6 +613,33 @@ mod tests {
     fn trusted_page() {
         assert!(page_url(&json!({"next_page_url":format!("hm://{SESSION}/abc?page=1")})).is_some());
         assert!(page_url(&json!({"next_page_url":"https://other.invalid"})).is_none());
+    }
+    /// An answer without a programme ends the search, also from a kept place.
+    #[tokio::test]
+    async fn no_programme_is_not_asked_for_again_and_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.read(&mut [0; 4096]);
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            }
+        });
+        let api = ApiClient::for_host(host);
+        let place = Cursor::at(&format!("{SPCLIENT_BASE}/{SESSION}/abc?page=2"));
+        assert!(place.is_some());
+        for (from, greet) in [(None, true), (None, false), (place.clone(), true), (place, false)] {
+            asked.store(0, Ordering::SeqCst);
+            let wait = Duration::from_secs(5);
+            let answer = tokio::time::timeout(wait, pick(&api, from, &[], greet)).await;
+            assert!(answer.expect("it goes on asking").is_err());
+            assert!(asked.load(Ordering::SeqCst) <= 3);
+        }
     }
     #[test]
     fn a_place_in_the_programme_is_kept() {

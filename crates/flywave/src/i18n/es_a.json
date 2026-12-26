@@ -181,7 +181,7 @@
  "Dance": "Dance",
  "Dealer close code": "Código de cierre de Dealer",
  "Dealer closed connection": "Dealer cerró la conexión",
- "Dealer heartbeat timed out": "Tiempo de espera agotado para el latido de Dealer",
+ "Dealer heartbeat timed out": "Spotify tardó demasiado en responder",
  "Dealer unavailable": "Dealer no disponible",
  "Deep": "Profundo",
  "Delay by 100 ms": "Retrasar 100 ms",

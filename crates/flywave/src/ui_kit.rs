@@ -787,8 +787,12 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     center(ui, label, s, 14., Weight::Semibold, c);
     r.clicked()
 }
+/// How wide a `pill` with an icon has to be for its whole label.
+pub fn pill_width(ctx: &mut Context, label: &str) -> f32 {
+    ctx.measure(label, 14., Weight::Semibold).x + 51.
+}
 pub fn action(ui: &mut Ui, label: &str, i: Icon, primary: bool) -> bool {
-    let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 51.;
+    let w = pill_width(ui.ctx, label);
     let a = ui.allocate(vec2(w, 36.));
     pill(ui, label, a, label, Some(i), primary)
 }

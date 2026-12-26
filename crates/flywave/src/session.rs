@@ -549,18 +549,13 @@ impl Desk {
         self.player.stop();
         self.fx.close();
         self.soloist.forget();
-        self.extra.soloist = None;
-        self.extra.player_settled = false;
-        self.extra.dj_name.clear();
-        self.extra.dj_heard.clear();
-        self.extra.dj_place = Default::default();
+        self.extra.forget_account();
         media::set_remote(None);
         if let Some(p) = self.presence.take() {
             p.clear()
         }
         self.movie.clear(ctx);
         self.art.clear(ctx);
-        self.extra.history.clear();
         let _ = user_data::save_settings(&extras_path(), &self.extra);
         user_data::forget_backup(&extras_path());
     }
@@ -612,6 +607,7 @@ impl Desk {
         self.v.awaiting_net = false;
         if was_out {
             self.v.net_retried.clear();
+            self.v.connect_skipped.clear();
             self.jobs.dj_access();
             self.jobs.tastes();
         }
@@ -1313,7 +1309,7 @@ impl Desk {
                             (u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
                                 && !self.v.remote_tracks.contains_key(u)
                                 && !self.v.connect_fetching.contains(u)
-                                && !self.v.connect_skipped.contains(u)
+                                && self.v.connect_skipped.due(u, ctx.time)
                         })
                         .collect();
                     if !uris.is_empty() && ctx.time - self.v.connect_fetch_at >= 0.8 {
@@ -1467,6 +1463,7 @@ impl Desk {
         let route = Route::item(uri);
         if !self.pages.contains_key(&route) && self.shown(&route).is_some() {
             self.dj.cancel();
+            self.v.radio = None;
             self.v.pending_at = ts.get(idx).map(|t| StartAt::Row(idx, t.uri.clone()));
             self.v.pending_play = Some(route);
             return;
@@ -1482,6 +1479,7 @@ impl Desk {
         self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
+        self.v.radio = None;
         if tracks.is_empty() {
             return;
         }
@@ -1511,6 +1509,7 @@ impl Desk {
         self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
+        self.v.radio = None;
         let selection = hosted::Selection {
             label: &t.title,
             uri: &t.uri,
@@ -1537,6 +1536,7 @@ impl Desk {
         }
         self.v.pending_play = Some(r.clone());
         self.v.pending_at = None;
+        self.v.radio = None;
         if self.errors.contains_key(&r) {
             self.reload(r.clone())
         } else {
@@ -1912,7 +1912,9 @@ impl Desk {
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
                 }
-                Event::Radio(label, context, result) => match result {
+                // Something else was chosen while it was on its way.
+                Event::Radio(request, ..) if self.v.radio != Some(request) => {}
+                Event::Radio(_, label, context, result) => match result {
                     Ok(tracks) => {
                         let tracks: Vec<Track> = tracks
                             .into_iter()
@@ -1977,7 +1979,7 @@ impl Desk {
                     }
                     for uri in requested {
                         if !self.v.remote_tracks.contains_key(&uri) {
-                            self.v.connect_skipped.insert(uri);
+                            self.v.connect_skipped.missed(uri, ctx.time);
                         }
                     }
                     if self.v.remote_tracks.len() > 400 {

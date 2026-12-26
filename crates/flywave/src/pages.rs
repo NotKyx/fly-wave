@@ -1819,15 +1819,16 @@ impl Desk {
         let a = row(ui, 64.);
         let key = (route.clone(), group);
         if let Some(e) = self.v.search_errors.get(&key).copied() {
+            let w = pill_width(ui.ctx, tr("Try again"));
             text(
                 ui,
-                sub(a, 0., 12., a.width() - 140., 40.),
+                sub(a, 0., 12., a.width() - w - 18., 40.),
                 e,
                 14.,
                 Weight::Medium,
                 MUTED,
             );
-            let b = sub(a, a.width() - 122., 13., 122., 38.);
+            let b = sub(a, a.width() - w, 13., w, 38.);
             if pill(
                 ui,
                 ("search-retry", group),

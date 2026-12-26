@@ -25,7 +25,7 @@ pub enum Event {
     CrossfadeSaved(bool),
     /// The artists on the listener's profile and the credits of their last songs.
     Tastes(Vec<(String, String)>, Vec<String>),
-    Radio(String, String, Result<Vec<Track>, &'static str>),
+    Radio(u64, String, String, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
     ConnectTracks(Vec<String>, Vec<Track>),
@@ -321,7 +321,7 @@ impl Jobs {
             let _ = save_recent_searches(&pf, &[uri]).await;
         });
     }
-    pub fn radio(&self, label: String, context: String, seed: String) {
+    pub fn radio(&self, request: u64, label: String, context: String, seed: String) {
         let j = self.clone();
         tokio::spawn(async move {
             let sp = SpClient::new(j.api.clone());
@@ -342,7 +342,7 @@ impl Jobs {
             let result = load_autoplay(&sp, &j.api, &context, &seed)
                 .await
                 .map_err(|_| tr("Couldn't start radio. Try again."));
-            j.send(Event::Radio(label, context, result));
+            j.send(Event::Radio(request, label, context, result));
         });
     }
     pub fn library_folder(&self, folder: String, request: u64) {

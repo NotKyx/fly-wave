@@ -442,6 +442,43 @@ async fn a_list_fills_in() {
     assert!(app.0.shown(&route).is_none());
 }
 
+/// A radio that takes long does not replace what was chosen meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU and the demo session"]
+async fn a_late_radio_stays_out() {
+    struct Bare(Desk);
+    impl App for Bare {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            self.0.tick(ctx);
+        }
+    }
+    let mut host = Headless::new(760, 540, 1.).unwrap();
+    let session = AuthSession::from_default().await.expect("demo session");
+    let mut desk = Desk::open_session(session, false);
+    desk.extra.soloist = Some(true);
+    let mut app = Bare(desk);
+    let going = |app: &Bare| app.0.v.starting.as_ref().map(|s| s.track.uri.clone());
+    let answer = |host: &mut Headless, app: &mut Bare, request: u64, n: usize| {
+        app.0.jobs.tx.send(Event::Radio(request, "Radio".into(), "spotify:artist:demo".into(), Ok(vec![song(n)]))).unwrap();
+        for _ in 0..4 {
+            app.0.soloist.adopt("demo", false);
+            host.step(app, 0.05, &[]);
+        }
+    };
+    // Something else was chosen.
+    app.0.v.radio = Some(1);
+    app.0.single(&song(0));
+    answer(&mut host, &mut app, 1, 5);
+    assert_eq!(going(&app), Some(song(0).uri));
+    // Of two, the last one asked for.
+    app.0.v.radio = Some(3);
+    answer(&mut host, &mut app, 2, 5);
+    assert_eq!(going(&app), Some(song(0).uri));
+    answer(&mut host, &mut app, 3, 6);
+    assert_eq!(going(&app), Some(song(6).uri));
+    assert!(app.0.v.radio.is_none());
+}
+
 /// Songs from Spotify wait for Soloist, whichever way they are asked for. Files
 /// that someone added to a list say why they do not play.
 #[tokio::test(flavor = "multi_thread")]
