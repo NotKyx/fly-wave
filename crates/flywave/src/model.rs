@@ -664,6 +664,9 @@ pub struct View {
     /// To ask whether to add a song that the playlist has already.
     pub repeated: Option<menus::Menu>,
     pub sleep: Option<SleepTimer>,
+    pub lull: Option<Lull>,
+    /// The listener moved the volume while it went down: it is left alone.
+    pub lull_held: bool,
     /// When the listener last chose another song here.
     pub chose_at: Option<std::time::Instant>,
     pub credits: Option<credits::Modal>,
@@ -914,6 +917,40 @@ impl SleepTimer {
             *left_ms = now.duration_ms.saturating_sub(now.position_ms);
         }
         now.is_playing() && *left_ms <= 900
+    }
+}
+
+/// The volume on its way down before the sleep timer stops the music.
+pub struct Lull {
+    /// The listener's own, for afterwards. The one that is saved.
+    pub base: f32,
+    pub shown: f32,
+    /// When the timer stopped the music.
+    pub over: Option<std::time::Instant>,
+}
+#[derive(Debug, PartialEq)]
+pub enum LullStep {
+    Wait,
+    Lower(f32),
+    Restore,
+}
+impl Lull {
+    const LONG: Duration = Duration::from_secs(20);
+    /// How long to wait for the music to stop.
+    const PATIENCE: Duration = Duration::from_secs(3);
+
+    /// Whether it goes down with this much left.
+    pub fn due(left: Duration) -> bool {
+        left < Self::LONG
+    }
+    /// `left` until the music stops, unless the timer is gone. `quiet`: nothing
+    /// sounds, so that the volume can come back without being heard.
+    pub fn step(&self, left: Option<Duration>, quiet: bool) -> LullStep {
+        match left.filter(|left| Self::due(*left)) {
+            Some(left) => LullStep::Lower(self.base * left.as_secs_f32() / Self::LONG.as_secs_f32()),
+            None if self.over.is_none_or(|t| quiet || t.elapsed() > Self::PATIENCE) => LullStep::Restore,
+            None => LullStep::Wait,
+        }
     }
 }
 
@@ -1181,6 +1218,23 @@ mod tests {
         let (setting, sorted) = &mut kept[2];
         let first = sorted.order(&tracks, *setting);
         assert!(Arc::ptr_eq(&first, &sorted.order(&tracks, *setting)), "sorted again");
+    }
+    #[test]
+    fn the_volume_goes_down_before_the_timer_and_comes_back() {
+        let secs = Duration::from_secs;
+        let mut lull = Lull { base: 0.8, shown: 0.8, over: None };
+        assert!(!Lull::due(secs(20)) && Lull::due(secs(19)));
+        assert_eq!(lull.step(Some(secs(10)), false), LullStep::Lower(0.4));
+        assert_eq!(lull.step(Some(secs(0)), false), LullStep::Lower(0.));
+        // Turned off, or set again for later.
+        assert_eq!(lull.step(None, false), LullStep::Restore);
+        assert_eq!(lull.step(Some(secs(600)), false), LullStep::Restore);
+        // Not while the music is still heard.
+        lull.over = Some(std::time::Instant::now());
+        assert_eq!(lull.step(None, false), LullStep::Wait);
+        assert_eq!(lull.step(None, true), LullStep::Restore);
+        lull.over = std::time::Instant::now().checked_sub(secs(4));
+        assert_eq!(lull.step(None, false), LullStep::Restore, "it never stays low");
     }
     #[test]
     fn a_list_is_searched_without_accents() {

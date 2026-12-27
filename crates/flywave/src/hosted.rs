@@ -1198,6 +1198,7 @@ impl Desk {
             return;
         }
         if let Some(volume) = self.soloist.heard_volume() {
+            self.leave_volume();
             self.player.set_volume(volume);
         }
         self.keep_quality();

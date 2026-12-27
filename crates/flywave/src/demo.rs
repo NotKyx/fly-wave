@@ -148,7 +148,7 @@ impl App for Show {
         self.0.tick(ctx);
         self.0.shell(ctx, self.1);
         #[cfg(windows)]
-        chrome::draw_controls(ctx, false, self.2);
+        chrome::draw_controls(ctx, false, self.2, None);
     }
 }
 

@@ -8,9 +8,18 @@ const BUTTON: f32 = 34.;
 const CONTROLS: f32 = 3. * BUTTON + 4.;
 #[cfg(windows)]
 const UPDATE: f32 = 128.;
-/// The update button takes its place from the strip that drags the window.
 #[cfg(windows)]
-static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const TIMER: f32 = 100.;
+/// What the update button and the sleep timer take from the strip that drags
+/// the window, as the bits of an `f32`.
+#[cfg(windows)]
+static ASIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// What was pressed in the title strip, apart from the window's own buttons.
+pub enum Pressed {
+    Update,
+    TimerOff,
+}
 
 /// How large the interface is drawn, as the bits of an `f32`.
 #[cfg(windows)]
@@ -104,13 +113,10 @@ unsafe extern "system" fn test_frame(
                     return LRESULT(code as isize);
                 }
             }
-            let update = match UPDATING.load(std::sync::atomic::Ordering::Relaxed) {
-                true => UPDATE + 8.,
-                false => 0.,
-            };
+            let aside = f32::from_bits(ASIDE.load(std::sync::atomic::Ordering::Relaxed));
             // The strip and its buttons grow with the interface; the edges don't.
             let zoom = f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed));
-            if y < 38. * zoom && x < w - (CONTROLS + 12. + update) * zoom {
+            if y < 38. * zoom && x < w - (CONTROLS + 12. + aside) * zoom {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -119,30 +125,32 @@ unsafe extern "system" fn test_frame(
 }
 
 #[cfg(windows)]
-/// Returns whether the update button was clicked.
-pub fn controls(ctx: &mut Context, w: &Window, update: bool) -> bool {
-    UPDATING.store(update, std::sync::atomic::Ordering::Relaxed);
+/// `timer`: how long until the music stops.
+pub fn controls(ctx: &mut Context, w: &Window, update: bool, timer: Option<&str>) -> Option<Pressed> {
+    let aside = if update { UPDATE + 8. } else { 0. } + if timer.is_some() { TIMER + 8. } else { 0. };
+    ASIDE.store(aside.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let zoom = ctx.pixels_per_point / w.scale_factor() as f32;
     ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed);
     if w.fullscreen().is_some() {
-        return false;
+        return None;
     }
     let whole = w.is_maximized();
-    match draw_controls(ctx, whole, update) {
+    match draw_controls(ctx, whole, update, timer) {
         Some(0) => w.set_minimized(true),
         Some(1) => w.set_maximized(!whole),
-        Some(3) => return true,
+        Some(3) => return Some(Pressed::Update),
+        Some(4) => return Some(Pressed::TimerOff),
         Some(_) => ctx
             .host_commands
             .push(rust_glass::context::HostCommand::Close),
         None => {}
     }
-    false
+    None
 }
 
 /// Draws the title strip. Returns the button that was clicked.
 #[cfg(windows)]
-pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool) -> Option<usize> {
+pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool, timer: Option<&str>) -> Option<usize> {
     let a = ctx.screen;
     let id = Id::new("chrome");
     let layer = ctx.layer(id, Order::Bar);
@@ -178,8 +186,21 @@ pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool) -> Option<usi
             clicked = Some(n);
         }
     }
+    let mut left = pill.left();
+    if let Some(timer) = timer {
+        let b = rect(left - TIMER - 8., 7., TIMER, 28.);
+        left = b.left();
+        let mut p = ui.painter();
+        p.fill(b, blade(b), petrol().fade(0.82));
+        p.stroke(b, blade(b), 1., sky().fade(0.16));
+        p.icon(vec2(b.left() + 16., b.center().y), 13., Icon::Moon, sky());
+        center(&mut ui, sub(b, 26., 0., 46., b.height()), timer, 13., Weight::Bold, WHITE);
+        if window_button(&mut ui, "Turn off timer", sub(b, TIMER - 27., 2., 25., 24.), Icon::Close, true) {
+            clicked = Some(4);
+        }
+    }
     if update {
-        let b = rect(pill.left() - UPDATE - 8., 7., UPDATE, 28.);
+        let b = rect(left - UPDATE - 8., 7., UPDATE, 28.);
         let label = tr("Update");
         let (r, t) = hit(&mut ui, "update", b, label);
         let d = press(&mut ui, &r);
@@ -218,8 +239,8 @@ pub fn window_button(ui: &mut Ui, label: &str, b: Rect, icon: Icon, closes: bool
 }
 
 #[cfg(not(windows))]
-pub fn controls(_ctx: &mut Context, _w: &Window, _update: bool) -> bool {
-    false
+pub fn controls(_ctx: &mut Context, _w: &Window, _update: bool, _timer: Option<&str>) -> Option<Pressed> {
+    None
 }
 
 /// The app icon, also used by the tray.
@@ -250,6 +271,40 @@ pub fn note_shown(_w: &Window) {}
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Drawn apart, without a window or an account.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_timer_sits_by_the_buttons_and_turns_off() {
+        use rust_glass::{headless::Headless, input::Event as E};
+        struct Strip(Option<usize>);
+        impl App for Strip {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                self.0 = draw_controls(ctx, false, true, Some("60:00")).or(self.0);
+            }
+        }
+        let mut host = Headless::new(1520, 120, 2.).unwrap();
+        host.ctx.theme.dark = true;
+        css::apply_to_context(&mut host.ctx, ACCENT);
+        let mut app = Strip(None);
+        host.settle(&mut app, 0.5);
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(1520, 120, host.pixels()).unwrap().save(PathBuf::from(dir).join("temporizador.png")).unwrap();
+        }
+        // In the middle of the pill is only the time.
+        let left = 760. - CONTROLS - 10. - TIMER - 8.;
+        let mut press = |x: f32| {
+            app.0 = None;
+            for e in [E::PointerMoved(vec2(x, 21.)), E::PointerDown, E::PointerUp] {
+                host.step(&mut app, 0.04, &[e]);
+            }
+            host.settle(&mut app, 0.2);
+            app.0
+        };
+        assert_eq!(press(left + 45.), None);
+        assert_eq!(press(left + TIMER - 14.), Some(4));
+        assert_eq!(press(left - 60.), Some(3), "the update button is beside it");
+    }
 
     /// A window of its own for a moment, hidden and shown from outside.
     #[test]

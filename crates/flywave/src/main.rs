@@ -550,13 +550,23 @@ impl App for FlyWave {
                 .push(rust_glass::context::HostCommand::Close),
         }
         if let Some(w) = &self.window {
-            let updater = match &mut self.desk {
-                Some(d) => &mut d.updater,
-                None => &mut self.updater,
+            let updater = match &self.desk {
+                Some(d) => &d.updater,
+                None => &self.updater,
             };
             let update = updater.offered().is_some() && !updater.visible();
-            if chrome::controls(ctx, w, update) {
-                updater.open(ctx.time);
+            let timer = self.desk.as_ref().and_then(Desk::sleep_clock);
+            match chrome::controls(ctx, w, update, timer.as_deref()) {
+                Some(chrome::Pressed::Update) => match &mut self.desk {
+                    Some(d) => d.updater.open(ctx.time),
+                    None => self.updater.open(ctx.time),
+                },
+                Some(chrome::Pressed::TimerOff) => {
+                    if let Some(d) = &mut self.desk {
+                        d.clear_sleep(Some(ctx))
+                    }
+                }
+                None => {}
             }
         }
     }

@@ -553,7 +553,7 @@ impl Desk {
         }
         let p = &mut self.prefs;
         if self.v.snapshot_ready {
-            p.volume = a.volume;
+            p.volume = self.v.lull.as_ref().map_or(a.volume, |lull| lull.base);
             if a.context_uri != flywave_core::dj::URI {
                 p.shuffle = a.shuffle;
                 p.repeat = format!("{:?}", a.repeat).to_lowercase();
@@ -983,6 +983,15 @@ impl Desk {
             SleepTimer::EndOfTrack { .. } => Some(tr("End of track").into()),
         }
     }
+    /// How long until the timer stops the music, for the title strip.
+    pub fn sleep_clock(&self) -> Option<String> {
+        match self.v.sleep.as_ref()? {
+            SleepTimer::Minutes { .. } => self.sleep_status(),
+            SleepTimer::EndOfTrack { .. } => {
+                Some(format_ms(self.audio.duration_ms.saturating_sub(self.audio.position_ms)))
+            }
+        }
+    }
     pub fn set_sleep_minutes(&mut self, ctx: &mut Context, minutes: u64) {
         let until = Instant::now() + Duration::from_secs(minutes * 60);
         self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
@@ -1076,12 +1085,57 @@ impl Desk {
             }
         }
     }
-    pub fn set_volume_active(&mut self, volume: f32) {
-        if self.volume_here() {
-            self.player.set_volume(volume);
-            if self.hosted() {
-                self.soloist.set_volume(volume);
+    /// For both players of this computer: the songs and the DJ's voice.
+    fn level_here(&self, volume: f32) {
+        self.player.set_volume(volume);
+        if self.hosted() {
+            self.soloist.set_volume(volume);
+        }
+    }
+    /// The listener chose a volume: the sleep timer does not move it any more.
+    pub fn leave_volume(&mut self) {
+        if self.v.lull.take().is_some() {
+            self.v.lull_held = true;
+        }
+    }
+    /// Lowers the volume in the last seconds of the sleep timer, only on this
+    /// computer, and brings it back once the music stopped.
+    fn sleep_lull(&mut self) {
+        let left = match &self.v.sleep {
+            Some(SleepTimer::Minutes { until, .. }) if self.volume_here() => {
+                Some(until.saturating_duration_since(Instant::now()))
             }
+            _ => None,
+        };
+        let soon = left.is_some_and(Lull::due);
+        self.v.lull_held &= soon;
+        if self.v.lull.is_none() && soon && !self.v.lull_held && self.audio.is_playing() {
+            let base = self.local.volume;
+            self.v.lull = Some(Lull { base, shown: base, over: None });
+        }
+        let quiet = self.v.soloist.sound != soloist::Sound::Playing && !self.local.is_playing();
+        let Some(lull) = self.v.lull.as_mut() else {
+            return;
+        };
+        let level = match lull.step(left, quiet) {
+            LullStep::Wait => return,
+            LullStep::Lower(level) if (level - lull.shown).abs() < 0.01 => return,
+            LullStep::Lower(level) => {
+                lull.shown = level;
+                level
+            }
+            LullStep::Restore => {
+                let base = lull.base;
+                self.v.lull = None;
+                base
+            }
+        };
+        self.level_here(level);
+    }
+    pub fn set_volume_active(&mut self, volume: f32) {
+        self.leave_volume();
+        if self.volume_here() {
+            self.level_here(volume);
         } else if let Some(id) = self.remote_target().map(str::to_owned) {
             let locked = self
                 .v
@@ -1439,6 +1493,7 @@ impl Desk {
     }
     pub fn sleep_poll(&mut self, ctx: Option<&mut Context>) {
         self.heed_media_keys();
+        self.sleep_lull();
         let Some(mut timer) = self.v.sleep.take() else {
             return;
         };
@@ -1467,6 +1522,9 @@ impl Desk {
             }
         }
         if ended {
+            if let Some(lull) = self.v.lull.as_mut() {
+                lull.over = Some(Instant::now());
+            }
             if let Some(c) = ctx {
                 c.toast(Some(Icon::Moon), tr("Sleep timer ended"));
                 c.request_repaint();
