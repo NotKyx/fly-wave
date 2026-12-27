@@ -79,7 +79,7 @@ En tu PC las cifras pueden cambiar.
 
 - **Escuchar tu Spotify** sin tener la app oficial instalada ni abierta en segundo plano.
 - **Pedirle música al DJ** de Spotify, con la voz y el nombre que tenga en tu cuenta.
-- **Seguir la letra**, ver los créditos y ordenar tu biblioteca.
+- **Seguir la letra**, ver los créditos, ordenar tu biblioteca y buscar dentro de cada lista.
 - **Controlar otros dispositivos** con Spotify Connect.
 - **Ajustar el sonido** con el ecualizador y el Crossfade.
 - **Olvidarte de abrirlo:** puede iniciar con Windows y quedarse en la bandeja.
@@ -96,7 +96,7 @@ En tu PC las cifras pueden cambiar.
 
 | Portada en grande | Asistente para conectar tu Spotify |
 |---|---|
-| <img src="docs/img/completa.webp" alt="La portada de la canción en grande sobre un fondo con sus colores"> | <img src="docs/img/vincular.webp" alt="Los dos toques, con dibujos, para elegir Fly Wave en el Spotify del móvil"> |
+| <img src="docs/img/completa.webp" alt="La portada de la canción en grande sobre un fondo con sus colores"> | <img src="docs/img/asistente.webp" alt="El primer paso del asistente: crear y copiar la clave gratuita de Spotify"> |
 
 <sub>Capturas de la app con canciones, artistas y portadas inventadas.</sub>
 
@@ -104,7 +104,7 @@ En tu PC las cifras pueden cambiar.
 
 1. Pulsa el botón [**Descargar**](#descargar) y abre el archivo, que queda en tu carpeta **Descargas**.
 2. Inicia sesión en la página de Spotify que se abre.
-3. Un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, espera la descarga y elige «Fly Wave» una vez desde el Spotify de tu móvil. Después ya no hace falta el móvil.
+3. Un asistente te guía para activar **Soloist**, el reproductor oficial de Spotify: crea tu clave personal, pégala y espera la descarga. Se conecta solo: no necesitas el móvil ni la app de Spotify.
 
 **Requisitos:** Windows 10 u 11 de 64 bits y Spotify Premium.
 
@@ -122,15 +122,15 @@ Puedes desactivar la instalación automática en **Ajustes → Actualizar autom�
 ## Preguntas frecuentes
 
 <details>
-<summary><b>¿Por qué necesito una clave y el móvil la primera vez?</b></summary>
+<summary><b>¿Por qué necesito una clave la primera vez?</b></summary>
 
-Spotify no deja que muchos reproductores independientes suenen por su cuenta. Fly Wave usa Soloist, su reproductor oficial sin ventana, que pide una clave por persona y aceptar el primer enlace desde una app de Spotify. Solo se hace una vez.
+Spotify no deja que muchos reproductores independientes suenen por su cuenta. Fly Wave usa Soloist, su reproductor oficial sin ventana, que pide una clave por persona. Solo se hace una vez.
 </details>
 
 <details>
-<summary><b>En el móvil no aparece «Fly Wave»</b></summary>
+<summary><b>El asistente me pide el móvil</b></summary>
 
-El móvil y el PC deben estar en la misma wifi. Si usas una VPN, desactívala mientras vinculas. Si aparece «No disponible», pon una canción normal en el móvil, no el DJ, y vuelve a intentarlo.
+Solo pasa si la conexión automática no funciona. Pon una canción en el Spotify del móvil y elige «Fly Wave» como dispositivo. El móvil y el PC deben estar en la misma wifi. Si usas una VPN, desactívala mientras vinculas. Si aparece «No disponible», pon una canción normal en el móvil, no el DJ, y vuelve a intentarlo.
 </details>
 
 <details>
