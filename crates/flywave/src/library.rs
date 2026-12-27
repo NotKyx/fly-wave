@@ -386,6 +386,11 @@ impl Desk {
         let area = row(ui, step * rows as f32 - (step - 60.));
         let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
         let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(rows);
+        if self.v.go_to_song && !self.v.rendering_old {
+            let song = |i: usize| ts.get(order.map_or(Some(i), |o| o.get(i).copied())?);
+            let plays = |&i: &usize| song(i).is_some_and(|t| self.current(&t.uri)) && self.plays_at(u, ts, order, i);
+            self.v.song_top = (0..n).find(plays).map(|i| area.top() + step * i as f32);
+        }
         for at in first..last {
             // Its place in the whole list, which is what plays.
             let i = found.as_ref().map_or(at, |found| found[at]);

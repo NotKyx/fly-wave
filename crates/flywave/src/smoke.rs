@@ -26,6 +26,7 @@ fn login_screens() {
         quiet: false,
         updater: Default::default(),
         manual_updates: false,
+        close_behavior: Default::default(),
     };
     let save = |h: &Headless, name: &str| {
         if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {

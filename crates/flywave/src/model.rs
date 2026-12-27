@@ -641,6 +641,9 @@ pub struct View {
     /// Whether it is being typed.
     pub finding: bool,
     pub found: Found,
+    /// The open list goes to the song that plays, and where its row is.
+    pub go_to_song: bool,
+    pub song_top: Option<f32>,
     pub editing: bool,
     pub filter: usize,
     pub pane: Pane,

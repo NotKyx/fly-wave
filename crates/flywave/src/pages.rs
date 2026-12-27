@@ -1,7 +1,7 @@
 use super::*;
 use changes::Change;
 use menus::Menu;
-use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position, set_scroll_offset};
+use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position, scroll_to, set_scroll_offset};
 const SEARCH_FILTERS: &[&str] = &[
     "All",
     "Tracks",
@@ -102,6 +102,13 @@ impl Desk {
                     self.page(ui, route, p)
                 });
             position = scroll_position(ui, "page").y;
+            if self.v.go_to_song && !self.v.rendering_old {
+                self.v.go_to_song = false;
+                if let Some(top) = self.v.song_top.take() {
+                    // With some of the songs before it above.
+                    scroll_to(ui, "page", vec2(0., top - view_top + position - area.height() * 0.3));
+                }
+            }
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {
@@ -1139,6 +1146,7 @@ impl Desk {
                 }
             }
         }
+        let mut free = 118.;
         if let Some(k) = kind {
             if !own {
                 let saved = self.saved(u);
@@ -1150,6 +1158,7 @@ impl Desk {
                     (false, false) => tr("Save"),
                 };
                 let pill_w = (ui.ctx.measure(label, 14., Weight::Semibold).x + 34.).max(112.);
+                free += pill_w + 10.;
                 if pill(
                     ui,
                     "save",
@@ -1172,6 +1181,22 @@ impl Desk {
                         ),
                     )
                 }
+            }
+        }
+        // A short list shows it anyway.
+        if ts.len() > 8 && ts.iter().any(|t| self.current(&t.uri)) {
+            let label = tr("Go to the song that plays");
+            // On the left: an open lyrics or queue covers the end of the row.
+            let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 34.;
+            let pressed = if free + w < a.width() - 56. {
+                pill(ui, "go-to-song", sub(a, free, 10., w, 38.), label, None, false)
+            } else {
+                icon(ui, "go-to-song", sub(a, free, 7., 44., 44.), Icon::Music, label, false)
+            };
+            if pressed {
+                // It may be among the songs that the search hides.
+                self.v.find.clear();
+                self.v.go_to_song = true;
             }
         }
         if icon(

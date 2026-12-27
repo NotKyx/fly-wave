@@ -90,6 +90,20 @@ struct FlyWave {
     /// Works before sign-in too: a new version may be what repairs it.
     updater: updater::Updater,
     manual_updates: bool,
+    /// What closing does while there is no account to ask.
+    close_behavior: CloseBehavior,
+}
+/// Whether closing the window leaves the app in the tray.
+fn stays_in_tray(close: CloseBehavior, tray: bool, leaving: bool) -> bool {
+    close == CloseBehavior::MinimizeToTray && tray && !leaving
+}
+#[test]
+fn closing_quits_unless_it_is_to_stay() {
+    use CloseBehavior::{MinimizeToTray, Quit};
+    assert!(stays_in_tray(MinimizeToTray, true, false));
+    assert!(!stays_in_tray(Quit, true, false), "it was turned off");
+    assert!(!stays_in_tray(MinimizeToTray, false, false), "nobody could bring it back");
+    assert!(!stays_in_tray(MinimizeToTray, true, true), "it was asked to quit");
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -496,6 +510,9 @@ impl App for FlyWave {
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
         ctx.request_repaint_after(Duration::from_millis(400));
+        if let Some(w) = &self.window {
+            chrome::note_shown(w);
+        }
         self.sync_tray_visibility();
         self.pump_tray();
         self.pump_auth();
@@ -508,6 +525,7 @@ impl App for FlyWave {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
                     d.shutdown(ctx);
                     self.manual_updates = d.extra.manual_updates;
+                    self.close_behavior = d.extra.close_behavior;
                     self.updater = std::mem::take(&mut d.updater);
                     self.desk = None;
                     self.auth = Auth::Start(tr("Sign in to listen on this device."));
@@ -543,24 +561,23 @@ impl App for FlyWave {
         }
     }
     fn close_requested(&mut self, ctx: &mut Context) -> bool {
-        let (minimize, restarting) = self
-            .desk
-            .as_ref()
-            .map_or((true, self.updater.restarting()), |d| {
-                (
-                    d.extra.close_behavior == CloseBehavior::MinimizeToTray,
-                    d.updater.restarting(),
-                )
-            });
-        if !restarting
-            && tray::enabled()
-            && tray::can_hide()
-            && !tray::exiting()
-            && minimize
-        {
+        let (close, restarting) = match &self.desk {
+            Some(d) => (d.extra.close_behavior, d.updater.restarting()),
+            None => (self.close_behavior, self.updater.restarting()),
+        };
+        if stays_in_tray(close, tray::enabled() && tray::can_hide(), restarting || tray::exiting()) {
             ctx.hide_window();
             tray::set_visible(false);
             return false;
+        }
+        // Soloist can take a moment to end: the window does not wait for it.
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+            if !restarting {
+                // Whoever opens the app meanwhile waits for this one to end,
+                // instead of bringing back a window that is about to go.
+                w.set_title("");
+            }
         }
         self.shutdown();
         true
@@ -599,6 +616,7 @@ fn run_app() -> Result<(), String> {
         quiet,
         updater: Default::default(),
         manual_updates: session::manual_updates(),
+        close_behavior: session::close_behavior(),
     };
     let result = run(
         Options {

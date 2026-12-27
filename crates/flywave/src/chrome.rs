@@ -234,3 +234,67 @@ pub fn app_icon() -> rust_glass::WindowIcon {
         rgba,
     }
 }
+
+/// Opening the app again shows the window that hides in the tray, from the
+/// other copy: winit does not hear of it, and hides the window again the next
+/// time that it is minimized or maximized.
+#[cfg(windows)]
+pub fn note_shown(w: &Window) {
+    if w.is_visible() == Some(true) {
+        w.set_visible(true);
+    }
+}
+#[cfg(not(windows))]
+pub fn note_shown(_w: &Window) {}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// A window of its own for a moment, hidden and shown from outside.
+    #[test]
+    #[ignore = "opens a window"]
+    fn a_window_shown_from_outside_is_minimized_and_not_hidden() {
+        use rust_glass::winit::{
+            application::ApplicationHandler,
+            event::WindowEvent,
+            event_loop::{ActiveEventLoop, EventLoop},
+            platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},
+            window::WindowId,
+        };
+        #[derive(Default)]
+        struct Host(Option<Window>);
+        impl ApplicationHandler for Host {
+            fn resumed(&mut self, el: &ActiveEventLoop) {
+                let look = Window::default_attributes().with_title("Fly Wave (prueba)");
+                self.0 = Some(el.create_window(look).unwrap());
+            }
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+        let mut el = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let mut host = Host::default();
+        let mut pump = |host: &mut Host| {
+            for _ in 0..12 {
+                el.pump_app_events(Some(Duration::from_millis(25)), host);
+            }
+        };
+        pump(&mut host);
+        for maximize in [false, true] {
+            let w = host.0.as_ref().unwrap();
+            w.set_visible(false);
+            let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else { panic!() };
+            // SAFETY: our own window, on its own thread.
+            unsafe { let _ = ShowWindow(HWND(raw.hwnd.get() as _), SW_SHOW); }
+            pump(&mut host);
+            let w = host.0.as_ref().unwrap();
+            note_shown(w);
+            if maximize { w.set_maximized(true) } else { w.set_minimized(true) }
+            pump(&mut host);
+            let w = host.0.as_ref().unwrap();
+            assert_eq!(w.is_visible(), Some(true), "it left the taskbar, maximize: {maximize}");
+            assert_eq!(w.is_minimized(), Some(!maximize));
+            w.set_minimized(false);
+            pump(&mut host);
+        }
+    }
+}

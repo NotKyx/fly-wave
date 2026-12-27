@@ -9,6 +9,9 @@ pub fn saved_extras() -> Option<Extras> {
 pub fn manual_updates() -> bool {
     saved_extras().is_some_and(|e| e.manual_updates)
 }
+pub fn close_behavior() -> CloseBehavior {
+    saved_extras().map(|e| e.close_behavior).unwrap_or_default()
+}
 /// The chosen size and colors, for the first frame.
 pub fn saved_look(ctx: &mut Context) {
     if let Some(extra) = saved_extras() {
@@ -738,6 +741,7 @@ impl Desk {
         self.v.search_at = None;
         self.v.find.clear();
         self.v.focus_find = false;
+        self.v.go_to_song = false;
         self.v.filter = 0;
         self.v.query = if let Route::Search(q) = &r {
             q.clone()
