@@ -53,12 +53,20 @@ impl Gpu {
     }
 
     pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
+        wgpu::Instance::new(Self::options(backends).with_env())
+    }
+
+    fn options(backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = backends;
+        // By default any dxcompiler.dll on PATH is loaded, and the one of another
+        // app can keep this one from opening. Windows brings FXC, which is what
+        // was used without such a file. WGPU_DX12_COMPILER still overrides it.
+        desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }
-        wgpu::Instance::new(desc.with_env())
+        desc
     }
 
     pub fn new(
@@ -2166,6 +2174,13 @@ mod tests {
     }
 
     const SCREEN: Px = Px { x0: 0.0, y0: 0.0, x1: 400.0, y1: 400.0 };
+
+    /// One in the folder of another app, on PATH, kept the window from opening.
+    #[test]
+    fn no_shader_compiler_of_another_app_is_loaded() {
+        let options = Gpu::options(wgpu::Backends::PRIMARY);
+        assert!(matches!(options.backend_options.dx12.shader_compiler, wgpu::Dx12Compiler::Fxc));
+    }
 
     #[test]
     fn only_large_blurred_glass_has_an_inside_at_half_resolution() {

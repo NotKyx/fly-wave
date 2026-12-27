@@ -24,6 +24,8 @@ pub enum Event {
     CrossfadeMoved,
     CrossfadeRead(u64, Option<crossfade::Crossfade>),
     CrossfadeSaved(bool),
+    /// The device, the quality sent for it, and whether Spotify took it.
+    QualityKept(String, u8, bool),
     /// The artists on the listener's profile and the credits of their last songs.
     Tastes(Vec<(String, String)>, Vec<String>),
     Radio(u64, String, String, Result<Vec<Track>, &'static str>),
@@ -135,6 +137,13 @@ impl Jobs {
         let j = self.clone();
         tokio::spawn(async move {
             j.send(Event::CrossfadeSaved(crossfade::save(&j.api, value).await.is_ok()))
+        });
+    }
+    pub fn save_quality(&self, device: String, level: u8) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let taken = flywave_core::quality::save(&j.api, &device, level).await.is_ok();
+            j.send(Event::QualityKept(device, level, taken))
         });
     }
     pub fn tastes(&self) {

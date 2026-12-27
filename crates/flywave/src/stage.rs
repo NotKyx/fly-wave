@@ -87,6 +87,7 @@ impl Default for ArtFx {
 impl Desk {
     pub fn skip(&mut self, step: i8) {
         self.v.stage.requested = step;
+        self.v.chose_at = Some(Instant::now());
         if self.dj.introducing() {
             if step > 0 {
                 self.dj_intro_skip();
@@ -107,6 +108,7 @@ impl Desk {
     }
     /// Goes to the first song in the queue, wherever the music plays.
     fn play_up_next(&mut self) {
+        self.v.chose_at = Some(Instant::now());
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.skip(&id, 1);
         } else if self.v.starting.is_none() {
@@ -122,13 +124,19 @@ impl Desk {
             self.v.pane = Pane::None
         }
     }
-    pub fn track_transition(&mut self, ctx: &Context, next: &PlayerState) {
+    /// Notes a song skipped with the keyboard's media keys, which go straight
+    /// to the player.
+    pub fn heed_media_keys(&mut self) {
         if let Some(media) = &self.media {
             let step = media.direction.swap(0, Ordering::Relaxed);
             if step != 0 {
-                self.v.stage.requested = step
+                self.v.stage.requested = step;
+                self.v.chose_at = Some(Instant::now());
             }
         }
+    }
+    pub fn track_transition(&mut self, ctx: &Context, next: &PlayerState) {
+        self.heed_media_keys();
         if self.audio.now_playing.as_ref().map(|t| &t.uri)
             != next.now_playing.as_ref().map(|t| &t.uri)
         {

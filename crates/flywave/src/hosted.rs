@@ -1092,6 +1092,7 @@ impl Desk {
     }
     /// Goes to a song in the queue. `false` when this is not possible here.
     pub fn play_upcoming_hosted(&mut self, position: usize) -> bool {
+        self.v.chose_at = Some(Instant::now());
         self.v.radio = None;
         if self.v.starting.is_some() {
             return true; // The queue is still the one from before.
@@ -1192,6 +1193,7 @@ impl Desk {
         if let Some(volume) = self.soloist.heard_volume() {
             self.player.set_volume(volume);
         }
+        self.keep_quality();
         self.keep_last(false);
         self.list_came();
         self.flush_hosted();

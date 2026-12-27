@@ -127,10 +127,18 @@ impl Spot {
         let Some(began) = self.began_ms.filter(|_| self.uri == uri) else {
             return;
         };
-        let further = place_ms as f64 - self.counted(now_ms);
+        let counted = self.counted(now_ms);
+        let further = place_ms as f64 - counted;
         // Not what they still say of an earlier time that it played.
         if since_ms + 3_000 >= began && further > 1_500. {
-            self.further_ms = self.further_ms.max(further);
+            // Their word took a while to get here, and the song went on. Only
+            // the first one counts, and not for long: their clock can be another.
+            let late = if self.further_ms == 0. {
+                (counted - self.counted(since_ms.max(began).min(now_ms))).clamp(0., 2_000.)
+            } else {
+                0.
+            };
+            self.further_ms = self.further_ms.max(further + late);
         }
     }
 }
@@ -740,6 +748,15 @@ fn quality_level(quality: AudioQuality) -> Option<u8> {
         AudioQuality::High => Some(4),
         AudioQuality::Normal => Some(3),
         AudioQuality::Low => Some(2),
+    }
+}
+
+/// The same choice as Spotify's servers count it.
+pub fn kept_level(lossless: bool, quality: AudioQuality) -> u8 {
+    if lossless {
+        6
+    } else {
+        quality_level(quality).unwrap_or(0)
     }
 }
 
@@ -1711,6 +1728,13 @@ mod tests {
     }
 
     #[test]
+    fn the_servers_count_lossless_their_own_way() {
+        let levels = AudioQuality::ALL.map(|q| kept_level(false, q));
+        assert_eq!(levels, [0, 4, 3, 2], "auto, high, normal, low");
+        assert_eq!(kept_level(true, AudioQuality::High), 6);
+    }
+
+    #[test]
     fn quality_changes_only_its_own_lines() {
         let old = "a=1\naudio.play_bitrate_enumeration=2\nz=9\n";
         let high = with_quality(old, quality_level(AudioQuality::High));
@@ -1729,6 +1753,12 @@ mod tests {
         assert_eq!(name(r#"{"tier":"lossless","source_bit_depth":null}"#), "FLAC");
         assert_eq!(name(r#"{"tier":"very_high","source_bit_depth":null}"#), "320 kbps");
         assert_eq!(name(r#"{"tier":"unknown"}"#), "");
+        // Settings shows every one of them.
+        for tier in ["lossless", "very_high", "high", "normal", "low"] {
+            let format = format_name(&serde_json::json!({ "tier": tier }));
+            assert!(crate::playback::stream_badge(&format).is_some(), "{format}");
+        }
+        assert!(crate::playback::stream_badge("").is_none());
         assert!(normalizes("2.1.0") && normalizes("2.1.1.7") && normalizes("3.0"));
         assert!(!normalizes("2.0.9") && !normalizes("odd"));
     }
@@ -1875,6 +1905,13 @@ mod tests {
         next("c");
         servers("c", 300, 0);
         assert!(near(0), "{}", at());
+        // Their word comes late: the song went on meanwhile.
+        next("e");
+        std::thread::sleep(Duration::from_millis(600));
+        servers("e", 40_000, 600);
+        assert!(near(40_600), "{}", at());
+        servers("e", 40_000, 600);
+        assert!(near(40_600), "{}", at());
         // The listener went elsewhere in it: the servers' word is from before.
         next("d");
         servers("d", 30_000, 0);

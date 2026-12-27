@@ -964,7 +964,7 @@ impl Desk {
             ctx.toast(Some(Icon::Info), tr("Nothing is playing."));
             return;
         };
-        self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
+        self.v.sleep = Some(SleepTimer::EndOfTrack { uri, left_ms: u64::MAX });
         ctx.toast(
             Some(Icon::Clock),
             tr("Sleep timer set for the end of this track"),
@@ -1365,7 +1365,8 @@ impl Desk {
         }
     }
     pub fn sleep_poll(&mut self, ctx: Option<&mut Context>) {
-        let Some(timer) = self.v.sleep.take() else {
+        self.heed_media_keys();
+        let Some(mut timer) = self.v.sleep.take() else {
             return;
         };
         let mut ended = false;
@@ -1380,22 +1381,15 @@ impl Desk {
                     self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
                 }
             }
-            SleepTimer::EndOfTrack { uri } => {
-                let now_uri = self.audio.now_playing.as_ref().map(|t| t.uri.clone());
-                if now_uri.as_deref() == Some(uri.as_str()) {
-                    if self.audio.is_playing()
-                        && self.audio.duration_ms > 0
-                        && self.audio.position_ms + 900 >= self.audio.duration_ms
-                    {
-                        self.pause_active();
-                        ended = true;
-                    } else {
-                        self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
-                    }
-                } else if let Some(new_uri) = now_uri {
-                    self.v.sleep = Some(SleepTimer::EndOfTrack { uri: new_uri });
-                } else {
-                    ended = true;
+            SleepTimer::EndOfTrack { .. } => {
+                // Soloist can take some seconds to get to a song.
+                let chosen = self.v.chose_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+                let mixed = self.v.mixes.contains_key(&self.audio.context_uri);
+                ended = timer.song_over(&self.audio, chosen, mixed);
+                if !ended {
+                    self.v.sleep = Some(timer);
+                } else if self.audio.now_playing.is_some() {
+                    self.pause_active();
                 }
             }
         }
@@ -1500,6 +1494,7 @@ impl Desk {
         if ts.is_empty() {
             return;
         }
+        self.v.chose_at = Some(Instant::now());
         // Not the few songs that are there so far: the list, once it is whole.
         let route = Route::item(uri);
         if !self.pages.contains_key(&route) && self.shown(&route).is_some() {
@@ -1749,6 +1744,7 @@ impl Desk {
                 Event::CrossfadeMoved => {}
                 Event::CrossfadeRead(moves, value) => self.crossfade_read(moves, value),
                 Event::CrossfadeSaved(done) => self.crossfade_saved(done, ctx),
+                Event::QualityKept(device, level, taken) => self.quality_kept(device, level, taken),
                 Event::Tastes(artists, songs) => self.dj_tastes(artists, songs),
                 Event::Saved(u, rev, value) => {
                     if rev == self.v.revision {

@@ -27,6 +27,7 @@ mod menus;
 mod native;
 mod pages;
 mod playback;
+mod quality;
 mod session;
 #[cfg(windows)]
 mod setup;

@@ -284,8 +284,9 @@ impl Desk {
         let plays = has_plays && mix.is_none() && wide;
         let tones = mix.as_ref().filter(|_| wide);
         let columns = plays || tones.is_some();
-        // In another order the songs just follow each other.
-        let seams = mix.as_ref().filter(|_| self.playlist_sort_for(u, false).key == PlaylistSort::Custom);
+        let seams = mix
+            .as_ref()
+            .filter(|_| stays_mixed(self.playlist_sort_for(u, false), ts, &self.extra.blocked_artists));
         let step = if seams.is_some() { 60. + SEAM } else { 60. };
         let liked_page = u == LIKED || u == LIKED_SONGS_URI;
         let added = liked_page && w > 820.;
@@ -999,14 +1000,10 @@ impl Desk {
             .iter()
             .map(|(lossless, q)| tr(if *lossless { "Lossless" } else { q.label() }))
             .collect();
-        let format = self.audio.format_label.as_str();
-        let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
+        let format = playback::stream_badge(&self.audio.format_label)
+            .filter(|_| self.audio.now_playing.is_some());
         let mut note = String::from(tr("Auto lets Spotify choose what suits your connection. Lossless uses more data."));
-        if let Some(badge) = badge {
-            let format = match format.starts_with("FLAC") {
-                true => format!("{badge}   ·   {format}"),
-                false => format.to_owned(),
-            };
+        if let Some(format) = format {
             note.push('\n');
             note.push_str(&tf("Currently playing: {format}", &[("format", &format)]));
         }
@@ -1021,6 +1018,8 @@ impl Desk {
             let (lossless, quality) = options[selected.min(options.len() - 1)];
             self.extra.lossless = lossless;
             self.extra.audio_quality = quality;
+            // Before Soloist starts again and asks for it.
+            self.keep_quality();
             self.refresh_soloist();
             self.save();
         }
@@ -1108,6 +1107,25 @@ fn draw_seam(ui: &mut Ui, song: Rect, seam: Seam) {
     p.fill(chip, wing(8.), sky().fade(if seam == Seam::Custom { 0.17 } else { 0.09 }));
     p.icon(vec2(chip.left() + 15., chip.center().y), 14., Icon::Wave, c);
     text(ui, sub(chip, 28., 0., w + 4., 22.), name, 12.5, Weight::Semibold, c);
+}
+
+/// Whether a mixed playlist is played as Spotify has it. In another order, or
+/// without the blocked artists, its songs just follow each other.
+fn stays_mixed(sort: PlaylistSortSetting, tracks: &[Track], blocked: &[String]) -> bool {
+    sort == PlaylistSortSetting::default()
+        && (blocked.is_empty() || !tracks.iter().any(|t| t.artists.iter().any(|a| blocked.contains(&a.uri))))
+}
+
+#[test]
+fn transitions_show_only_where_they_are_heard() {
+    let song = |artist: &str| Track {
+        artists: vec![ArtistRef { uri: artist.into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let (list, own) = ([song("a"), song("b")], PlaylistSortSetting::default());
+    assert!(stays_mixed(own, &list, &[]) && stays_mixed(own, &list, &["c".into()]));
+    assert!(!stays_mixed(own, &list, &["b".into()]), "it is sent without that song");
+    assert!(!stays_mixed(PlaylistSortSetting::new(PlaylistSort::Title), &list, &[]));
 }
 
 /// How wide the lists, sliders and choices of Settings can be.

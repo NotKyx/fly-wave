@@ -18,17 +18,14 @@ impl Hash for QueueEntry {
 fn canvas_retry_delay(failures: u32) -> f64 {
     CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
 }
-pub fn stream_badge(format_label: &str) -> Option<&'static str> {
-    if format_label.starts_with("FLAC") {
-        Some(tr("Lossless"))
-    } else if format_label.starts_with("Ogg Vorbis 320") {
-        Some(tr("320 kbps"))
-    } else if format_label.starts_with("Ogg Vorbis 160") {
-        Some(tr("160 kbps"))
-    } else if format_label.starts_with("Ogg Vorbis 96") {
-        Some(tr("96 kbps"))
-    } else {
+/// The quality being heard, from the names `soloist::format_name` gives.
+pub fn stream_badge(format: &str) -> Option<String> {
+    if format.is_empty() {
         None
+    } else if format.starts_with("FLAC") {
+        Some(format!("{}   ·   {format}", tr("Lossless")))
+    } else {
+        Some(format.to_owned())
     }
 }
 /// A picture of the video. Its bytes stay in memory only until it is first

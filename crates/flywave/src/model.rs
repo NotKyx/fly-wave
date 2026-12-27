@@ -372,6 +372,8 @@ pub struct Extras {
     /// Asks Soloist for lossless sound. Apart from the quality above, so that
     /// older versions can still read the file.
     pub lossless: bool,
+    /// The device and the quality that Spotify was last told for it.
+    pub quality_sent: (String, u8),
     /// Every song at a similar level. Unset leaves what the account has.
     pub normalize: Option<bool>,
     #[serde(default)]
@@ -489,6 +491,7 @@ impl Extras {
     /// What belongs to the account that signs out, not to this computer.
     pub fn forget_account(&mut self) {
         self.soloist = None;
+        self.quality_sent = Default::default();
         self.player_settled = false;
         self.dj_name.clear();
         self.dj_heard.clear();
@@ -569,6 +572,8 @@ pub struct View {
     pub right_targets: Vec<(Rect, menus::Menu)>,
     pub create_add_track: Option<Track>,
     pub sleep: Option<SleepTimer>,
+    /// When the listener last chose another song here.
+    pub chose_at: Option<std::time::Instant>,
     pub credits: Option<credits::Modal>,
     pub logout: bool,
     pub shelves: HashMap<Id, usize>,
@@ -664,6 +669,7 @@ pub struct View {
     pub soloist: soloist::Status,
     pub soloist_hold: Option<Instant>,
     pub fade: fade::Fade,
+    pub keeping: quality::Keeping,
     pub soloist_notice: bool,
     pub guide: onboarding::Guide,
     /// The last song of a request to the DJ plays: playing or not, and where.
@@ -786,7 +792,37 @@ pub enum SleepTimer {
     },
     EndOfTrack {
         uri: String,
+        /// How much of it was left when last seen.
+        left_ms: u64,
     },
+}
+/// A song that changes with less than this left has ended by itself. Those that
+/// go over into the next one leave before their end.
+const SONG_TAIL_MS: u64 = 30_000;
+
+impl SleepTimer {
+    /// Whether the song that the timer waits for is over. When the listener
+    /// chose another one, it waits for that one. In a `mixed` playlist a song
+    /// can leave at any point.
+    pub fn song_over(&mut self, now: &PlayerState, chosen: bool, mixed: bool) -> bool {
+        let Self::EndOfTrack { uri, left_ms } = self else {
+            return false;
+        };
+        let Some(song) = &now.now_playing else {
+            return true;
+        };
+        if song.uri != *uri {
+            if !chosen && (mixed || *left_ms <= SONG_TAIL_MS) {
+                return true;
+            }
+            uri.clone_from(&song.uri);
+            *left_ms = u64::MAX;
+        }
+        if now.duration_ms > 0 {
+            *left_ms = now.duration_ms.saturating_sub(now.position_ms);
+        }
+        now.is_playing() && *left_ms <= 900
+    }
 }
 
 /// Whether an error on a page may be a lost connection.
@@ -989,6 +1025,37 @@ mod tests {
         assert!(extra.local_recent.is_empty() && extra.hidden_recent.is_empty());
         assert!(extra.history.is_empty() && extra.dj_name.is_empty() && extra.soloist.is_none());
         assert!(extra.dark, "the look is of this computer");
+    }
+    #[test]
+    fn the_sleep_timer_stops_when_a_song_goes_over_into_the_next() {
+        let at = |uri: &str, position_ms, duration_ms| PlayerState {
+            now_playing: Some(Track { uri: uri.into(), ..Default::default() }),
+            playing: true,
+            position_ms,
+            duration_ms,
+            ..Default::default()
+        };
+        let timer = || SleepTimer::EndOfTrack { uri: "a".into(), left_ms: u64::MAX };
+        // To its end, as in any list.
+        let mut t = timer();
+        assert!(!t.song_over(&at("a", 100_000, 200_000), false, false));
+        assert!(t.song_over(&at("a", 199_500, 200_000), false, false));
+        // It left 12 seconds before its end, or anywhere in a mixed playlist.
+        let mut t = timer();
+        assert!(!t.song_over(&at("a", 188_000, 200_000), false, false));
+        assert!(t.song_over(&at("b", 0, 200_000), false, false));
+        let mut t = timer();
+        assert!(!t.song_over(&at("a", 100_000, 200_000), false, true));
+        assert!(t.song_over(&at("b", 40_000, 200_000), false, true));
+        // Skipped here, or from the middle on another device: the next one counts.
+        for (left_at, chosen, mixed) in [(188_000, true, false), (100_000, true, true), (100_000, false, false)] {
+            let mut t = timer();
+            assert!(!t.song_over(&at("a", left_at, 200_000), false, mixed));
+            assert!(!t.song_over(&at("b", 0, 180_000), chosen, mixed));
+            assert!(!t.song_over(&at("b", 90_000, 180_000), false, mixed));
+            assert!(t.song_over(&at("b", 179_500, 180_000), false, mixed));
+        }
+        assert!(timer().song_over(&PlayerState::default(), false, false), "nothing is left to play");
     }
     #[test]
     fn a_kept_order_is_never_an_old_one() {

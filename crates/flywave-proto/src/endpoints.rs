@@ -22,7 +22,7 @@ pub const PATH_PATHFINDER_V2_QUERY: &str = "/pathfinder/v2/query";
 /// -> JSON autoplay context (`uri`, `metadata`, `pages[].tracks[].uri`).
 pub const PATH_CONTEXT_RESOLVE_AUTOPLAY: &str = "/context-resolve/v1/autoplay";
 
-/// POST protobuf, followed by the method: `GetSettings` or
-/// `WriteUserSettingValue`. Read from Soloist's own `playback-settings.proto`.
+/// POST protobuf or JSON, followed by the method: `GetSettings`,
+/// `WriteUserSettingValue` or `WriteDeviceValue`. Read from Soloist's own `playback-settings.proto`.
 pub const PATH_PLAYBACK_SETTINGS: &str =
     "/playback-settings/spotify.playbacksettings.PlaybackSettingsService/";
