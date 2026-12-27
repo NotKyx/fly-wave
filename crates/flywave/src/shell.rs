@@ -51,7 +51,10 @@ impl Desk {
                 ctx.set_focus(None)
             } else if self.v.editing {
                 ctx.set_focus(None);
-                self.v.editing = false
+                self.v.editing = false;
+                if self.v.finding {
+                    self.v.find.clear()
+                }
             } else if self.v.fullscreen {
                 self.v.fullscreen = false
             } else if self.v.pane != Pane::None {
@@ -74,7 +77,12 @@ impl Desk {
             keys.retain(|(key, m)| !(*key == k && m.command));
             keys.len() != count
         };
-        if command(ctx, Key::Char('f')) || command(ctx, Key::Char('k')) {
+        let list = !self.v.expanded
+            && !self.v.fullscreen
+            && matches!(self.shown(&self.route).as_deref(), Some(Page::List(l)) if !l.tracks.is_empty());
+        if list && command(ctx, Key::Char('f')) {
+            self.v.focus_find = true
+        } else if command(ctx, Key::Char('f')) || command(ctx, Key::Char('k')) {
             self.v.focus_search = true;
             self.v.expanded = false;
             if !matches!(self.route, Route::Search(_)) {
@@ -145,6 +153,7 @@ impl Desk {
             self.keys(ctx);
         }
         self.v.editing = false;
+        self.v.finding = false;
         let a = ctx.screen;
         let w = a.width();
         let h = a.height();
@@ -705,7 +714,11 @@ impl Desk {
                     self.v.focus_search = false;
                     ui.ctx.request_repaint()
                 }
-                self.v.editing = r.focused;
+                // The page, drawn before, may have a field of its own.
+                self.v.editing |= r.focused;
+                if self.v.finding {
+                    self.v.search_history_open = false;
+                }
                 if r.focused {
                     if self.v.query.trim().is_empty() {
                         if !self.v.search_history_open {

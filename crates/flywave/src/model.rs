@@ -291,6 +291,80 @@ impl Sorted {
         self.order.clone()
     }
 }
+/// `text` as it is looked for: in lower case and without accents.
+pub fn plain(text: &str) -> String {
+    const LETTERS: [(&str, &str); 23] = [
+        ("áàâäãåāăą", "a"),
+        ("æ", "ae"),
+        ("çćčĉċ", "c"),
+        ("ďđð", "d"),
+        ("éèêëēėęěĕ", "e"),
+        ("ğĝġģ", "g"),
+        ("ħĥ", "h"),
+        ("íìîïīįıĭĩ", "i"),
+        ("ķ", "k"),
+        ("łľĺļ", "l"),
+        ("ñńňņ", "n"),
+        ("óòôöõøōőŏ", "o"),
+        ("œ", "oe"),
+        ("řŕ", "r"),
+        ("śšşșŝ", "s"),
+        ("ß", "ss"),
+        ("ťţțŧ", "t"),
+        ("þ", "th"),
+        ("úùûüūůűųŭũ", "u"),
+        ("ýÿŷ", "y"),
+        ("źžż", "z"),
+        ("ё", "е"),
+        ("’‘´`", "'"),
+    ];
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        // An accent of its own, after its letter.
+        if c.is_ascii() && c != '`' {
+            out.push(c)
+        } else if !('\u{300}'..='\u{36f}').contains(&c) {
+            match LETTERS.iter().find(|(from, _)| from.contains(c)) {
+                Some((_, to)) => out.push_str(to),
+                None => out.push(c),
+            }
+        }
+    }
+    out
+}
+
+/// The rows of the open list with what is looked for, kept until it changes.
+#[derive(Default)]
+pub struct Found {
+    mark: Option<u64>,
+    rows: Arc<[usize]>,
+}
+impl Found {
+    /// Places in `order`, or in `tracks` without one, of the songs with every
+    /// word of `find` in their title, artists or album.
+    pub fn rows(&mut self, tracks: &[Track], order: Option<&[usize]>, find: &str) -> Arc<[usize]> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let song = |row: usize| order.map_or(Some(row), |o| o.get(row).copied()).and_then(|i| tracks.get(i));
+        let len = order.map_or(tracks.len(), <[usize]>::len);
+        let mut hash = DefaultHasher::new();
+        (find, len).hash(&mut hash);
+        for t in (0..len).filter_map(song) {
+            (&t.uri, &t.title).hash(&mut hash);
+        }
+        let mark = Some(hash.finish());
+        if self.mark != mark {
+            let find = plain(find);
+            let has = |t: &Track| {
+                let album = t.album.as_ref().map_or("", |a| &a.name);
+                let text = plain(&format!("{}\n{}\n{album}", t.title, t.artist_names));
+                find.split_whitespace().all(|word| text.contains(word))
+            };
+            self.rows = (0..len).filter(|&row| song(row).is_some_and(has)).collect();
+            self.mark = mark;
+        }
+        self.rows.clone()
+    }
+}
 /// Changes with the setting and with whatever `playlist_sort_order` looks at.
 fn sort_mark(tracks: &[Track], setting: PlaylistSortSetting) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -554,6 +628,13 @@ pub struct View {
     pub query: String,
     pub search_at: Option<f64>,
     pub focus_search: bool,
+    /// What is looked for in the open list. Only hides rows: the list that
+    /// plays is always the whole one.
+    pub find: String,
+    pub focus_find: bool,
+    /// Whether it is being typed.
+    pub finding: bool,
+    pub found: Found,
     pub editing: bool,
     pub filter: usize,
     pub pane: Pane,
@@ -1089,6 +1170,40 @@ mod tests {
         let (setting, sorted) = &mut kept[2];
         let first = sorted.order(&tracks, *setting);
         assert!(Arc::ptr_eq(&first, &sorted.order(&tracks, *setting)), "sorted again");
+    }
+    #[test]
+    fn a_list_is_searched_without_accents() {
+        assert_eq!(plain("Canción del AÑO"), "cancion del ano");
+        assert_eq!(plain("Cancio\u{301}n"), "cancion");
+        assert_eq!(plain("Größe, Żółć, Ёлка, Don’t"), "grosse, zolc, елка, don't");
+        assert_eq!(plain("夜に駆ける"), "夜に駆ける");
+
+        let song = |title: &str, artist: &str, album: &str| Track {
+            uri: format!("spotify:track:{title}"),
+            title: title.into(),
+            artist_names: artist.into(),
+            album: Some(AlbumRef { name: album.into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut tracks = vec![
+            song("Última canción", "Rosalía", "Motomami"),
+            song("Otra", "Bad Bunny", "Verano"),
+            song("Cancion", "Björk", "Vespertine"),
+        ];
+        let mut found = Found::default();
+        let mut find = |tracks: &[Track], order: Option<&[usize]>, q: &str| found.rows(tracks, order, q).to_vec();
+        assert_eq!(find(&tracks, None, "CANCIÓN"), [0, 2]);
+        assert_eq!(find(&tracks, None, " motomami  rosalia "), [0], "in any place and order");
+        assert_eq!(find(&tracks, None, "bjork"), [2]);
+        assert!(find(&tracks, None, "rosalia bunny").is_empty());
+        // Rows of the list on screen, as sorted: what plays from there counts on it.
+        assert_eq!(find(&tracks, Some(&[1, 2, 0]), "cancion"), [1, 2]);
+        assert_eq!(find(&tracks, Some(&[2, 1, 0]), "cancion"), [0, 2]);
+        // The same search after a change of the list.
+        tracks.swap(0, 1);
+        assert_eq!(find(&tracks, None, "cancion"), [1, 2]);
+        tracks.remove(1);
+        assert_eq!(find(&tracks, None, "cancion"), [1]);
     }
     #[test]
     fn a_song_without_its_name_is_asked_for_again() {

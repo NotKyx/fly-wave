@@ -706,6 +706,8 @@ impl Desk {
         self.v.expanded = false;
         self.v.video = 0;
         self.v.search_at = None;
+        self.v.find.clear();
+        self.v.focus_find = false;
         self.v.filter = 0;
         self.v.query = if let Route::Search(q) = &r {
             q.clone()

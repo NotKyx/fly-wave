@@ -270,6 +270,24 @@ impl Desk {
             );
             return;
         }
+        // Only a list has the field, and leaving it empties it.
+        let found = (!self.v.find.trim().is_empty() && !self.v.rendering_old)
+            .then(|| self.v.found.rows(ts, order, &self.v.find));
+        if found.as_ref().is_some_and(|rows| rows.is_empty()) {
+            if self.pages.contains_key(&self.route) {
+                empty(
+                    ui,
+                    Icon::Search,
+                    tr("No matching songs"),
+                    tr("Try another title, artist or album."),
+                );
+            } else {
+                // It may be among the songs still to come.
+                let a = row(ui, 76.);
+                spinner(ui, a.center(), 1.);
+            }
+            return;
+        }
         let w = ui.available_width();
         let mix = self.v.mixes.get(u).cloned();
         // Speed and key take the place of the plays, before that of the album.
@@ -286,6 +304,8 @@ impl Desk {
         let columns = plays || tones.is_some();
         let seams = mix
             .as_ref()
+            // Next to each other on screen, but not when they play.
+            .filter(|_| found.is_none())
             .filter(|_| stays_mixed(self.playlist_sort_for(u, false), ts, &self.extra.blocked_artists));
         let step = if seams.is_some() { 60. + SEAM } else { 60. };
         let liked_page = u == LIKED || u == LIKED_SONGS_URI;
@@ -362,13 +382,16 @@ impl Desk {
         );
         let len = order.map_or(ts.len(), |o| o.len().min(ts.len()));
         let n = limit.unwrap_or(len).min(len);
-        let area = row(ui, step * n as f32 - (step - 60.));
+        let rows = found.as_ref().map_or(n, |found| found.len());
+        let area = row(ui, step * rows as f32 - (step - 60.));
         let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
-        let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(n);
-        for i in first..last {
+        let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(rows);
+        for at in first..last {
+            // Its place in the whole list, which is what plays.
+            let i = found.as_ref().map_or(at, |found| found[at]);
             let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
             let t = &ts[src];
-            let b = sub(area, 0., step * i as f32, w, 58.);
+            let b = sub(area, 0., step * at as f32, w, 58.);
             let next = seams.filter(|_| i + 1 < n).and_then(|mix| {
                 let next = ts.get(order.map_or(i + 1, |o| o.get(i + 1).copied().unwrap_or(i + 1)))?;
                 Some(mix.seam(&t.uri, &next.uri))
@@ -1141,7 +1164,8 @@ fn shortcuts(ui: &mut Ui) {
     let items = [
         (tr("Space"), tr("Play / pause")),
         ("Ctrl + ← / →", tr("Previous / next")),
-        (tr("Ctrl + F"), tr("Search")),
+        (tr("Ctrl + F"), tr("Find in this list")),
+        ("Ctrl + K", tr("Search")),
         ("L", tr("Lyrics")),
         ("Q", tr("Queue")),
         (tr("F11"), tr("Full screen")),

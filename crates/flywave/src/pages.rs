@@ -1,7 +1,7 @@
 use super::*;
 use changes::Change;
 use menus::Menu;
-use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position};
+use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position, set_scroll_offset};
 const SEARCH_FILTERS: &[&str] = &[
     "All",
     "Tracks",
@@ -84,6 +84,10 @@ impl Desk {
                     }
                 }
                 self.v.search_list = None;
+            }
+            if self.v.focus_find && !self.v.rendering_old {
+                // Its field is at the top of the list.
+                set_scroll_offset(ui, "page", vec2(0., 0.));
             }
             let view_top = ui.next_pos().y;
             ScrollArea::new()
@@ -359,7 +363,7 @@ impl Desk {
                     &l.art,
                     l.owner == "You",
                 );
-                let picked = self.playlist_sort_control(ui, &l.uri, liked);
+                let picked = self.playlist_sort_control(ui, &l.uri, liked, !l.tracks.is_empty());
                 if picked != sort {
                     sort = picked;
                     order = self.v.sorted.order(&l.tracks, sort);
@@ -995,6 +999,7 @@ impl Desk {
         ui: &mut Ui,
         uri: &str,
         liked: bool,
+        find: bool,
     ) -> PlaylistSortSetting {
         let current = self.playlist_sort_for(uri, liked);
         let choices: &[PlaylistSort] = if liked {
@@ -1011,7 +1016,7 @@ impl Desk {
             .position(|k| *k == current.key)
             .unwrap_or(0);
         let a = row(ui, 38.);
-        let combo_w = 240.;
+        let combo_w = (a.width() - 186.).clamp(120., 240.);
         let combo = sub(a, 0., 2., combo_w, 34.);
         let picked = ui.in_rect(("playlist-sort", uri), combo, |ui| {
             ComboBox::new(&mut idx, &labels)
@@ -1045,6 +1050,23 @@ impl Desk {
                 false,
             ) {
                 next.desc = !next.desc;
+            }
+        }
+        // Not at the end of the row, where an open lyrics or queue covers it.
+        let find_x = combo_w + 48.;
+        let find_w = (a.width() - find_x).min(230.);
+        if find && find_w > 80. {
+            let b = sub(a, find_x, 0., find_w, 38.);
+            let r = ui.in_rect(("playlist-find", uri), b, |ui| {
+                ui.add(TextEdit::new(&mut self.v.find).search().hint(tr("Find in this list")).width(find_w))
+            });
+            if !self.v.rendering_old {
+                if std::mem::take(&mut self.v.focus_find) {
+                    ui.ctx.set_focus(Some(r.id));
+                    ui.ctx.request_repaint()
+                }
+                self.v.finding = r.focused;
+                self.v.editing |= r.focused;
             }
         }
         if next != current {

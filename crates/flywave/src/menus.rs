@@ -654,10 +654,10 @@ impl Desk {
                 .cloned()
                 .collect()
         };
-        let q = pick.query.trim().to_lowercase();
+        let q = plain(pick.query.trim());
         source
             .into_iter()
-            .filter(|i| q.is_empty() || i.name.to_lowercase().contains(&q))
+            .filter(|i| q.is_empty() || plain(&i.name).contains(&q))
             .collect()
     }
 
