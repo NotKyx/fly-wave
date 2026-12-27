@@ -750,6 +750,8 @@ pub struct View {
     pub player_more: Option<Rect>,
     pub connect: connect::ConnectState,
     pub remote_tracks: HashMap<String, Track>,
+    /// The song last sent to Soloist, as the listener saw it.
+    pub chosen: Option<Track>,
     pub connect_fetching: HashSet<String>,
     pub connect_skipped: Missing,
     /// The radio that is on its way, until something else is chosen.

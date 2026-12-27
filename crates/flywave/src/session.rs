@@ -157,6 +157,38 @@ fn names_in(list: &[Track], missing: &[String]) -> Vec<Track> {
     list.iter().filter(|t| missing.contains(t.uri.as_str())).filter(named).cloned().collect()
 }
 
+/// Spotify can play another copy of a song, with its own address and cover.
+/// Returns the one of `list` that `heard` stands for, if it is not there itself.
+fn listed_copy<'a>(heard: &Track, list: impl Iterator<Item = &'a Track> + Clone) -> Option<&'a Track> {
+    if list.clone().any(|t| t.uri == heard.uri) {
+        return None;
+    }
+    let title = plain(&heard.title);
+    let by = |t: &Track| t.artists.first().map(|a| a.uri.clone()).filter(|uri| !uri.is_empty());
+    let same = |t: &&Track| {
+        plain(&t.title) == title
+            && (by(t).is_some() && by(t) == by(heard) || plain(&t.artist_names) == plain(&heard.artist_names))
+    };
+    list.filter(|t| t.narration.is_none()).find(same)
+}
+
+#[test]
+fn another_copy_is_shown_as_the_one_of_the_list() {
+    let song = |uri: &str, title: &str, by: &str| Track {
+        uri: uri.into(),
+        title: title.into(),
+        artist_names: by.into(),
+        artists: vec![ArtistRef { uri: format!("artist:{by}"), name: by.into() }],
+        ..Default::default()
+    };
+    let list = [song("a", "Canción", "Uno"), song("b", "Canción", "Dos"), song("c", "Otra", "Uno")];
+    let shown = |heard: &Track| listed_copy(heard, list.iter()).map(|t| t.uri.clone());
+    assert_eq!(shown(&song("x", "Canción", "Dos")).as_deref(), Some("b"));
+    assert_eq!(shown(&song("x", "Canción - Remix", "Dos")), None, "another version");
+    assert_eq!(shown(&song("x", "Otra", "Dos")), None, "of somebody else");
+    assert_eq!(shown(&song("c", "Otra", "Uno")), None, "it is there itself");
+}
+
 /// What to ask for: the song that plays by itself and at once, since a group
 /// answers when the last of it is there, and the others from time to time.
 fn names_to_ask(playing: &str, missing: Vec<String>, others: bool) -> Vec<Vec<String>> {
@@ -1235,17 +1267,42 @@ impl Desk {
     /// The missing names that a page has already: the list that plays, or
     /// Liked Songs, which are always there.
     fn names_here(&self, context: &str, missing: &[String]) -> Vec<Track> {
+        let lists = [self.songs_of(context), self.songs_of(LIKED)];
+        lists.into_iter().flat_map(|songs| names_in(songs, missing)).collect()
+    }
+    /// The songs of the list that plays, or of another one, if its page is there.
+    fn songs_of(&self, context: &str) -> &[Track] {
         let sent = &self.v.sent;
-        let list = if !sent.context.is_empty() && sent.context == context { &sent.uri } else { context };
-        let mut found = Vec::new();
-        for uri in [list, LIKED] {
-            found.extend(match self.pages.get(&Route::item(uri)).map(AsRef::as_ref) {
-                Some(Page::List(l)) => names_in(&l.tracks, missing),
-                Some(Page::Album(a)) => names_in(&a.tracks, missing),
-                _ => Vec::new(),
-            });
+        let list = if !sent.context.is_empty() && sent.context == context {
+            &sent.uri
+        } else if hosted::liked_songs(context) {
+            LIKED
+        } else {
+            context
+        };
+        match self.pages.get(&Route::item(list)).map(AsRef::as_ref) {
+            Some(Page::List(l)) => &l.tracks,
+            Some(Page::Album(a)) => &a.tracks,
+            _ => &[],
         }
-        found
+    }
+    /// Keeps the names that came. A copy of a song of the list that plays goes
+    /// by that one: its cover, its heart and its row.
+    fn names_came(&mut self, asked: &[String], tracks: Vec<Track>) {
+        self.keep_names(tracks.iter());
+        let context = self.v.connect.cluster.as_ref().map(|c| c.player.context_uri.clone()).unwrap_or_default();
+        for track in tracks {
+            // Asked for by itself, it can also answer with the other address.
+            let heard = match asked {
+                [one] => one.clone(),
+                _ => track.uri.clone(),
+            };
+            let list = self.v.chosen.iter().chain(self.songs_of(&context));
+            let shown = listed_copy(&track, list).cloned();
+            if shown.is_some() || heard != track.uri {
+                self.v.remote_tracks.insert(heard, shown.unwrap_or(track));
+            }
+        }
     }
     pub fn build_remote_state(
         &self,
@@ -2157,7 +2214,7 @@ impl Desk {
                     }
                 }
                 Event::ConnectTracks(requested, tracks) => {
-                    self.keep_names(tracks.iter());
+                    self.names_came(&requested, tracks);
                     for uri in requested {
                         self.v.connect_fetching.remove(&uri);
                         if !self.v.remote_tracks.contains_key(&uri) {

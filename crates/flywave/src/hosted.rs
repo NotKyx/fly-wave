@@ -155,6 +155,8 @@ pub struct Starting {
     told: Option<Instant>,
     /// Next was pressed before anyone here knew which song that is.
     skip: bool,
+    /// What Soloist had when it was sent.
+    before: String,
 }
 
 impl Starting {
@@ -172,6 +174,7 @@ impl Starting {
             pause: false,
             told: None,
             skip: false,
+            before: String::new(),
         }
     }
     fn press(&self, now: Instant) -> Press {
@@ -231,6 +234,17 @@ impl Starting {
     pub fn refused(&self) -> bool {
         self.command.is_none() && !self.again && !self.pause
     }
+}
+
+/// Whether what the servers say is the song that was asked for. Spotify can play
+/// another copy of it, with its own address, and has two names for Liked Songs:
+/// then `new`, that Soloist itself plays something else than before, will do.
+fn arrived(asked: (&str, &str), heard: (&str, &str), new: bool, waited: Duration) -> bool {
+    let ((song, context), (now, list)) = (asked, heard);
+    let listed = list == context || liked_songs(list) && liked_songs(context);
+    // The same song can still be the one of the list before.
+    now == song && (listed || !context.starts_with(LIST))
+        || (listed || new) && waited > Duration::from_millis(1500)
 }
 
 fn silent(sound: soloist::Sound) -> bool {
@@ -803,6 +817,7 @@ impl Desk {
             self.player.send(PlayerCommand::SetPaused(true));
         }
         self.v.parked = None;
+        self.v.chosen = Some(track.clone());
         self.v.starting = Some(Starting::new(track, command));
         self.v.soloist_notice = !self.flush_hosted();
     }
@@ -832,6 +847,7 @@ impl Desk {
                 }
             }
             if let Some(command) = start.command.take() {
+                start.before = self.v.soloist.spot.as_ref().map(|s| s.uri.clone()).unwrap_or_default();
                 start.at = Instant::now();
                 start.sent = Some((command.clone(), 1));
                 self.connect.play(&id, command);
@@ -1299,12 +1315,17 @@ impl Desk {
             start.landed(sound)
                 && active
                 && cluster.active_device_id == self.v.soloist.device_id
-                // The same song can still be the one of the list before.
+                && arrived(
+                    (&start.track.uri, &self.v.sent.context),
+                    (&cluster.player.track.uri, &cluster.player.context_uri),
+                    sound == soloist::Sound::Playing
+                        && self.v.soloist.spot.as_ref().is_some_and(|s| s.uri != start.before),
+                    start.at.elapsed(),
+                )
+                // Another copy waits for its name, which is about to come.
                 && (cluster.player.track.uri == start.track.uri
-                    && (!self.v.sent.context.starts_with(LIST)
-                        || cluster.player.context_uri == self.v.sent.context)
-                    || cluster.player.context_uri == self.v.sent.context
-                        && start.at.elapsed() > Duration::from_millis(1500))
+                    || self.v.remote_tracks.contains_key(&cluster.player.track.uri)
+                    || start.at.elapsed() > Duration::from_secs(4))
         });
         if let Some(start) = self.v.starting.take_if(|_| confirmed) {
             let (here, queued) = (&self.v.soloist.device_id, std::mem::take(&mut self.v.queued));
@@ -1648,6 +1669,25 @@ mod tests {
         let dj = context_command(dj::URI, None, dj_options(0));
         let there = waiting_there(dj.clone(), true, RepeatMode::Context);
         assert_eq!(there["options"]["player_options_override"], dj["options"]["player_options_override"]);
+    }
+
+    #[test]
+    fn a_song_that_sounds_is_not_waited_for() {
+        let (soon, later) = (Duration::from_millis(300), Duration::from_secs(2));
+        let (song, liked) = ("spotify:track:a", "spotify:user:me:collection");
+        assert!(arrived((song, liked), (song, "spotify:album:x"), false, soon));
+        assert!(!arrived((song, liked), ("spotify:track:old", "spotify:album:x"), false, later), "the one before");
+        // Another copy of it, with Liked Songs under its other name.
+        let copy = ("spotify:track:copy", LIKED_SONGS_URI);
+        assert!(arrived((song, liked), copy, false, later) && !arrived((song, liked), copy, false, soon));
+        // Under a name nobody knows: Soloist says that it plays something new.
+        let odd = ("spotify:track:copy", "spotify:other");
+        assert!(arrived((song, liked), odd, true, later));
+        assert!(!arrived((song, liked), odd, false, later) && !arrived((song, liked), odd, true, soon));
+        // The song of the list before does not count for a list of this app.
+        let own = format!("{LIST}7");
+        assert!(!arrived((song, &own), (song, "spotify:album:x"), false, later));
+        assert!(arrived((song, &own), (song, &own), false, soon));
     }
 
     #[test]
