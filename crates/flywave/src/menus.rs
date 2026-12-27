@@ -18,6 +18,8 @@ pub enum Menu {
         folder: bool,
     },
     Delete(String, String),
+    /// A song that a playlist has already: its address, its name and the song.
+    Repeated(String, String, Box<Track>),
     Logout,
     Clear,
     Song(Box<Track>, Option<(String, String)>),
@@ -64,6 +66,7 @@ impl Menu {
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
+            Repeated(u, _, t) => format!("repeated:{u}|{}", t.uri),
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
             Clear => "clear".into(),
@@ -616,7 +619,7 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Repeated(..) | Clear);
         let w = if dialog {
             428.
         } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
@@ -633,7 +636,7 @@ impl Desk {
         let h = match m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
-            Delete(..) | Clear => 206.,
+            Delete(..) | Repeated(..) | Clear => 206.,
             _ => (content + pad * 2. + 2.).clamp(62., ctx.screen.height() - 24.),
         };
         (w, h, pad)
@@ -745,7 +748,7 @@ impl Desk {
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout) {
+            let area = if matches!(m, Edit { .. } | Delete(..) | Repeated(..) | Clear | Logout) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))
             } else {
                 Rect::from_min_size(self.v.menu_pos, vec2(w, h))
@@ -826,7 +829,7 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Repeated(..) | Clear);
         let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -921,7 +924,7 @@ impl Desk {
                             }))
                         }
                     }
-                    Delete(..) | Clear => {
+                    Delete(..) | Repeated(..) | Clear => {
                         let (label, body, ok) = match &m {
                             Delete(u, n) => (
                                 tr("Remove from library?"),
@@ -934,6 +937,14 @@ impl Desk {
                                     tf("Remove “{name}” from your library?", &[("name", &n)])
                                 },
                                 tr("Delete"),
+                            ),
+                            Repeated(_, n, t) => (
+                                tr("Already in this playlist"),
+                                tf(
+                                    "“{song}” is already in “{name}”.",
+                                    &[("song", &ellipsize(&t.title, 44)), ("name", &ellipsize(n, 34))],
+                                ),
+                                tr("Add anyway"),
                             ),
                             _ => (
                                 tr("Clear audio cache?"),
@@ -948,6 +959,9 @@ impl Desk {
                             match &m {
                                 Delete(u, _) => {
                                     selected = Some(Do::Change(Change::Delete(u.clone())))
+                                }
+                                Repeated(u, _, t) => {
+                                    selected = Some(Do::Change(Change::Add(u.clone(), (**t).clone(), None)))
                                 }
                                 _ => self.clear_cache(),
                             }
@@ -1167,7 +1181,7 @@ impl Desk {
                             ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
                         }
                     } else {
-                        self.change(ctx, Change::Add(item.uri, track));
+                        self.add_to_list(ctx, item.uri, item.name, track);
                     }
                 }
                 PickAction::Create(track) => {
@@ -1663,11 +1677,12 @@ fn sign_out_dialog(
 }
 
 fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
-    let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
+    let w = (ui.ctx.measure(ok, 14., Weight::Semibold).x + 34.).max(114.);
+    let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
     if pill(
         ui,
         "cancel",
-        b.translate(vec2(-126., 0.)),
+        rect(b.left() - 126., b.top(), 114., 39.),
         tr("Cancel"),
         None,
         false,

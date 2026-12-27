@@ -52,6 +52,13 @@ pub struct Kept {
     /// Play was pressed before its list was there.
     hold: Option<Instant>,
 }
+/// A song this close to its end was over, more or less: its place is only
+/// written every `EVERY`.
+const ENDING_MS: u64 = 20_000;
+
+fn place_to_resume(position_ms: u64, duration_ms: u64) -> u64 {
+    if duration_ms > 0 && position_ms + ENDING_MS >= duration_ms { 0 } else { position_ms }
+}
 /// The list can stay away, with the window closed or without a network.
 const LIST_WAIT: Duration = Duration::from_secs(6);
 
@@ -138,9 +145,22 @@ impl Desk {
     /// Shows it paused. It goes to Soloist when the listener presses play.
     pub fn recall(&mut self, last: Last) {
         self.v.last.last = last.clone();
-        if !self.may_recall() || !hosted::ours(&last.song.uri) {
-            return;
+        if self.may_recall() && hosted::ours(&last.song.uri) {
+            self.show_last(last);
         }
+    }
+    /// Plays the last song when there is nothing else to go on with, as when
+    /// another device took its place for a moment. `false` when there is none.
+    pub fn play_last(&mut self) -> bool {
+        let mut last = self.v.last.last.clone();
+        if !self.hosted() || !hosted::ours(&last.song.uri) {
+            return false;
+        }
+        last.position_ms = place_to_resume(last.position_ms, last.duration_ms);
+        self.show_last(last);
+        self.v.parked.is_some() && self.toggle_waiting()
+    }
+    fn show_last(&mut self, last: Last) {
         let next = last.next.into_iter().map(|(kind, i, track)| UpcomingItem {
             source: match kind {
                 0 => UpcomingSource::UserQueue(i),
@@ -295,6 +315,12 @@ impl Desk {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_song_goes_on_unless_it_was_over() {
+        assert_eq!(place_to_resume(61_000, 180_000), 61_000);
+        assert_eq!(place_to_resume(170_000, 180_000), 0);
+        assert_eq!(place_to_resume(61_000, 0), 61_000, "its length is not known");
+    }
     #[test]
     fn songs_are_queued_while_the_last_one_waits() {
         let song = |name: &str| Track { uri: format!("spotify:track:{name}"), ..Default::default() };

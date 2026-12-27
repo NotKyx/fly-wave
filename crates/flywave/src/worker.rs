@@ -16,7 +16,7 @@ pub enum Event {
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
-    Changed(Result<Option<String>, &'static str>),
+    Changed(Result<changes::Done, &'static str>),
     Cache(u64),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
@@ -402,7 +402,8 @@ impl Jobs {
                     load_tracks(&j.api, &tracks)
                         .await
                         .into_iter()
-                        .filter(|t| t.playable && t.title != "Unavailable track"),
+                        // What plays has a name, also if it is said not to.
+                        .filter(|t| t.title != "Unavailable track" && (t.playable || t.title != "Unknown track")),
                 );
             }
             let pf = Pathfinder::new(j.api.clone());

@@ -1,6 +1,83 @@
 use super::*;
 use menus::Menu;
+
+/// Narrower windows show the sidebar folded, unless the listener opens it.
+const ROOMY: f32 = 1010.;
+const SIDE_LEFT: f32 = 16.;
+const SIDE_LEAST: f32 = 200.;
+
+/// How wide the open sidebar is in a window this wide.
+fn side_width(window: f32, chosen: f32) -> f32 {
+    // The page keeps its 480.
+    let most = (window - 546.).clamp(SIDE_LEAST, 420.);
+    let usual = (window * 0.184).clamp(216., 284.);
+    if chosen > 0. { chosen.max(SIDE_LEAST) } else { usual }.min(most)
+}
+/// How wide the lyrics, the queue and the like are.
+fn pane_width(window: f32, chosen: f32) -> f32 {
+    if chosen > 0. {
+        chosen.clamp(300., (window * 0.5).max(314.))
+    } else {
+        (window * 0.28).clamp(314., 460.)
+    }
+}
+/// The edge of a panel, to drag. Returns where it is dragged to, and whether
+/// it was let go.
+fn edge(ctx: &mut Context, name: &'static str, x: f32, side: Rect, order: Order) -> (Option<f32>, bool) {
+    let id = Id::new(name);
+    let layer = ctx.layer(id.with("layer"), order);
+    let area = rect(x - 5., side.top(), 10., side.height());
+    let r = ctx.interact(id, area, ctx.screen, layer, Sense::Drag);
+    let on = r.hovered || r.held;
+    if on {
+        ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal;
+    }
+    let t = ctx.animate_bool(id.with("on"), on, Tuning::new(0.2, 1.0)).clamp(0., 1.);
+    if t > 0.01 {
+        let line = rect(x - 1., side.top() + 24., 2., (side.height() - 48.).max(0.));
+        ctx.painter(layer, ctx.screen).fill(line, 1., Color::white(0.45 * t));
+    }
+    let moved = r.held && r.delta.x != 0.;
+    (r.pointer.filter(|_| moved).map(|p| p.x), r.released)
+}
+
 impl Desk {
+    /// Folds or opens the sidebar, in this window or in any narrow one.
+    fn fold_side(&mut self, window: f32, fold: bool) {
+        if window < ROOMY {
+            self.extra.side_open = !fold;
+        }
+        if window >= ROOMY || !fold {
+            self.extra.compact = fold;
+        }
+    }
+    /// The edges of the sidebar and of the panel on the right, under the pointer.
+    fn drag_side(&mut self, ctx: &mut Context, side: Rect) {
+        let (to, done) = edge(ctx, "side-edge", side.right() + 7., side, Order::Bar);
+        if let Some(x) = to {
+            let wide = x - 7. - SIDE_LEFT;
+            // Halfway to the icons it folds, as in Spotify.
+            let fold = wide < SIDE_LEAST * 0.67;
+            self.fold_side(ctx.screen.width(), fold);
+            if !fold {
+                self.extra.side_w = side_width(ctx.screen.width(), wide);
+            }
+            ctx.request_repaint();
+        }
+        if done {
+            self.save();
+        }
+    }
+    fn drag_pane(&mut self, ctx: &mut Context, area: Rect) {
+        let (to, done) = edge(ctx, "pane-edge", area.left(), area, Order::Window);
+        if let Some(x) = to {
+            self.extra.pane_w = pane_width(ctx.screen.width(), (area.right() - x).max(1.));
+            ctx.request_repaint();
+        }
+        if done {
+            self.save();
+        }
+    }
     fn keys(&mut self, ctx: &mut Context) {
         if !ctx.input.keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -194,11 +271,11 @@ impl Desk {
         } else {
             42.
         };
-        let compact_target = w < 1010. || self.extra.compact;
+        let compact_target = self.extra.compact || w < ROOMY && !self.extra.side_open;
         let fold = ctx
             .animate_bool(Id::new("side-fold"), compact_target, Tuning::new(0.22, 1.0))
             .clamp(0., 1.);
-        let wide_sw = (w * 0.184).clamp(216., 284.);
+        let wide_sw = side_width(w, self.extra.side_w);
         let sw = wide_sw + (68. - wide_sw) * fold;
         let narrow = fold > 0.5;
         let bw = (w - 32.).min(1610.);
@@ -206,8 +283,8 @@ impl Desk {
         let pane = ctx
             .animate_bool(Id::new("drawer"), self.v.pane != Pane::None, Tuning::SMOOTH)
             .clamp(0., 1.);
-        let pw = (w * 0.28).clamp(314., 460.);
-        let side = rect(16., top, sw, bar.top() - top - 14.);
+        let pw = pane_width(w, self.extra.pane_w);
+        let side = rect(SIDE_LEFT, top, sw, bar.top() - top - 14.);
         let left = side.right() + 24.;
         let main = rect(left, top + 59., w - left - 26., h - top - 59.);
         let body = rect(left, main.top(), main.width(), main.height());
@@ -409,6 +486,9 @@ impl Desk {
                     self.side(ui, narrow);
                     ui.opacity = opacity;
                 });
+            if chrome > 0.9 {
+                self.drag_side(ctx, side);
+            }
             self.toolbar(ctx, rect(left, top, main.width(), 52.), chrome);
         }
         if expand > 0.001 {
@@ -418,7 +498,10 @@ impl Desk {
         if pane > 0.001 {
             let y = if expand > 0.5 { top } else { main.top() };
             let area = rect(w - 16. - pw + (1. - pane) * 44., y, pw, side.bottom() - y);
-            self.drawer(ctx, area, pane)
+            self.drawer(ctx, area, pane);
+            if pane > 0.99 && self.v.pane != Pane::None {
+                self.drag_pane(ctx, area);
+            }
         }
         self.search_history(ctx, bar.top());
         Panel::new("player", bar)
@@ -802,6 +885,7 @@ impl Desk {
                 Weight::Bold,
                 WHITE,
             );
+            let window = ui.ctx.screen.width();
             if !self.extra.compact
                 && icon(
                     ui,
@@ -812,13 +896,13 @@ impl Desk {
                     false,
                 )
             {
-                self.extra.compact = true
+                self.fold_side(window, true)
             }
         } else if hit(ui, "expand-side", rect(x, y, w, 48.), tr("Expand sidebar"))
             .0
             .clicked()
         {
-            self.extra.compact = false
+            self.fold_side(ui.ctx.screen.width(), false)
         }
         let links = [
             (
@@ -1049,4 +1133,19 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
         )
     }
     r.clicked()
+}
+
+#[test]
+fn panels_take_the_width_they_are_given() {
+    // As before for whoever never drags.
+    for w in [1010., 1280., 1920.] {
+        assert_eq!(side_width(w, 0.), (w * 0.184_f32).clamp(216., 284.));
+        assert_eq!(pane_width(w, 0.), (w * 0.28_f32).clamp(314., 460.));
+    }
+    assert_eq!((side_width(1280., 330.), pane_width(1280., 500.)), (330., 500.));
+    assert_eq!((side_width(1920., 900.), side_width(1280., 5.)), (420., SIDE_LEAST));
+    // The page keeps its place in a small window, and the choice comes back.
+    assert!(760. - 66. - side_width(760., 400.) >= 480.);
+    assert_eq!(side_width(1280., 400.), 400.);
+    assert_eq!((pane_width(760., 900.), pane_width(760., 1.)), (380., 300.));
 }

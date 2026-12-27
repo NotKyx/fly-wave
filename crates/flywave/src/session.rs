@@ -147,6 +147,36 @@ fn the_end_of_a_song_is_watched_closely() {
     assert_eq!(playing_delay(60_000, 200_000, true), 125);
 }
 
+/// The songs of `list` among those whose name is missing.
+fn names_in(list: &[Track], missing: &[String]) -> Vec<Track> {
+    let missing: HashSet<&str> = missing.iter().map(String::as_str).collect();
+    let named = |t: &&Track| t.narration.is_none() && t.playable && !t.title.is_empty();
+    list.iter().filter(|t| missing.contains(t.uri.as_str())).filter(named).cloned().collect()
+}
+
+/// What to ask for: the song that plays by itself and at once, since a group
+/// answers when the last of it is there, and the others from time to time.
+fn names_to_ask(playing: &str, missing: Vec<String>, others: bool) -> Vec<Vec<String>> {
+    let (now, rest): (Vec<_>, Vec<_>) = missing.into_iter().partition(|u| u == playing);
+    [now, if others { rest } else { Vec::new() }].into_iter().filter(|group| !group.is_empty()).collect()
+}
+
+#[test]
+fn the_song_that_plays_gets_its_name_first() {
+    let song = |name: &str, title: &str| Track {
+        uri: name.into(), title: title.into(), playable: true, ..Default::default()
+    };
+    let missing = || ["b", "a", "c"].map(String::from).to_vec();
+    assert_eq!(names_to_ask("b", missing(), true), [vec!["b"], vec!["a", "c"]]);
+    assert_eq!(names_to_ask("b", missing(), false), [["b"]], "it does not wait for its turn");
+    assert_eq!(names_to_ask("x", missing(), true), [["b", "a", "c"]]);
+    assert!(names_to_ask("x", missing(), false).is_empty());
+    let gone = Track { playable: false, ..song("c", "Unavailable track") };
+    let list = [song("z", "Z"), song("a", "A"), gone, song("b", "")];
+    let found: Vec<_> = names_in(&list, &missing()).into_iter().map(|t| t.title).collect();
+    assert_eq!(found, ["A"]);
+}
+
 fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
     let meta = &rt.metadata;
     let pick = |keys: &[&str]| {
@@ -1128,6 +1158,37 @@ impl Desk {
         self.connect.transfer(from, to, paused);
         ctx.request_repaint();
     }
+    /// Keeps the names of songs, to show them as soon as they play.
+    pub fn keep_names<'a>(&mut self, songs: impl Iterator<Item = &'a Track>) {
+        if self.v.remote_tracks.len() > 400 {
+            // Not the ones on screen.
+            let player = self.v.connect.cluster.as_ref().map(|c| &c.player);
+            let shown: HashSet<&str> = player
+                .into_iter()
+                .flat_map(|p| std::iter::once(&p.track).chain(&p.next))
+                .map(|t| t.uri.as_str())
+                .collect();
+            self.v.remote_tracks.retain(|uri, _| shown.contains(uri.as_str()));
+        }
+        for t in songs.filter(|t| t.narration.is_none() && !t.title.is_empty()) {
+            self.v.remote_tracks.insert(t.uri.clone(), t.clone());
+        }
+    }
+    /// The missing names that a page has already: the list that plays, or
+    /// Liked Songs, which are always there.
+    fn names_here(&self, context: &str, missing: &[String]) -> Vec<Track> {
+        let sent = &self.v.sent;
+        let list = if !sent.context.is_empty() && sent.context == context { &sent.uri } else { context };
+        let mut found = Vec::new();
+        for uri in [list, LIKED] {
+            found.extend(match self.pages.get(&Route::item(uri)).map(AsRef::as_ref) {
+                Some(Page::List(l)) => names_in(&l.tracks, missing),
+                Some(Page::Album(a)) => names_in(&a.tracks, missing),
+                _ => Vec::new(),
+            });
+        }
+        found
+    }
     pub fn build_remote_state(
         &self,
         cluster: &connect::ClusterView,
@@ -1164,7 +1225,7 @@ impl Desk {
             .filter(|s| !s.context.is_empty() && s.context == remote.context_uri);
         let context_uri = match sent {
             Some(sent) => sent.uri.clone(),
-            None if remote.context_uri == LIKED_SONGS_URI => LIKED.into(),
+            None if hosted::liked_songs(&remote.context_uri) => LIKED.into(),
             None => remote.context_uri.clone(),
         };
         let duration = if remote.duration_ms > 0 {
@@ -1341,7 +1402,7 @@ impl Desk {
             let newer = self.newer_elsewhere();
             if let Some(cluster) = self.v.connect.cluster.clone() {
                 if newer || cluster.active_is_remote(&self.extra.connect_id) {
-                    let uris: Vec<String> = std::iter::once(&cluster.player.track)
+                    let mut uris: Vec<String> = std::iter::once(&cluster.player.track)
                         .chain(cluster.player.next.iter())
                         .take(24)
                         .map(|rt| rt.uri.clone())
@@ -1352,12 +1413,18 @@ impl Desk {
                                 && self.v.connect_skipped.due(u, ctx.time)
                         })
                         .collect();
-                    if !uris.is_empty() && ctx.time - self.v.connect_fetch_at >= 0.8 {
+                    if !uris.is_empty() {
+                        let here = self.names_here(&cluster.player.context_uri, &uris);
+                        self.keep_names(here.iter());
+                        uris.retain(|u| !self.v.remote_tracks.contains_key(u));
+                    }
+                    let others = ctx.time - self.v.connect_fetch_at >= 0.8;
+                    if others && !uris.is_empty() {
                         self.v.connect_fetch_at = ctx.time;
-                        for uri in &uris {
-                            self.v.connect_fetching.insert(uri.clone());
-                        }
-                        self.jobs.connect_tracks(uris);
+                    }
+                    for group in names_to_ask(&cluster.player.track.uri, uris, others) {
+                        self.v.connect_fetching.extend(group.iter().cloned());
+                        self.jobs.connect_tracks(group);
                     }
                 }
             }
@@ -1601,6 +1668,8 @@ impl Desk {
         }
         if self.audio.now_playing.is_some() {
             self.player.toggle_pause()
+        } else if self.play_last() {
+            // Not the first liked song, while it is known what was playing.
         } else if let Some(p) = self.pages.get(&Route::item(LIKED)).cloned() {
             if let Page::List(l) = p.as_ref() {
                 let ts = self.playlist_tracks_ordered(l);
@@ -1946,6 +2015,9 @@ impl Desk {
                     if let Some((icon, text)) = self.finish_change(result) {
                         ctx.toast(Some(icon), text)
                     }
+                    if let Some(ask) = self.v.repeated.take() {
+                        self.popup(ctx, ask)
+                    }
                 }
                 Event::Cache(b) => self.v.cache_bytes = Some(b),
                 Event::Mix(uri, found) => {
@@ -2023,17 +2095,14 @@ impl Desk {
                     }
                 }
                 Event::ConnectTracks(requested, tracks) => {
-                    self.v.connect_fetching.clear();
-                    for track in tracks {
-                        self.v.remote_tracks.insert(track.uri.clone(), track);
-                    }
+                    self.keep_names(tracks.iter());
                     for uri in requested {
+                        self.v.connect_fetching.remove(&uri);
                         if !self.v.remote_tracks.contains_key(&uri) {
-                            self.v.connect_skipped.missed(uri, ctx.time);
+                            let playing = self.v.connect.cluster.as_ref().map(|c| &c.player.track.uri);
+                            let soon = playing == Some(&uri);
+                            self.v.connect_skipped.missed(uri, ctx.time, soon);
                         }
-                    }
-                    if self.v.remote_tracks.len() > 400 {
-                        self.v.remote_tracks.clear();
                     }
                 }
             }

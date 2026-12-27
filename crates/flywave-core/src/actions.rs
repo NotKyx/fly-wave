@@ -257,6 +257,22 @@ impl PlaylistPosition {
     }
 }
 
+/// Whether a playlist has a song. `None` when the answer left some songs out
+/// and it was not among the others.
+pub async fn playlist_has(api: &ApiClient, playlist_uri: &str, uri: &str) -> Result<Option<bool>, SpotifyError> {
+    let list = SpClient::new(api.clone()).playlist_v2_json(playlist_uri).await?;
+    Ok(list_has(&list, uri))
+}
+
+fn list_has(list: &Value, uri: &str) -> Option<bool> {
+    let contents = list.get("contents")?;
+    let items = contents["items"].as_array().map_or(&[][..], Vec::as_slice);
+    if items.iter().any(|item| item["uri"] == uri) {
+        return Some(true);
+    }
+    (contents["truncated"] != true).then_some(false)
+}
+
 pub async fn add_to_playlist(
     api: &ApiClient,
     playlist_uri: &str,
@@ -760,6 +776,19 @@ pub async fn set_playlist_public(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playlist_says_whether_it_has_a_song() {
+        let list = |cut: bool| {
+            json!({ "contents": { "truncated": cut, "items": [{ "uri": "spotify:track:a" }, { "uri": "spotify:track:b" }] } })
+        };
+        assert_eq!(list_has(&list(false), "spotify:track:b"), Some(true));
+        assert_eq!(list_has(&list(false), "spotify:track:c"), Some(false));
+        assert_eq!(list_has(&list(true), "spotify:track:b"), Some(true));
+        assert_eq!(list_has(&list(true), "spotify:track:c"), None, "it may be in the rest");
+        assert_eq!(list_has(&json!({ "contents": { "pos": 0 } }), "spotify:track:a"), Some(false), "an empty one");
+        assert_eq!(list_has(&json!({}), "spotify:track:a"), None);
+    }
 
     #[test]
     fn list_changes_json_shape() {

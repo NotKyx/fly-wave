@@ -1,5 +1,6 @@
 //! Serialize dependent writes. Keep just the affected page Arcs for rollback.
 use super::*;
+use menus::Menu;
 use actions::{PlaylistPosition as Position, RootlistPosition as Root};
 #[derive(Clone)]
 pub enum Change {
@@ -11,12 +12,22 @@ pub enum Change {
     Edit(String, String, String),
     Public(String, bool),
     Delete(String),
-    Add(String, Track),
+    /// With the name of the playlist, a song that it has already is not added
+    /// again without asking.
+    Add(String, Track, Option<String>),
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
 }
 use Change::*;
+/// How a change that did not fail went.
+#[derive(Debug)]
+pub enum Done {
+    Saved,
+    Created(String),
+    /// Not done: the playlist has the song already.
+    Repeated,
+}
 pub struct Undo {
     pages: Pages,
     keys: Vec<Route>,
@@ -25,6 +36,8 @@ pub struct Undo {
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
+    /// What to ask if the playlist turns out to have the song.
+    repeat: Option<Menu>,
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -51,7 +64,7 @@ impl Change {
             Place(..) => tr("Playlist moved"),
         }
     }
-    async fn apply(self, j: &Jobs) -> Result<Option<String>, SpotifyError> {
+    async fn apply(self, j: &Jobs) -> Result<Done, SpotifyError> {
         let a = &j.api;
         let user = &j.user;
         match self {
@@ -75,7 +88,7 @@ impl Change {
                 actions::create_folder(a, user, &name, Root::Top).await?;
             }
             Create(name, false) => {
-                return Ok(Some(
+                return Ok(Done::Created(
                     actions::create_playlist(a, user, &name, Root::Top).await?,
                 ))
             }
@@ -97,18 +110,27 @@ impl Change {
             Public(u, on) => actions::set_playlist_public(a, user, &u, on).await?,
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
-            Add(u, t) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
+            Add(u, t, ask) => {
+                // Without an answer it is added, as it was asked for.
+                if ask.is_some() {
+                    let has = actions::playlist_has(a, &u, &t.uri);
+                    if let Ok(Ok(Some(true))) = tokio::time::timeout(Duration::from_secs(5), has).await {
+                        return Ok(Done::Repeated);
+                    }
+                }
+                actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?
+            }
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
         }
-        Ok(None)
+        Ok(Done::Saved)
     }
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
             Like(..) => vec![Route::item(LIKED), Route::library()],
-            Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
+            Add(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
                 vec![Route::item(u), Route::library()]
@@ -184,7 +206,7 @@ impl Change {
                         l.title = n.clone();
                         l.description = d.clone()
                     }
-                    Add(_, t) => {
+                    Add(_, t, _) => {
                         l.tracks.push(t.clone());
                         l.uids.push(String::new())
                     }
@@ -220,6 +242,17 @@ impl Change {
     }
 }
 impl Desk {
+    /// Adds a song to a playlist, or asks first if it is there already.
+    pub fn add_to_list(&mut self, ctx: &mut Context, uri: String, name: String, t: Track) {
+        let known = self.pages.get(&Route::item(&uri)).is_some_and(|p| {
+            matches!(p.as_ref(), Page::List(l) if l.tracks.iter().any(|x| x.uri == t.uri))
+        });
+        if known && self.pending.is_none() {
+            self.popup(ctx, Menu::Repeated(uri, name, Box::new(t)))
+        } else {
+            self.change(ctx, Add(uri, t, Some(name)))
+        }
+    }
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if !self.begin_change(c) {
             ctx.toast(Some(Icon::Clock), tr("Wait for the current edit to finish"));
@@ -230,6 +263,10 @@ impl Desk {
         if self.pending.is_some() {
             return false;
         }
+        let repeat = match &c {
+            Add(u, t, Some(name)) => Some(Menu::Repeated(u.clone(), name.clone(), Box::new(t.clone()))),
+            _ => None,
+        };
         let mut keys = c.keys();
         if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
             keys.extend(
@@ -280,6 +317,7 @@ impl Desk {
             },
             message: c.message(),
             membership,
+            repeat,
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
@@ -294,7 +332,7 @@ impl Desk {
     /// Returns what to tell the listener, if the window is there to show it.
     pub fn finish_change(
         &mut self,
-        res: Result<Option<String>, &'static str>,
+        res: Result<Done, &'static str>,
     ) -> Option<(Icon, &'static str)> {
         let mut undo = self.pending.take()?;
         let mut add_after: Option<(String, Track)> = None;
@@ -309,9 +347,16 @@ impl Desk {
                 {
                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                 }
-                (Icon::Warning, msg)
+                Some((Icon::Warning, msg))
             }
-            Ok(new) => {
+            Ok(Done::Repeated) => {
+                self.pages.extend(undo.pages);
+                self.v.repeated = undo.repeat;
+                // Nothing changed there.
+                undo.keys.retain(|k| undo.cut.contains(k));
+                None
+            }
+            Ok(done) => {
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));
@@ -320,14 +365,14 @@ impl Desk {
                         self.go(Route::library())
                     }
                 }
-                if let Some(u) = new {
+                if let Done::Created(u) = done {
                     if let Some(track) = self.v.create_add_track.take() {
                         add_after = Some((u, track));
                     } else {
                         self.go(Route::item(&u))
                     }
                 }
-                (Icon::Check, undo.message)
+                Some((Icon::Check, undo.message))
             }
         };
         for k in undo.keys {
@@ -336,9 +381,9 @@ impl Desk {
             }
         }
         if let Some((u, track)) = add_after {
-            self.begin_change(Change::Add(u, track));
+            self.begin_change(Change::Add(u, track, None));
         }
-        Some(said)
+        said
     }
     /// Whether the song that plays is liked, if that is known and can change.
     #[cfg(windows)]

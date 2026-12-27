@@ -388,6 +388,11 @@ fn known_context(uri: &str) -> bool {
         && uri.starts_with("spotify:")
 }
 
+/// Whether a context is Liked Songs, under any of the names Spotify has for it.
+pub fn liked_songs(uri: &str) -> bool {
+    uri == LIKED || uri == LIKED_SONGS_URI || uri.starts_with("spotify:user:") && uri.ends_with(":collection")
+}
+
 pub fn narration(metadata: &HashMap<String, String>, uri: &str) -> bool {
     uri.starts_with("spotify:media:") || metadata.get("is_narration").is_some_and(|v| v == "true")
 }
@@ -749,6 +754,8 @@ impl Desk {
         if !self.hosted() || !ours(&track.uri) {
             return None;
         }
+        // Their names are known here, also those of the DJ's songs.
+        self.keep_names(s.tracks[s.index..].iter().take(64));
         let (shuffle, repeat) = (self.audio.shuffle, self.audio.repeat);
         let modes = (s.uri != dj::URI).then(|| Modes::new(shuffle, repeat));
         let options = match modes {
@@ -1770,6 +1777,10 @@ mod tests {
         assert!(known_context("spotify:album:a") && known_context("spotify:playlist:a"));
         assert!(!known_context("spotify:search:a") && !known_context("rustify:files"));
         assert!(!known_context("spotify:artist:a"));
+        for liked in [LIKED, "spotify:user:a:collection", LIKED_SONGS_URI] {
+            assert!(liked_songs(liked), "{liked}");
+        }
+        assert!(!liked_songs("spotify:playlist:a") && !liked_songs("spotify:user:a:collection:artist:b"));
         // It once played its own programme instead of the requested songs.
         assert!(!known_context(dj::URI));
     }

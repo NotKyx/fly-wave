@@ -427,10 +427,10 @@ async fn a_list_fills_in() {
     let id = open(&mut app);
     send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
     step(&mut host, &mut app);
-    app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), song(0)));
+    app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), song(0), None));
     assert!(!app.0.loading.contains_key(&route));
     app.0.start("Para volar bajo", uri, &l.tracks, 3);
-    app.0.finish_change(Ok(None));
+    app.0.finish_change(Ok(changes::Done::Saved));
     assert!(app.0.loading.contains_key(&route) && app.0.v.pending_play.is_some());
 
     // If the rest never comes, the few songs do not pass for the list.
@@ -474,6 +474,20 @@ async fn the_last_song_waits_paused() {
     let command = desk.v.starting.as_ref().and_then(|s| s.command.clone()).expect("nothing plays");
     assert_eq!(command["options"]["seek_to"], 61_000);
     assert_eq!(command["options"]["skip_to"]["track_uri"], list[2].uri.as_str());
+
+    // Another device took its place for a moment, and is quiet again.
+    let mut desk = fresh();
+    desk.recall(last.clone());
+    desk.v.parked = None;
+    desk.audio = desk.current_audio();
+    assert!(desk.audio.now_playing.is_none());
+    desk.pages.insert(Route::item(LIKED), Arc::new(Page::List(PlaylistPage {
+        uri: LIKED.into(), tracks: vec![song(9)], ..Default::default()
+    })));
+    desk.toggle();
+    let start = desk.v.starting.as_ref().expect("nothing plays");
+    assert_eq!(start.track.uri, list[2].uri, "it began with the first liked song");
+    assert_eq!(start.position_ms, 61_000);
 
     // Songs added meanwhile wait for Soloist, and the list goes whole.
     let mut desk = fresh();
@@ -743,7 +757,7 @@ async fn likes_go_on_while_minimized() {
     assert!(desk.pending.is_some() && desk.saved(&a));
     // Whatever else arrives keeps its place for the window.
     desk.jobs.send(Event::Saved("first".into(), 0, true));
-    desk.jobs.send(Event::Changed(Ok(None)));
+    desk.jobs.send(Event::Changed(Ok(changes::Done::Saved)));
     desk.jobs.send(Event::Saved("second".into(), 0, true));
     desk.finish_edits();
     assert!(desk.pending.is_none() && desk.saved(&a));

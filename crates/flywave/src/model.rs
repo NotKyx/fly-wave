@@ -433,6 +433,11 @@ pub struct Extras {
     pub canvas: bool,
     pub reduce: bool,
     pub compact: bool,
+    /// Opened by the listener in a window where it is folded otherwise.
+    pub side_open: bool,
+    /// Widths the listener gave the sidebar and the lyrics or queue. 0: the usual.
+    pub side_w: f32,
+    pub pane_w: f32,
     /// Black and grays instead of petrol.
     pub dark: bool,
     /// Size of the interface: tens of percent above or below 100%.
@@ -549,9 +554,10 @@ impl Missing {
     pub fn due(&self, uri: &str, now: f64) -> bool {
         self.0.get(uri).is_none_or(|(_, at)| now >= *at)
     }
-    pub fn missed(&mut self, uri: String, now: f64) {
+    /// `soon`: it plays now, so the first wait is short.
+    pub fn missed(&mut self, uri: String, now: f64, soon: bool) {
         let (times, at) = self.0.entry(uri).or_default();
-        *at = now + 5. * 4f64.powi(*times);
+        *at = now + if soon && *times == 0 { 1. } else { 5. * 4f64.powi(*times) };
         *times = (*times + 1).min(3);
     }
     pub fn clear(&mut self) {
@@ -652,6 +658,8 @@ pub struct View {
     pub submenu_time: f64,
     pub right_targets: Vec<(Rect, menus::Menu)>,
     pub create_add_track: Option<Track>,
+    /// To ask whether to add a song that the playlist has already.
+    pub repeated: Option<menus::Menu>,
     pub sleep: Option<SleepTimer>,
     /// When the listener last chose another song here.
     pub chose_at: Option<std::time::Instant>,
@@ -1211,11 +1219,16 @@ mod tests {
         assert!(missing.due(uri, 0.));
         let mut now = 100.;
         for wait in [5., 20., 80., 320., 320.] {
-            missing.missed(uri.into(), now);
+            missing.missed(uri.into(), now, false);
             assert!(!missing.due(uri, now + wait - 1.) && missing.due(uri, now + wait), "{wait}");
             now += wait;
         }
         assert!(missing.due("spotify:track:b", 0.));
+        // The one that plays is asked for again at once, but only once.
+        missing.missed("now".into(), 0., true);
+        assert!(!missing.due("now", 0.5) && missing.due("now", 1.));
+        missing.missed("now".into(), 1., true);
+        assert!(!missing.due("now", 20.) && missing.due("now", 21.));
     }
     #[test]
     fn a_place_stays_at_its_item_through_widths() {
