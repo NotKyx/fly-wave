@@ -11,7 +11,7 @@
 ![Windows 10 y 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
 ![Estado: en pruebas](https://img.shields.io/badge/estado-en%20pruebas-f5a623)
 
-[**Descargar Fly Wave**](#descargar) · [Instalación](#instalación) · [Preguntas frecuentes](#preguntas-frecuentes) · [Reportar un problema](CONTRIBUTING.md)
+[**Descargar Fly Wave**](#descargar) · [Instalación](#instalación) · [Preguntas frecuentes](#preguntas-frecuentes) · [Reportar un problema](CONTRIBUTING.md) · [English](#english)
 
 <img src="docs/img/inicio.webp" width="880" alt="Inicio de Fly Wave, con mezclas, artistas, la biblioteca a la izquierda y los controles abajo">
 
@@ -169,6 +169,21 @@ No. Fly Wave solo reproduce, con tu propia cuenta Premium.
 
 En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly Labs. Se conecta a Spotify para la música y a GitHub para buscar versiones nuevas.
 </details>
+
+## English
+
+**Fly Wave is a free, lightweight Spotify player for Windows, written in Rust.** It draws its own window, with no browser inside, and includes Spotify's DJ.
+
+- **Less memory:** 143 MB while playing, against 667 MB for the official app on the same PC. [How we measured it](#tu-música-con-mucha-menos-memoria) (in Spanish).
+- **Your Spotify:** playlists, queue, synced lyrics, the DJ and Spotify Connect, without the official app installed.
+- **Your sound:** equalizer, Crossfade and a sleep timer that lowers the volume before stopping.
+- **In your language:** English, Spanish, German, Polish and Russian.
+
+It needs **Spotify Premium** and 64-bit **Windows 10 or 11**. On first run, a guide helps you set up Soloist, Spotify's official player, which makes the sound. It is still in testing, so you may find bugs.
+
+[**Download the installer**](https://github.com/NotKyx/fly-wave/releases/latest/download/FlyWave-Setup.exe) · [See it in action](https://flylabs.cl/en/fly-wave/)
+
+Fly Wave only plays music; it does not download it. It is free and its code is public to read, but it is not open source. It is not affiliated with Spotify AB.
 
 ## Cómo se hizo
 
