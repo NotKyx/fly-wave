@@ -17,7 +17,7 @@ const SEARCH_FILTERS: &[&str] = &[
 fn counted(key: &str, n: u64) -> String {
     tf(key, &[("count", &format_count(n))])
 }
-fn song_count(n: u64) -> String {
+pub fn song_count(n: u64) -> String {
     let key = if n == 1 {
         "{count} song"
     } else {
@@ -325,6 +325,8 @@ impl Desk {
             Page::Library(l) => self.library_page(ui, l),
             Page::List(l) => {
                 let liked = l.uri == LIKED || route.uri() == LIKED;
+                // Those of one artist, made here from Liked Songs.
+                let part = liked_by::artist_in(&l.uri).is_some();
                 let name = if liked {
                     tr("Liked Songs")
                 } else {
@@ -342,7 +344,7 @@ impl Desk {
                 }
                 self.hero(
                     ui,
-                    if liked {
+                    if liked || part {
                         tr("Collection")
                     } else {
                         tr("Playlist")
@@ -350,11 +352,11 @@ impl Desk {
                     name,
                     &meta,
                     &l.art,
-                    false,
+                    part,
                     false,
                     liked,
                 );
-                let mut sort = self.playlist_sort_for(&l.uri, liked);
+                let mut sort = self.playlist_sort_for(&l.uri, liked || part);
                 let mut order = self.v.sorted.order(&l.tracks, sort);
                 self.controls(
                     ui,
@@ -362,7 +364,7 @@ impl Desk {
                     &l.uri,
                     &l.tracks,
                     Some(&order),
-                    if liked {
+                    if liked || part {
                         None
                     } else {
                         Some(LibraryKind::Playlist)
@@ -370,7 +372,7 @@ impl Desk {
                     &l.art,
                     l.owner == "You",
                 );
-                let picked = self.playlist_sort_control(ui, &l.uri, liked, !l.tracks.is_empty());
+                let picked = self.playlist_sort_control(ui, &l.uri, liked || part, !l.tracks.is_empty());
                 if picked != sort {
                     sort = picked;
                     order = self.v.sorted.order(&l.tracks, sort);
@@ -459,6 +461,7 @@ impl Desk {
                     &a.art,
                     false,
                 );
+                self.liked_row(ui, a);
                 heading(ui, tr("Popular"));
                 self.tracks(ui, &a.name, &a.uri, &a.top_tracks, None, None, None);
                 self.shelf(ui, tr("Albums"), &a.albums, 0);
@@ -1692,7 +1695,7 @@ impl Desk {
         }
     }
 
-    fn quick(&mut self, ui: &mut Ui, a: Rect, c: &Card) {
+    pub fn quick(&mut self, ui: &mut Ui, a: Rect, c: &Card) {
         let menu = self.card_target(c);
         self.v.right_targets.push((a, menu));
         let (r, _) = hit(ui, ("quick", &c.uri), a, item_title(&c.uri, &c.title));

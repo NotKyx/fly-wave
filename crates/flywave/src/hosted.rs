@@ -757,7 +757,7 @@ impl Desk {
     /// Whether only the loaded list says which songs come next, because the
     /// listener sorted it here.
     pub fn needs_list(&self, uri: &str) -> bool {
-        (known_context(uri) || uri == LIKED)
+        (known_context(uri) || uri == LIKED || liked_by::artist_in(uri).is_some())
             && !self.pages.contains_key(&Route::item(uri))
             && self.own_context(uri, 0).is_none()
     }
@@ -938,7 +938,8 @@ impl Desk {
             };
             return self.exact_command(&s, true);
         }
-        if known_context(&a.context_uri) || a.context_uri == LIKED {
+        let part = liked_by::artist_in(&a.context_uri).is_some();
+        if known_context(&a.context_uri) || a.context_uri == LIKED || part {
             let one = tracks[index].clone();
             let next = tracks.get(index + 1).map(|t| t.uri.as_str());
             let all = self.page_songs(&a.context_uri).unwrap_or_default();

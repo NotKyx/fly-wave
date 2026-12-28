@@ -19,7 +19,8 @@ pub enum Menu {
     },
     Delete(String, String),
     /// A song that a playlist has already: its address, its name and the song.
-    Repeated(String, String, Box<Track>),
+    /// The playlist, its name, the songs to add and those that it has.
+    Repeated(String, String, Vec<Track>, Vec<String>),
     Logout,
     Clear,
     Song(Box<Track>, Option<(String, String)>),
@@ -66,7 +67,7 @@ impl Menu {
             Create => "create".into(),
             Edit { uri, folder, .. } => format!("edit:{uri}:{folder}"),
             Delete(u, _) => format!("delete:{u}"),
-            Repeated(u, _, t) => format!("repeated:{u}|{}", t.uri),
+            Repeated(u, _, songs, _) => format!("repeated:{u}|{}|{}", songs.len(), songs.first().map_or("", |t| &t.uri)),
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
             Clear => "clear".into(),
@@ -540,6 +541,10 @@ impl Desk {
                     tr("Open"),
                     Do::Open(Route::item(&u)),
                 ));
+                // Made here: there is nothing to share or to save.
+                if liked_by::artist_in(&u).is_some() {
+                    return list;
+                }
                 if let Some(i) = item {
                     list.push(Entry::new(
                         Icon::Pin,
@@ -930,7 +935,7 @@ impl Desk {
                             );
                         }
                         let valid = !name.trim().is_empty();
-                        if buttons(ui, a, if create { tr("Create") } else { tr("Save") }, &mut close)
+                        if buttons(ui, a, if create { tr("Create") } else { tr("Save") }, tr("Cancel"), &mut close)
                             && valid
                         {
                             selected = Some(Do::Change(if create {
@@ -958,14 +963,26 @@ impl Desk {
                                 },
                                 tr("Delete"),
                             ),
-                            Repeated(_, n, t) => (
-                                tr("Already in this playlist"),
-                                tf(
-                                    "“{song}” is already in “{name}”.",
-                                    &[("song", &ellipsize(&t.title, 44)), ("name", &ellipsize(n, 34))],
-                                ),
-                                tr("Add anyway"),
-                            ),
+                            Repeated(_, n, songs, there) => {
+                                let (name, fresh) = (ellipsize(n, 34), fresh(songs, there).len());
+                                let body = match (songs.as_slice(), fresh) {
+                                    ([t], _) => tf(
+                                        "“{song}” is already in “{name}”.",
+                                        &[("song", &ellipsize(&t.title, 44)), ("name", &name)],
+                                    ),
+                                    (_, 0) => tf("All of these songs are already in “{name}”.", &[("name", &name)]),
+                                    (all, fresh) => tf(
+                                        "“{name}” already has {count} of these {total} songs.",
+                                        &[
+                                            ("count", &(all.len() - fresh).to_string()),
+                                            ("total", &all.len().to_string()),
+                                            ("name", &name),
+                                        ],
+                                    ),
+                                };
+                                let ok = if fresh > 0 { tr("Add only the new ones") } else { tr("Add anyway") };
+                                (tr("Already in this playlist"), body, ok)
+                            }
                             _ => (
                                 tr("Clear audio cache?"),
                                 tr("Downloaded audio will be fetched again as needed.")
@@ -975,13 +992,26 @@ impl Desk {
                         };
                         heading(ui, label);
                         para(ui, &ellipsize(&body, 120));
-                        if buttons(ui, a, ok, &mut close) {
+                        // With some new ones the other way is to add them all.
+                        let every = match &m {
+                            Repeated(_, _, songs, there) if !fresh(songs, there).is_empty() => Some(tr("Add all")),
+                            _ => None,
+                        };
+                        let mut aside = false;
+                        let pressed = buttons(ui, a, ok, every.unwrap_or(tr("Cancel")), &mut aside);
+                        if let (Repeated(u, _, songs, _), true, Some(_)) = (&m, aside, every) {
+                            selected = Some(Do::Change(Change::Add(u.clone(), songs.clone(), None)));
+                        }
+                        close |= aside;
+                        if pressed {
                             match &m {
                                 Delete(u, _) => {
                                     selected = Some(Do::Change(Change::Delete(u.clone())))
                                 }
-                                Repeated(u, _, t) => {
-                                    selected = Some(Do::Change(Change::Add(u.clone(), (**t).clone(), None)))
+                                Repeated(u, _, songs, there) => {
+                                    let new = fresh(songs, there);
+                                    let add = if new.is_empty() { songs.clone() } else { new };
+                                    selected = Some(Do::Change(Change::Add(u.clone(), add, None)))
                                 }
                                 _ => self.clear_cache(),
                             }
@@ -1201,7 +1231,7 @@ impl Desk {
                             ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
                         }
                     } else {
-                        self.add_to_list(ctx, item.uri, item.name, track);
+                        self.add_to_list(ctx, item.uri, item.name, vec![track]);
                     }
                 }
                 PickAction::Create(track) => {
@@ -1705,18 +1735,17 @@ fn sign_out_dialog(
         })
 }
 
-fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
-    let w = (ui.ctx.measure(ok, 14., Weight::Semibold).x + 34.).max(114.);
+/// The songs that the playlist does not have yet.
+fn fresh(songs: &[Track], there: &[String]) -> Vec<Track> {
+    songs.iter().filter(|t| !there.contains(&t.uri)).cloned().collect()
+}
+
+/// `other`: what the button beside it says, and sets `aside`.
+fn buttons(ui: &mut Ui, a: Rect, ok: &str, other: &str, aside: &mut bool) -> bool {
+    let mut wide = |s: &str| (ui.ctx.measure(s, 14., Weight::Semibold).x + 34.).max(114.);
+    let (w, beside) = (wide(ok), wide(other));
     let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
-    if pill(
-        ui,
-        "cancel",
-        rect(b.left() - 126., b.top(), 114., 39.),
-        tr("Cancel"),
-        None,
-        false,
-    ) {
-        *close = true
-    }
+    let c = rect(b.left() - beside - 12., b.top(), beside, 39.);
+    *aside |= pill(ui, "cancel", c, other, None, false);
     pill(ui, "confirm", b, ok, None, true)
 }

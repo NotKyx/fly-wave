@@ -259,9 +259,9 @@ impl PlaylistPosition {
 
 /// Whether a playlist has a song. `None` when the answer left some songs out
 /// and it was not among the others.
-pub async fn playlist_has(api: &ApiClient, playlist_uri: &str, uri: &str) -> Result<Option<bool>, SpotifyError> {
+pub async fn playlist_has(api: &ApiClient, playlist_uri: &str, uris: &[String]) -> Result<Vec<String>, SpotifyError> {
     let list = SpClient::new(api.clone()).playlist_v2_json(playlist_uri).await?;
-    Ok(list_has(&list, uri))
+    Ok(uris.iter().filter(|uri| list_has(&list, uri) == Some(true)).cloned().collect())
 }
 
 fn list_has(list: &Value, uri: &str) -> Option<bool> {

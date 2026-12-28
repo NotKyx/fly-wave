@@ -503,7 +503,7 @@ async fn a_list_fills_in() {
     let id = open(&mut app);
     send(&mut app, Event::Preview(route.clone(), id, page(50, true)));
     step(&mut host, &mut app);
-    app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), song(0), None));
+    app.0.change(&mut host.ctx, changes::Change::Add(uri.into(), vec![song(0)], None));
     assert!(!app.0.loading.contains_key(&route));
     app.0.start("Para volar bajo", uri, &l.tracks, 3);
     app.0.finish_change(Ok(changes::Done::Saved));
@@ -1566,7 +1566,7 @@ async fn the_bell_shows_what_is_new() {
         date: ["2026-12-28", "2026-12-26", "2026-12-12", "2026-11-20", "2026"][n.min(4)].into(),
     }).collect();
     for (w, h, sharp) in [(1440, 860, false), (760, 540, true)] {
-        let (mut host, mut app, _) = stage(w, h, 1., &covers).await;
+        let (mut host, mut app, songs_list) = stage(w, h, 1., &covers).await;
         app.0.extra.sharp = sharp;
         app.0.pages.insert(Route::News, Arc::new(Page::News(releases.clone())));
         app.0.v.asked_at.insert(Route::News, Instant::now());
@@ -1615,6 +1615,76 @@ async fn the_bell_shows_what_is_new() {
         let first = bell + vec2(-60., 19. + 10. + 14. + 34. + 10. + 36.);
         assert!(!then(&mut app, &click(first), "album"));
         assert_eq!(app.0.route, Route::item("spotify:album:demo0"));
+        // The liked songs of an artist: a row on the page, which opens the list.
+        let by = |n: usize| Track { artists: song(0).artists, ..song(n) };
+        app.0.pages.insert(Route::item(LIKED), Arc::new(Page::List(PlaylistPage {
+            uri: LIKED.into(), title: "Liked Songs".into(), tracks: vec![by(0), song(1), by(2), by(3)], ..Default::default()
+        })));
+        let artist = song(0).artists[0].clone();
+        app.0.pages.insert(Route::item(&artist.uri), Arc::new(Page::Artist(ArtistPage {
+            uri: artist.uri.clone(), name: artist.name, art: art(0), verified: true, monthly_listeners: 48_210, followers: 9_120,
+            top_tracks: (0..5).map(by).collect(), ..Default::default()
+        })));
+        app.0.go(Route::item(&artist.uri));
+        assert!(!then(&mut app, &[E::PointerMoved(vec2(2., 300.))], "artista"));
+        let list = Route::item("spotify:collection:artist:demo0");
+        app.0.go(list.clone());
+        assert!(!then(&mut app, &[], "artista-lista"));
+        let songs = |app: &Show| match app.0.pages.get(&list).map(AsRef::as_ref) {
+            Some(Page::List(l)) => l.tracks.iter().map(|t| t.uri.clone()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(songs(&app), ["spotify:track:demo0", "spotify:track:demo2", "spotify:track:demo3"]);
+        // It follows Liked Songs.
+        app.0.pages.insert(Route::item(LIKED), Arc::new(Page::List(PlaylistPage {
+            uri: LIKED.into(), tracks: vec![song(1), by(3)], ..Default::default()
+        })));
+        assert!(!then(&mut app, &[], "artista-menos"));
+        assert_eq!(songs(&app), ["spotify:track:demo3"]);
+        if w > 1000 {
+            // Three songs are chosen and carried to a playlist that has one.
+            let own = ["spotify:playlist:demolib0", "spotify:playlist:demolib1"];
+            let mut lib = library();
+            lib.items.iter_mut().filter(|i| own.contains(&i.uri.as_str())).for_each(|i| i.subtitle = "You".into());
+            app.0.pages.insert(Route::library(), Arc::new(Page::Library(lib)));
+            for (uri, has) in [(own[0], 1), (own[1], 9)] {
+                app.0.pages.insert(Route::item(uri), Arc::new(Page::List(PlaylistPage {
+                    uri: uri.into(), title: "Mía".into(), owner: "You".into(), tracks: vec![song(has)], ..Default::default()
+                })));
+            }
+            app.0.go(songs_list.clone());
+            then(&mut app, &[], "elegir-antes");
+            let find = |app: &Show, uri: &str| app.0.v.right_targets.iter().rev().find_map(|(r, m)| match m {
+                menus::Menu::Song(t, _) if t.uri == uri => Some(r.center()),
+                menus::Menu::Library(i) if i.uri == uri => Some(r.center()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("{uri} is not on screen"));
+            let row = |app: &Show, n: usize| find(app, &song(n).uri);
+            let keys = |ctrl, shift| E::Modifiers(rust_glass::input::Modifiers { ctrl, command: ctrl, shift, ..Default::default() });
+            let press = |at: Vec2, k: E| [k, E::PointerMoved(at), E::PointerDown, E::PointerUp, keys(false, false)];
+            // Not the first one: it plays, so the bar below has it too.
+            let (first, last) = (row(&app, 1), row(&app, 3));
+            let before = app.0.v.chose_at;
+            then(&mut app, &press(first, keys(true, false)), "elegir-una");
+            then(&mut app, &press(last, keys(false, true)), "elegir-tres");
+            assert_eq!(app.0.v.chose_at, before, "choosing does not play");
+            let target = find(&app, own[0]);
+            then(&mut app, &[E::PointerMoved(last), E::PointerDown, E::PointerMoved(last + vec2(-20., 0.)), E::PointerMoved(target)], "llevar");
+            then(&mut app, &[E::PointerUp], "soltar");
+            assert!(matches!(&app.0.v.menu, Some(menus::Menu::Repeated(u, _, all, there))
+                if u == own[0] && all.len() == 3 && *there == [song(1).uri]), "it asks first");
+            assert!(app.0.v.picked.is_empty() && app.0.v.chose_at == before);
+            // Escape leaves it as it was.
+            then(&mut app, &[E::Key(Key::Escape)], "soltar-escape");
+            assert!(app.0.v.menu.is_none() && app.0.pending.is_none());
+            // One that is not chosen goes alone, and nothing has to be asked.
+            let (one, target) = (row(&app, 2), find(&app, own[1]));
+            then(&mut app, &[E::PointerMoved(one), E::PointerDown, E::PointerMoved(one + vec2(-20., 0.)), E::PointerMoved(target), E::PointerUp], "soltar-una");
+            assert!(app.0.v.menu.is_none());
+            // Let go on a page it only returns.
+            then(&mut app, &[E::PointerMoved(one), E::PointerDown, E::PointerMoved(one + vec2(-20., 60.)), E::PointerUp], "soltar-nada");
+            assert!(app.0.v.menu.is_none() && app.0.v.chose_at == before);
+        }
         // Loading says so without motion too, and a long message fits.
         app.0.go(Route::item("spotify:album:none"));
         app.0.v.loading_since = Some(0.);

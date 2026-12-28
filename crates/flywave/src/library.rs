@@ -308,7 +308,7 @@ impl Desk {
             .filter(|_| found.is_none())
             .filter(|_| stays_mixed(self.playlist_sort_for(u, false), ts, &self.extra.blocked_artists));
         let step = if seams.is_some() { 60. + SEAM } else { 60. };
-        let liked_page = u == LIKED || u == LIKED_SONGS_URI;
+        let liked_page = u == LIKED || u == LIKED_SONGS_URI || liked_by::artist_in(u).is_some();
         let added = liked_page && w > 820.;
         const DATE_W: f32 = 150.;
         let date_x = w - 164. - 12. - DATE_W;
@@ -400,6 +400,8 @@ impl Desk {
             let plays = |&i: &usize| song(i).is_some_and(|t| self.current(&t.uri)) && self.plays_at(u, ts, order, i);
             self.v.song_top = (0..n).find(plays).map(|i| area.top() + step * i as f32 + heads(i));
         }
+        let list = ui.make_id(("track-list", limit, u));
+        let song = |i: usize| ts.get(order.map_or(Some(i), |o| o.get(i).copied())?);
         for at in first..last {
             // Its place in the whole list, which is what plays.
             let i = found.as_ref().map_or(at, |found| found[at]);
@@ -441,9 +443,15 @@ impl Desk {
                 wing(13.),
                 Color::white(0.075 * hover).lerp(selection(0.115), active),
             );
+            self.carry(ui, list, i, b, song);
+            let chosen = self.v.picked.has(list, i, &t.uri);
             let index = sub(b, 0., 0., 39., 58.);
             let vis = hover.max(active).clamp(0., 1.);
-            if vis > 0.01 {
+            if chosen {
+                ui.painter().fill(b, wing(13.), accent_color().fade(0.17));
+                ui.painter().stroke(b, wing(13.), 1., accent_color().fade(0.4));
+                ui.painter().icon(index.center(), 18., Icon::Check, accent_color());
+            } else if vis > 0.01 {
                 ui.painter().icon(
                     index.center(),
                     18.,
@@ -455,7 +463,7 @@ impl Desk {
                     ACCENT.fade(vis),
                 );
             }
-            if vis < 0.99 {
+            if vis < 0.99 && !chosen {
                 center(
                     ui,
                     index,
@@ -595,7 +603,13 @@ impl Desk {
             if dots_clicked || (r.secondary_clicked && !artist_menu) {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
             }
-            if r.clicked() {
+            if r.clicked() && ui.ctx.dragged_id().is_none() {
+                let place = |at: usize| found.as_ref().map_or(at, |found| found[at]);
+                let shown: Vec<(usize, &str)> =
+                    (0..rows).filter_map(|at| song(place(at)).map(|t| (place(at), t.uri.as_str()))).collect();
+                if self.pick(ui.ctx, list, i, &shown) {
+                    continue;
+                }
                 if let Route::Search(q) = &self.route {
                     let q = q.clone();
                     self.extra.remember(&q);

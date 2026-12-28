@@ -734,6 +734,8 @@ pub struct View {
     pub bell: Rect,
     pub news_open: bool,
     pub news_tab: usize,
+    pub liked_by: liked_by::Seen,
+    pub picked: picking::Picked,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,
     pub history_loading: bool,

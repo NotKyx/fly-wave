@@ -1,5 +1,6 @@
 use super::*;
 use menus::Menu;
+use rust_glass::widgets::scroll::{scroll_offset, set_scroll_offset};
 
 /// Narrower windows show the sidebar folded, unless the listener opens it.
 const ROOMY: f32 = 1010.;
@@ -124,6 +125,8 @@ impl Desk {
                 self.dj_escape(ctx);
             } else if self.v.news_open {
                 self.v.news_open = false
+            } else if !self.v.picked.is_empty() {
+                self.v.picked.clear()
             } else if self.v.search_history_open {
                 self.v.search_history_open = false;
                 self.v.editing = false;
@@ -212,6 +215,7 @@ impl Desk {
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         self.v.right_targets.clear();
         self.v.right_covers.clear();
+        self.picking_frame(ctx);
         if self.guide(ctx, g) {
             return;
         }
@@ -522,6 +526,7 @@ impl Desk {
                 self.bar(ui, bar);
                 ui.opacity = opacity;
             });
+        self.draw_carried(ctx);
         self.player_more(ctx);
         self.dj_panel(ctx);
         self.menu(ctx);
@@ -1027,8 +1032,18 @@ impl Desk {
         }
         if let Some(p) = self.pages.get(&Route::library()).cloned() {
             if let Page::Library(lib) = p.as_ref() {
-                ui.in_rect("playlists", rect(x, y + 50., w, b.top() - y - 54.), |ui| {
-                    ScrollArea::new().bar_inset(-8.).fade(7., 20.).show(ui, |ui| {
+                let saved = rect(x, y + 50., w, b.top() - y - 54.);
+                let mut dropped = None;
+                ui.in_rect("playlists", saved, |ui| {
+                    // A playlist further down is reached without letting go.
+                    let held = ui.ctx.input.pointer.filter(|_| ui.ctx.drag_over::<picking::Songs>(saved));
+                    let speed = held.map_or(0., |at| picking::edge_speed(saved, at.y));
+                    if speed != 0. {
+                        let now = scroll_offset(ui, "saved");
+                        set_scroll_offset(ui, "saved", vec2(0., (now.y + speed * ui.ctx.dt).max(0.)));
+                        ui.ctx.request_repaint();
+                    }
+                    ScrollArea::new().id("saved").bar_inset(-8.).fade(7., 20.).show(ui, |ui| {
                         ui.spacing = 2.;
                         for item in lib
                             .items
@@ -1075,6 +1090,9 @@ impl Desk {
                                     muted_color().lerp(text_color(), on),
                                 )
                             }
+                            if let Some(songs) = self.drop_target(ui, b, item) {
+                                dropped = Some((item.uri.clone(), item.name.clone(), songs));
+                            }
                             if r.clicked() {
                                 let route = if item.kind == LibraryKind::YourEpisodes {
                                     Some(Route::item(&format!(
@@ -1095,7 +1113,11 @@ impl Desk {
                             }
                         }
                     })
-                })
+                });
+                if let Some((uri, name, songs)) = dropped {
+                    self.v.picked.clear();
+                    self.add_to_list(ui.ctx, uri, name, songs.0.to_vec());
+                }
             }
         }
     }

@@ -12,9 +12,9 @@ pub enum Change {
     Edit(String, String, String),
     Public(String, bool),
     Delete(String),
-    /// With the name of the playlist, a song that it has already is not added
+    /// With the name of the playlist, songs that it has already are not added
     /// again without asking.
-    Add(String, Track, Option<String>),
+    Add(String, Vec<Track>, Option<String>),
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
@@ -25,8 +25,8 @@ use Change::*;
 pub enum Done {
     Saved,
     Created(String),
-    /// Not done: the playlist has the song already.
-    Repeated,
+    /// Not done: the playlist has these of them already.
+    Repeated(Vec<String>),
 }
 pub struct Undo {
     pages: Pages,
@@ -36,8 +36,8 @@ pub struct Undo {
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
-    /// What to ask if the playlist turns out to have the song.
-    repeat: Option<Menu>,
+    /// The playlist and the songs, to ask if it turns out to have some.
+    repeat: Option<(String, String, Vec<Track>)>,
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -110,15 +110,21 @@ impl Change {
             Public(u, on) => actions::set_playlist_public(a, user, &u, on).await?,
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
-            Add(u, t, ask) => {
-                // Without an answer it is added, as it was asked for.
+            Add(u, songs, ask) => {
+                let songs: Vec<String> = songs.into_iter().map(|t| t.uri).collect();
+                // Without an answer they are added, as it was asked for.
                 if ask.is_some() {
-                    let has = actions::playlist_has(a, &u, &t.uri);
-                    if let Ok(Ok(Some(true))) = tokio::time::timeout(Duration::from_secs(5), has).await {
-                        return Ok(Done::Repeated);
+                    let has = actions::playlist_has(a, &u, &songs);
+                    if let Ok(Ok(there)) = tokio::time::timeout(Duration::from_secs(5), has).await {
+                        if !there.is_empty() {
+                            return Ok(Done::Repeated(there));
+                        }
                     }
                 }
-                actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?
+                // Spotify takes a hundred at a time.
+                for part in songs.chunks(100) {
+                    actions::add_to_playlist(a, &u, part, Position::Bottom, None).await?
+                }
             }
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
@@ -206,9 +212,9 @@ impl Change {
                         l.title = n.clone();
                         l.description = d.clone()
                     }
-                    Add(_, t, _) => {
-                        l.tracks.push(t.clone());
-                        l.uids.push(String::new())
+                    Add(_, songs, _) => {
+                        l.tracks.extend(songs.iter().cloned());
+                        l.uids.extend(songs.iter().map(|_| String::new()))
                     }
                     Remove(_, id) | Move(_, id, _)
                         if !id.is_empty() && l.uids.len() == l.tracks.len() =>
@@ -258,15 +264,19 @@ async fn a_change_without_an_answer_ends() {
 }
 
 impl Desk {
-    /// Adds a song to a playlist, or asks first if it is there already.
-    pub fn add_to_list(&mut self, ctx: &mut Context, uri: String, name: String, t: Track) {
-        let known = self.pages.get(&Route::item(&uri)).is_some_and(|p| {
-            matches!(p.as_ref(), Page::List(l) if l.tracks.iter().any(|x| x.uri == t.uri))
-        });
-        if known && self.pending.is_none() {
-            self.popup(ctx, Menu::Repeated(uri, name, Box::new(t)))
+    /// Adds songs to a playlist, or asks first if some are there already.
+    pub fn add_to_list(&mut self, ctx: &mut Context, uri: String, name: String, songs: Vec<Track>) {
+        let there: Vec<String> = match self.pages.get(&Route::item(&uri)).map(AsRef::as_ref) {
+            Some(Page::List(l)) => {
+                let has: HashSet<&str> = l.tracks.iter().map(|t| t.uri.as_str()).collect();
+                songs.iter().filter(|t| has.contains(t.uri.as_str())).map(|t| t.uri.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
+        if !there.is_empty() && self.pending.is_none() {
+            self.popup(ctx, Menu::Repeated(uri, name, songs, there))
         } else {
-            self.change(ctx, Add(uri, t, Some(name)))
+            self.change(ctx, Add(uri, songs, Some(name)))
         }
     }
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
@@ -280,7 +290,7 @@ impl Desk {
             return false;
         }
         let repeat = match &c {
-            Add(u, t, Some(name)) => Some(Menu::Repeated(u.clone(), name.clone(), Box::new(t.clone()))),
+            Add(u, songs, Some(name)) => Some((u.clone(), name.clone(), songs.clone())),
             _ => None,
         };
         let mut keys = c.keys();
@@ -364,9 +374,9 @@ impl Desk {
                 }
                 Some((Icon::Warning, msg))
             }
-            Ok(Done::Repeated) => {
+            Ok(Done::Repeated(there)) => {
                 self.pages.extend(undo.pages);
-                self.v.repeated = undo.repeat;
+                self.v.repeated = undo.repeat.map(|(u, name, songs)| Menu::Repeated(u, name, songs, there));
                 // Nothing changed there.
                 undo.keys.retain(|k| undo.cut.contains(k));
                 None
@@ -396,7 +406,7 @@ impl Desk {
             }
         }
         if let Some((u, track)) = add_after {
-            self.begin_change(Change::Add(u, track, None));
+            self.begin_change(Change::Add(u, vec![track], None));
         }
         said
     }

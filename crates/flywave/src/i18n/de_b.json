@@ -435,5 +435,10 @@
   "Nothing new yet": "Noch nichts Neues",
   "Follow artists to see their new music here.": "Folge Künstlern, um hier ihre neue Musik zu sehen.",
   "Couldn’t load what’s new": "Neuigkeiten konnten nicht geladen werden",
-  "today": "heute"
+  "today": "heute",
+  "Liked songs by {artist}": "Gefällt mir: {artist}",
+  "All of these songs are already in “{name}”.": "Alle diese Songs sind schon in „{name}“.",
+  "“{name}” already has {count} of these {total} songs.": "In „{name}“ gibt es schon {count} von diesen {total} Songs.",
+  "Add only the new ones": "Nur neue hinzufügen",
+  "Add all": "Alle hinzufügen"
 }

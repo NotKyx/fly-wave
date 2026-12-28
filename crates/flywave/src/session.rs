@@ -345,7 +345,7 @@ impl Desk {
             })
     }
     pub fn playlist_order(&self, l: &PlaylistPage) -> Vec<usize> {
-        let liked = l.uri == LIKED;
+        let liked = l.uri == LIKED || liked_by::artist_in(&l.uri).is_some();
         playlist_sort_order(&l.tracks, self.playlist_sort_for(&l.uri, liked))
     }
     pub fn playlist_tracks_ordered(&self, l: &PlaylistPage) -> Vec<Track> {
@@ -701,6 +701,9 @@ impl Desk {
             self.reload(Route::Profile);
             return;
         }
+        if liked_by::artist_in(r.uri()).is_some() {
+            return self.load_liked_by(r);
+        }
         self.serial += 1;
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
@@ -810,6 +813,7 @@ impl Desk {
         self.v.menu = None;
         self.v.search_history_open = false;
         self.v.news_open = false;
+        self.v.picked.clear();
         self.v.editing = false;
         self.v.expanded = false;
         self.v.video = 0;
@@ -2334,6 +2338,7 @@ impl Desk {
         }
         self.art.trim(ctx);
         self.sync_canvas(ctx);
+        self.follow_likes();
         self.resolve(ctx);
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;

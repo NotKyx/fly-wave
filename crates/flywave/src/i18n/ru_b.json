@@ -435,5 +435,10 @@
   "Nothing new yet": "Пока ничего нового",
   "Follow artists to see their new music here.": "Подпишитесь на исполнителей, чтобы видеть здесь их новую музыку.",
   "Couldn’t load what’s new": "Не удалось загрузить новинки",
-  "today": "сегодня"
+  "today": "сегодня",
+  "Liked songs by {artist}": "Мне нравится: {artist}",
+  "All of these songs are already in “{name}”.": "Все эти треки уже есть в «{name}».",
+  "“{name}” already has {count} of these {total} songs.": "Уже есть в «{name}»: {count} из {total}.",
+  "Add only the new ones": "Добавить только новые",
+  "Add all": "Добавить все"
 }
