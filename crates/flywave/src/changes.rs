@@ -241,6 +241,22 @@ impl Change {
         }
     }
 }
+/// Another change has to wait for this one, so it can't wait forever.
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// What came of it, unless it failed or took too long.
+async fn in_time<T, E>(limit: Duration, work: impl std::future::Future<Output = Result<T, E>>) -> Option<T> {
+    tokio::time::timeout(limit, work).await.ok()?.ok()
+}
+
+#[tokio::test]
+async fn a_change_without_an_answer_ends() {
+    let limit = Duration::from_millis(20);
+    assert_eq!(in_time(limit, std::future::pending::<Result<u8, ()>>()).await, None);
+    assert_eq!(in_time(limit, async { Err::<u8, _>(()) }).await, None);
+    assert_eq!(in_time(limit, async { Ok::<_, ()>(7) }).await, Some(7));
+}
+
 impl Desk {
     /// Adds a song to a playlist, or asks first if it is there already.
     pub fn add_to_list(&mut self, ctx: &mut Context, uri: String, name: String, t: Track) {
@@ -321,10 +337,9 @@ impl Desk {
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
-            let result = c
-                .apply(&j)
+            let result = in_time(LIMIT, c.apply(&j))
                 .await
-                .map_err(|_| tr("Couldn’t save changes. Refreshing from Spotify."));
+                .ok_or_else(|| tr("Couldn’t save changes. Refreshing from Spotify."));
             j.send(Event::Changed(result));
         });
         true

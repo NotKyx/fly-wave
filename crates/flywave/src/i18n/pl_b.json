@@ -429,5 +429,11 @@
   "Spotify has nothing to add to this playlist.": "Spotify nie ma nic do dodania do tej playlisty.",
   "Couldn't get songs for Smart Shuffle.": "Nie udało się pobrać utworów dla Smart Shuffle.",
   "Smart Shuffle": "Smart Shuffle",
-  "Smart Shuffle adds songs you may like.": "Smart Shuffle dodaje utwory, które mogą Ci się spodobać."
+  "Smart Shuffle adds songs you may like.": "Smart Shuffle dodaje utwory, które mogą Ci się spodobać.",
+  "What’s new": "Nowości",
+  "Your artists": "Twoi wykonawcy",
+  "Nothing new yet": "Na razie nic nowego",
+  "Follow artists to see their new music here.": "Obserwuj wykonawców, aby zobaczyć tu ich nową muzykę.",
+  "Couldn’t load what’s new": "Nie udało się wczytać nowości",
+  "today": "dzisiaj"
 }

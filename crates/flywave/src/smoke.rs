@@ -17,6 +17,8 @@ fn login_screens() {
     css::apply_to_context(&mut host.ctx, ACCENT);
     let mut app = FlyWave {
         window: None,
+        #[cfg(windows)]
+        title: String::new(),
         auth: Auth::Start("Connect your Spotify account to get started."),
         rx: mpsc::channel().1,
         task: None,

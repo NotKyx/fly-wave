@@ -1549,3 +1549,84 @@ async fn smart_shuffle_comes_and_goes() {
     assert_eq!(coming(&desk), [9, 8, 1].map(|n| song(n).uri));
     assert_eq!(desk.v.queued.iter().map(|t| t.uri.clone()).collect::<Vec<_>>(), [9, 8].map(|n| song(n).uri));
 }
+
+/// The bell opens and closes in every way it should, and an album opens from it.
+/// Writes pictures to FLYWAVE_SETUP_SHOTS, if there is one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA"]
+async fn the_bell_shows_what_is_new() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let releases: Vec<_> = (0..SONGS.len()).map(|n| Release {
+        card: Card { kind: EntityKind::Album, uri: format!("spotify:album:demo{n}"),
+            ..card(EntityKind::Album, "", SONGS[n].2, SONGS[n].1, SONGS[n].4) },
+        kind: ["Single", "Album", "EP"][n % 3].into(),
+        date: ["2026-12-28", "2026-12-26", "2026-12-12", "2026-11-20", "2026"][n.min(4)].into(),
+    }).collect();
+    for (w, h, sharp) in [(1440, 860, false), (760, 540, true)] {
+        let (mut host, mut app, _) = stage(w, h, 1., &covers).await;
+        app.0.extra.sharp = sharp;
+        app.0.pages.insert(Route::News, Arc::new(Page::News(releases.clone())));
+        app.0.v.asked_at.insert(Route::News, Instant::now());
+        let mut then = |app: &mut Show, events: &[E], name: &str| {
+            for e in events {
+                host.step(app, 0.05, std::slice::from_ref(e));
+            }
+            for _ in 0..30 {
+                host.step(app, 0.05, &[]);
+            }
+            if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+                image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                    .save(PathBuf::from(dir).join(format!("campana-{w}-{name}.png"))).unwrap();
+            }
+            app.0.v.news_open
+        };
+        let click = |at: Vec2| [E::PointerMoved(at), E::PointerDown, E::PointerUp];
+        assert!(!then(&mut app, &[E::Focus(true)], "cerrada"));
+        let bell = app.0.v.bell.center();
+        assert!(then(&mut app, &click(bell), "artistas"));
+        assert!(!then(&mut app, &click(bell), "otra-vez"), "the bell closes it");
+        assert!(then(&mut app, &click(bell), "artistas"));
+        assert!(!then(&mut app, &[E::Key(Key::Escape)], "escape"));
+        assert!(then(&mut app, &click(bell), "artistas"));
+        assert!(!then(&mut app, &click(vec2(300., 300.)), "fuera"), "a click elsewhere closes it");
+        app.0.go(Route::home());
+        app.0.v.news_tab = 1;
+        assert!(then(&mut app, &click(bell), "fly-wave"));
+        let inside = bell + vec2(-60., 200.);
+        assert!(then(&mut app, &[E::PointerMoved(inside), E::Scroll(vec2(0., -900.))], "fly-wave-final"));
+        app.0.v.news_tab = 0;
+        let page = app.0.pages.insert(Route::News, Arc::new(Page::News(Vec::new())));
+        assert!(then(&mut app, &[], "vacia"));
+        app.0.pages.remove(&Route::News);
+        app.0.errors.insert(Route::News, friendly(""));
+        assert!(then(&mut app, &[], "error"));
+        app.0.errors.clear();
+        app.0.pages.insert(Route::News, page.unwrap());
+        let album = AlbumPage {
+            uri: "spotify:album:demo0".into(), title: SONGS[0].2.into(), art: art(0),
+            artists: song(0).artists, artist_names: SONGS[0].1.into(), tracks: (0..4).map(song).collect(),
+            total_ms: 720_000, year: "2026".into(), released: "2026-05-04".into(), ..Default::default()
+        };
+        app.0.pages.insert(Route::item(&album.uri), Arc::new(Page::Album(album)));
+        // The first row is right below the tabs.
+        let first = bell + vec2(-60., 19. + 10. + 14. + 34. + 10. + 36.);
+        assert!(!then(&mut app, &click(first), "album"));
+        assert_eq!(app.0.route, Route::item("spotify:album:demo0"));
+        // Loading says so without motion too, and a long message fits.
+        app.0.go(Route::item("spotify:album:none"));
+        app.0.v.loading_since = Some(0.);
+        host.ctx.theme.reduce_motion = true;
+        let why = friendly("http status 403");
+        host.ctx.toast(Some(Icon::Warning), why);
+        for _ in 0..20 {
+            host.step(&mut app, 0.05, &[]);
+        }
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                .save(PathBuf::from(dir).join(format!("campana-{w}-aviso.png"))).unwrap();
+        }
+    }
+}

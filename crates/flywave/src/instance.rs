@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-pub use imp::close_running;
+pub use imp::{close_running, mark};
 #[cfg(windows)]
 pub use imp::process_path;
 pub use imp::Guard;
@@ -43,7 +43,7 @@ mod imp {
         path::{Path, PathBuf},
     };
     use windows::{
-        core::{BOOL, HSTRING, PWSTR},
+        core::{w, BOOL, HSTRING, PCWSTR, PWSTR},
         Win32::{
             Foundation::{
                 CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
@@ -56,12 +56,32 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-                SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
+                BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetPropW,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+                RemovePropW, SetForegroundWindow, SetPropW, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
             },
         },
     };
+
+    /// Set on the player's window, whose name is that of the song.
+    const MARK: PCWSTR = w!("FlyLabs.Player");
+
+    /// Lets other copies and the installer find this window, or no longer.
+    pub fn mark(window: &rust_glass::winit::window::Window, on: bool) {
+        use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(RawWindowHandle::Win32(raw)) = window.window_handle().map(|h| h.as_raw()) else {
+            return;
+        };
+        let hwnd = HWND(raw.hwnd.get() as _);
+        // SAFETY: the window is alive, and the value is only a number to find.
+        unsafe {
+            if on {
+                let _ = SetPropW(hwnd, MARK, Some(HANDLE(1 as _)));
+            } else {
+                let _ = RemovePropW(hwnd, MARK);
+            }
+        }
+    }
 
     const MUTEX: &str = "Local\\FlyLabs.Player.v1";
 
@@ -110,25 +130,30 @@ mod imp {
         let (mut title, mut class) = ([0u16; 64], [0u16; 64]);
         let long = GetWindowTextW(hwnd, &mut title);
         let wide = GetClassNameW(hwnd, &mut class);
-        if is_player(&read(title, long), &read(class, wide)) && !search.found.contains(&hwnd) {
+        let marked = !GetPropW(hwnd, MARK).is_invalid();
+        if is_player(marked, &read(title, long), &read(class, wide)) && !search.found.contains(&hwnd) {
             search.found.push(hwnd);
         }
         BOOL(1)
     }
 
-    /// The name alone is not enough: a folder called like the app shows it too,
-    /// and closing that by force would take the whole desktop with it. Every
-    /// version so far has winit's own class.
-    fn is_player(title: &str, class: &str) -> bool {
-        title == "Fly Wave" && class == "Window Class"
+    /// Versions up to 0.4.1 have no mark, only their name. That alone is not
+    /// enough: a folder called like the app shows it too, and closing that by
+    /// force would take the whole desktop with it. Every version so far has
+    /// winit's own class.
+    fn is_player(marked: bool, title: &str, class: &str) -> bool {
+        (marked || title == "Fly Wave") && class == "Window Class"
     }
 
     #[test]
     fn a_folder_with_the_same_name_is_not_the_player() {
-        assert!(is_player("Fly Wave", "Window Class"));
-        assert!(!is_player("Fly Wave", "CabinetWClass"));
-        assert!(!is_player("Fly Wave - notas", "Window Class"));
-        assert!(!is_player("", ""));
+        assert!(is_player(false, "Fly Wave", "Window Class"));
+        assert!(!is_player(false, "Fly Wave", "CabinetWClass"));
+        assert!(!is_player(false, "Fly Wave - notas", "Window Class"));
+        assert!(!is_player(false, "", ""));
+        // While a song plays, the window has its name.
+        assert!(is_player(true, "Lirio - Marea", "Window Class"));
+        assert!(!is_player(true, "Lirio - Marea", "CabinetWClass"));
     }
 
     fn player_windows(visible: bool) -> Vec<HWND> {

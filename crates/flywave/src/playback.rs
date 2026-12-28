@@ -842,11 +842,7 @@ impl Desk {
                 return;
             }
             let t = &entry.item.track;
-            let hovered = ui
-                .ctx
-                .input
-                .pointer
-                .is_some_and(|p| b.contains(p) && ui.clip.contains(p));
+            let hovered = ui.pointer_over(b);
             let h = ui
                 .ctx
                 .animate_bool(ui.make_id((id, &entry.key, "hover")), hovered, Tuning::SNAP);
@@ -903,7 +899,7 @@ impl Desk {
                     let a = rect(r.rect.right() - 36., r.rect.bottom() - 38., 32., 32.);
                     let key = ("queue-remove", &entry.key);
                     let id = ui.make_id(key);
-                    let over = ui.ctx.input.pointer.is_some_and(|p| r.rect.contains(p) && ui.clip.contains(p));
+                    let over = ui.pointer_over(r.rect);
                     let shown = over || ui.ctx.shows_focus(id);
                     let t = ui.ctx.animate_bool(id.with("shown"), shown, Tuning::SNAP);
                     let opacity = ui.opacity;

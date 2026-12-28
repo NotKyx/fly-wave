@@ -429,12 +429,7 @@ impl Desk {
                 .push((b, Menu::track(t.clone(), source.clone())));
             let (r, _) = hit(ui, id, b, &t.title);
             let on = self.current(&t.uri) && self.plays_at(u, ts, order, i);
-            let inside = r.hovered
-                || ui
-                    .ctx
-                    .input
-                    .pointer
-                    .is_some_and(|p| b.contains(p) && ui.clip.contains(p));
+            let inside = r.hovered || ui.pointer_over(b);
             let hover = ui
                 .ctx
                 .animate_bool(id.with("row-hover"), inside, Tuning::new(0.26, 1.0));

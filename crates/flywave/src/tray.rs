@@ -733,9 +733,10 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use windows::{
-        core::PCWSTR,
+        core::{w, PCSTR, PCWSTR},
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+            System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
             UI::{
                 Shell::{
                     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW,
@@ -745,7 +746,7 @@ mod imp {
                 WindowsAndMessaging::{
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, LoadIconW,
                     PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
-                    SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
+                    SetMenuDefaultItem, SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
                     TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_GETICON,
                     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
                     WM_TIMER,
@@ -876,11 +877,39 @@ mod imp {
         let _ = unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())) };
     }
 
+    /// Menus turn dark with Windows, as those of other apps. There is no
+    /// documented way for a menu; Explorer and browsers use this one, which is
+    /// there since Windows 10 1809.
+    fn follow_windows_colors() {
+        let build = windows_registry::LOCAL_MACHINE
+            .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+            .and_then(|key| key.get_string("CurrentBuildNumber"));
+        if !build.is_ok_and(|b| b.parse::<u32>().is_ok_and(|b| b >= 17_763)) {
+            return;
+        }
+        // SAFETY: from that build on, 135 takes a number (1: as Windows says)
+        // and 136 takes nothing; neither gives back anything to free.
+        unsafe {
+            let Ok(theme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+                return;
+            };
+            if let Some(allow) = GetProcAddress(theme, PCSTR(135 as _)) {
+                let allow: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(allow);
+                allow(1);
+            }
+            if let Some(flush) = GetProcAddress(theme, PCSTR(136 as _)) {
+                let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+                flush();
+            }
+        }
+    }
+
     fn popup(raw: isize) {
         let w = hwnd(raw);
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
+        follow_windows_colors();
         let visible = shown();
         menu_item(
             menu,
@@ -901,10 +930,12 @@ mod imp {
                 tr("Play")
             },
         );
-        menu_item(menu, 3, tr("Next track"));
-        menu_item(menu, 4, tr("Previous track"));
+        menu_item(menu, 3, tr("Next"));
+        menu_item(menu, 4, tr("Previous"));
         menu_separator(menu);
         menu_item(menu, 5, tr("Quit Fly Wave"));
+        // In bold: what a click on the icon does.
+        let _ = unsafe { SetMenuDefaultItem(menu, 1, 0) };
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
         unsafe {

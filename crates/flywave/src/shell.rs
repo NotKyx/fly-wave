@@ -122,6 +122,8 @@ impl Desk {
                 ctx.set_popup(Id::new("player-more"), false)
             } else if self.dj.open {
                 self.dj_escape(ctx);
+            } else if self.v.news_open {
+                self.v.news_open = false
             } else if self.v.search_history_open {
                 self.v.search_history_open = false;
                 self.v.editing = false;
@@ -209,6 +211,7 @@ impl Desk {
     }
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         self.v.right_targets.clear();
+        self.v.right_covers.clear();
         if self.guide(ctx, g) {
             return;
         }
@@ -220,6 +223,7 @@ impl Desk {
                     && !self.v.expanded
                     && !self.v.editing
                     && !self.dj.open
+                    && !self.v.news_open
                     && self.v.menu.is_none()
                     && !self.updater.visible()
                     && !ctx.any_active())
@@ -471,11 +475,13 @@ impl Desk {
             } else {
                 0.
             };
-            if spinner_alpha > 0.002 && !ctx.theme.reduce_motion {
+            // Without motion there is no fading over the page that came.
+            if spinner_alpha > 0.002 && (!ctx.theme.reduce_motion || p.is_none()) {
                 region(ctx, "loading", body, |ui| {
                     spinner(ui, body.center(), spinner_alpha)
                 })
             }
+            self.cover_targets(side);
             Panel::new("sidebar", side)
                 .presence(chrome)
                 .padding(11.)
@@ -498,12 +504,15 @@ impl Desk {
         if pane > 0.001 {
             let y = if expand > 0.5 { top } else { main.top() };
             let area = rect(w - 16. - pw + (1. - pane) * 44., y, pw, side.bottom() - y);
+            self.cover_targets(area);
             self.drawer(ctx, area, pane);
             if pane > 0.99 && self.v.pane != Pane::None {
                 self.drag_pane(ctx, area);
             }
         }
         self.search_history(ctx, bar.top());
+        self.news_menu(ctx, bar.top());
+        self.cover_targets(bar);
         Panel::new("player", bar)
             .padding(0.)
             .corner(wing(33.))
@@ -536,6 +545,10 @@ impl Desk {
             && !self.v.guide.pairing()
             && !self.dj.waiting();
         self.updater.tick(now, idle, !self.extra.manual_updates)
+    }
+    /// What was drawn so far does not get right clicks on this panel.
+    fn cover_targets(&mut self, panel: Rect) {
+        self.v.right_covers.push((self.v.right_targets.len(), panel));
     }
     fn search_history(&mut self, ctx: &mut Context, bottom: f32) {
         let mut allowed = self.v.search_history_open
@@ -631,11 +644,7 @@ impl Desk {
                                     b,
                                     item_title(&item.uri, &item.title),
                                 );
-                                let inside = ui
-                                    .ctx
-                                    .input
-                                    .pointer
-                                    .is_some_and(|p| r.rect.contains(p) && ui.clip.contains(p));
+                                let inside = ui.pointer_over(r.rect);
                                 ui.painter().fill(
                                     b,
                                     wing(14.),
@@ -863,6 +872,7 @@ impl Desk {
                 }
                 self.go(Route::Settings)
             }
+            self.bell(ui, rect(b.left() - 48., b.top() + 2., 38., 38.));
         });
     }
     fn side(&mut self, ui: &mut Ui, narrow: bool) {

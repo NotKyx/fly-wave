@@ -196,6 +196,32 @@ fn nameless(t: &Track) -> bool {
     t.narration.is_none() && (t.title.is_empty() || t.title == tr("Loading track…"))
 }
 
+/// The song while it plays, as Spotify does, and otherwise the app.
+#[cfg(windows)]
+fn title_of(a: &PlayerState) -> String {
+    match a.now_playing.as_ref().filter(|t| a.is_playing() && !nameless(t)) {
+        Some(t) if t.artist_names.trim().is_empty() => t.title.clone(),
+        Some(t) => format!("{} - {}", t.artist_names.trim(), t.title),
+        None => "Fly Wave".into(),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_window_is_called_like_the_song_only_while_it_plays() {
+    let song = |title: &str, artists: &str| {
+        let t = Track { title: title.into(), artist_names: artists.into(), ..Default::default() };
+        PlayerState { now_playing: Some(t), playing: true, ..Default::default() }
+    };
+    let mut a = song("Marea", "Lirio, Vera");
+    assert_eq!(title_of(&a), "Lirio, Vera - Marea");
+    a.paused = true;
+    assert_eq!(title_of(&a), "Fly Wave");
+    assert_eq!(title_of(&song("Marea", " ")), "Marea");
+    assert_eq!(title_of(&song("", "Lirio")), "Fly Wave", "its name is on the way");
+    assert_eq!(title_of(&PlayerState::default()), "Fly Wave");
+}
+
 /// What to ask for: the song that plays by itself and at once, since a group
 /// answers when the last of it is there, and the others from time to time.
 fn names_to_ask(playing: &str, missing: Vec<String>, others: bool) -> Vec<Vec<String>> {
@@ -783,6 +809,7 @@ impl Desk {
         self.v.loading_done = None;
         self.v.menu = None;
         self.v.search_history_open = false;
+        self.v.news_open = false;
         self.v.editing = false;
         self.v.expanded = false;
         self.v.video = 0;
@@ -1737,19 +1764,12 @@ impl Desk {
         }
     }
     pub fn sync_tray(&mut self) {
-        let a = &self.audio;
-        let tip = match a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
-            Some(t) => {
-                let artists = t.artist_names.trim();
-                if artists.is_empty() {
-                    format!("Fly Wave — {}", t.title)
-                } else {
-                    format!("Fly Wave — {} — {}", t.title, artists)
-                }
-            }
-            None => "Fly Wave".into(),
-        };
-        tray::status(&tip, a.is_playing());
+        tray::status("Fly Wave", self.audio.is_playing());
+    }
+    /// The name of the window, which the taskbar shows.
+    #[cfg(windows)]
+    pub fn window_title(&self) -> String {
+        title_of(&self.audio)
     }
     pub fn start(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize) {
         if ts.is_empty() {
@@ -2453,9 +2473,9 @@ fn next_ours(tracks: &[Track], from: usize) -> Option<usize> {
     (from..tracks.len()).chain(0..from).find(|&i| hosted::ours(&tracks[i].uri))
 }
 /// Whether a page loaded this long ago is worth asking for again. Only the
-/// listener's own lists change on other devices.
+/// listener's own lists change on other devices, and there may be new music.
 fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
-    let list = matches!(r, Route::Library(_))
+    let list = matches!(r, Route::Library(_) | Route::News)
         || r.uri() == LIKED
         || r.uri().starts_with("spotify:playlist:");
     list && age.is_none_or(|t| t >= Duration::from_secs(5 * 60))
@@ -2521,7 +2541,7 @@ mod tests {
     fn only_own_lists_are_asked_for_again() {
         let (new, old) = (Some(Duration::from_secs(60)), Some(Duration::from_secs(600)));
         let list = Route::item("spotify:playlist:a");
-        for r in [Route::library(), Route::item(LIKED), list] {
+        for r in [Route::library(), Route::item(LIKED), Route::News, list] {
             assert!(may_be_old(&r, old) && !may_be_old(&r, new));
         }
         for r in [Route::home(), Route::Settings, Route::item("spotify:album:a")] {

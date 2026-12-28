@@ -429,5 +429,11 @@
   "Spotify has nothing to add to this playlist.": "Spotify нечего добавить в этот плейлист.",
   "Couldn't get songs for Smart Shuffle.": "Не удалось получить треки для Smart Shuffle.",
   "Smart Shuffle": "Smart Shuffle",
-  "Smart Shuffle adds songs you may like.": "Smart Shuffle добавляет треки, которые могут вам понравиться."
+  "Smart Shuffle adds songs you may like.": "Smart Shuffle добавляет треки, которые могут вам понравиться.",
+  "What’s new": "Что нового",
+  "Your artists": "Ваши исполнители",
+  "Nothing new yet": "Пока ничего нового",
+  "Follow artists to see their new music here.": "Подпишитесь на исполнителей, чтобы видеть здесь их новую музыку.",
+  "Couldn’t load what’s new": "Не удалось загрузить новинки",
+  "today": "сегодня"
 }

@@ -195,6 +195,25 @@ enum Do {
 }
 use Menu::*;
 
+/// The topmost target of a right click that no later panel covers.
+fn target_at<'a, T>(targets: &'a [(Rect, T)], covers: &[(usize, Rect)], at: Vec2) -> Option<&'a T> {
+    let below = covers.iter().filter(|(_, panel)| panel.contains(at)).map(|(n, _)| *n).max();
+    targets.iter().skip(below.unwrap_or(0)).rev().find(|(rect, _)| rect.contains(at)).map(|(_, t)| t)
+}
+
+#[test]
+fn a_right_click_on_a_panel_does_not_reach_what_is_below() {
+    let targets = [
+        (rect(0., 0., 100., 100.), "card"),
+        (rect(0., 80., 30., 20.), "song in the bar"),
+    ];
+    let covers = [(1, rect(0., 80., 100., 20.))];
+    let at = |x, y| target_at(&targets, &covers, vec2(x, y)).copied();
+    assert_eq!(at(50., 40.), Some("card"));
+    assert_eq!(at(10., 90.), Some("song in the bar"));
+    assert_eq!(at(50., 90.), None, "a free spot of the bar");
+}
+
 fn copy(ctx: &mut Context, uri: &str) {
     let link = uri.strip_prefix("spotify:").map_or_else(
         || uri.to_owned(),
@@ -747,13 +766,7 @@ impl Desk {
         if ctx.input.secondary_clicked && ctx.time > self.v.menu_time && self.v.menu_exit.is_none()
         {
             let pointer = ctx.input.pointer.unwrap_or(self.v.menu_pos);
-            let target = self
-                .v
-                .right_targets
-                .iter()
-                .rev()
-                .find(|(rect, _)| rect.contains(pointer))
-                .map(|(_, menu)| menu.clone());
+            let target = target_at(&self.v.right_targets, &self.v.right_covers, pointer).cloned();
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
             let area = if matches!(m, Edit { .. } | Delete(..) | Repeated(..) | Clear | Logout) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))

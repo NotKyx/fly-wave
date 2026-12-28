@@ -56,18 +56,37 @@ fn suggestions(artists: &[String], hour: u32, turn: usize) -> Vec<String> {
     out
 }
 
+/// The listener's clock: year, month, day of the week, day and hour.
+#[cfg(windows)]
+fn local_time() -> [u16; 8] {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(time: *mut [u16; 8]);
+    }
+    let mut time = [0u16; 8];
+    // SAFETY: SYSTEMTIME is eight 16-bit numbers.
+    unsafe { GetLocalTime(&mut time) };
+    time
+}
+
+/// The day on the listener's clock, counted from 1970.
+pub fn local_day() -> i64 {
+    #[cfg(windows)]
+    {
+        let [year, month, _, day, ..] = local_time().map(i64::from);
+        days_from_civil(year, month, day)
+    }
+    #[cfg(not(windows))]
+    {
+        (unix_now() / 86_400) as i64
+    }
+}
+
 /// The hour on the listener's clock.
 pub fn local_hour() -> u32 {
     #[cfg(windows)]
     {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetLocalTime(time: *mut [u16; 8]);
-        }
-        let mut time = [0u16; 8];
-        // SAFETY: SYSTEMTIME is eight 16-bit numbers; the fifth is the hour.
-        unsafe { GetLocalTime(&mut time) };
-        u32::from(time[4])
+        u32::from(local_time()[4])
     }
     #[cfg(not(windows))]
     {
@@ -359,6 +378,7 @@ mod tests {
         assert!(suggestions(&artists[..1], 9, 5).iter().all(|s| !s.starts_with("Mix")));
         assert_eq!(suggestions(&[], 9, 3), SUGGESTIONS);
         assert!(local_hour() < 24);
+        assert!((local_day() - (unix_now() / 86_400) as i64).abs() <= 1);
     }
 
     #[test]

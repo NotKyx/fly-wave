@@ -43,6 +43,7 @@ mod taskbar;
 mod tray;
 mod ui_kit;
 mod updater;
+mod whats_new;
 mod worker;
 
 use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
@@ -80,6 +81,9 @@ enum Auth {
 }
 struct FlyWave {
     window: Option<Arc<Window>>,
+    /// The name the window has now.
+    #[cfg(windows)]
+    title: String,
     auth: Auth,
     rx: mpsc::Receiver<Auth>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -124,9 +128,16 @@ impl FlyWave {
             tray::set_visible(shown);
         }
     }
-    fn sync_taskbar(&self) {
+    fn sync_taskbar(&mut self) {
         #[cfg(windows)]
-        taskbar::sync(self.desk.as_ref().map(Desk::taskbar_state).unwrap_or_default());
+        {
+            taskbar::sync(self.desk.as_ref().map(Desk::taskbar_state).unwrap_or_default());
+            let title = self.desk.as_ref().map_or_else(|| "Fly Wave".into(), Desk::window_title);
+            if let Some(w) = self.window.as_ref().filter(|_| title != self.title) {
+                w.set_title(&title);
+                self.title = title;
+            }
+        }
     }
     /// Takes what the sign-in task found, also while the window is hidden.
     fn pump_auth(&mut self) {
@@ -496,7 +507,10 @@ impl App for FlyWave {
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
         #[cfg(windows)]
-        taskbar::init(w.clone());
+        {
+            instance::mark(&w, true);
+            taskbar::init(w.clone());
+        }
         tray::init(w.clone());
         let screen = w.clone();
         soloist::on_change(move || screen.request_redraw());
@@ -598,6 +612,8 @@ impl App for FlyWave {
                 // Whoever opens the app meanwhile waits for this one to end,
                 // instead of bringing back a window that is about to go.
                 w.set_title("");
+                #[cfg(windows)]
+                instance::mark(w, false);
             }
         }
         self.shutdown();
@@ -628,6 +644,8 @@ fn run_app() -> Result<(), String> {
     let _enter = rt.enter();
     let app = FlyWave {
         window: None,
+        #[cfg(windows)]
+        title: String::new(),
         auth: Auth::Start(tr("Sign in to listen on this device.")),
         rx: mpsc::channel().1,
         task: None,

@@ -304,6 +304,8 @@ pub struct Context {
     hits: Vec<Hit>,
     prev_hits: Vec<Hit>,
     pub(crate) hovered: Option<Id>,
+    /// The layer of the topmost widget under the pointer.
+    pub(crate) hovered_layer: Option<usize>,
     scroll_target: [Option<Id>; 2],
     pub(crate) active: Option<Id>,
     pub(crate) focus: Option<Id>,
@@ -390,6 +392,7 @@ impl Context {
             hits: Vec::new(),
             prev_hits: Vec::new(),
             hovered: None,
+            hovered_layer: None,
             scroll_target: [None; 2],
             active: None,
             focus: None,
@@ -449,6 +452,7 @@ impl Context {
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
         self.hits.clear();
         self.hovered = None;
+        self.hovered_layer = None;
         self.scroll_target = [None; 2];
         if let Some(p) = self.input.pointer {
             let key = |h: &Hit, i: usize| {
@@ -486,6 +490,7 @@ impl Context {
             }
             if let Some((_, h)) = best {
                 self.hovered = Some(h.id);
+                self.hovered_layer = Some(h.layer);
                 if self.input.pressed {
                     if h.sense != Sense::Hover {
                         self.active = Some(h.id);

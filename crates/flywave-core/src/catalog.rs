@@ -102,6 +102,16 @@ pub struct Card {
     pub track: Option<Track>,
 }
 
+/// Something new by an artist the listener follows.
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub card: Card,
+    /// `Album`, `Single` or `EP`.
+    pub kind: String,
+    /// `2026-12-24`, or only the year when Spotify does not know the day.
+    pub date: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct HomeChip {
     pub id: String,
@@ -704,6 +714,28 @@ fn title_case_kind(kind: &str) -> String {
         "COMPILATION" => "Compilation".into(),
         _ => "Album".into(),
     }
+}
+
+/// What is new by the followed artists, the latest first. `None` when the
+/// reply does not have the list, which is not the same as an empty one.
+pub fn parse_releases(v: &Value) -> Option<Vec<Release>> {
+    let items = v.pointer("/data/whatsNewFeedItems/items")?.as_array()?;
+    let mut seen = HashSet::new();
+    let mut out: Vec<Release> = items
+        .iter()
+        .filter_map(|item| {
+            let content = item.get("content")?;
+            let card = parse_card(content).filter(|c| c.uri.starts_with("spotify:album:"))?;
+            let album = content.get("data")?;
+            let text = |path| album.pointer(path).and_then(Value::as_str).unwrap_or("");
+            let day = matches!(text("/date/precision"), "DAY" | "");
+            let date = text("/date/isoString").get(..if day { 10 } else { 4 }).unwrap_or("").into();
+            let kind = title_case_kind(&text("/albumType").to_ascii_uppercase());
+            seen.insert(card.uri.clone()).then_some(Release { card, kind, date })
+        })
+        .collect();
+    out.sort_by(|a, b| b.date.cmp(&a.date));
+    Some(out)
 }
 
 /// Parses an entity wrapper such as `AlbumResponseWrapper` / `Playlist` etc.
@@ -1926,6 +1958,13 @@ pub async fn load_home(
 ) -> Result<HomeData, SpotifyError> {
     let v = pf.home(facet, time_zone).await?;
     Ok(parse_home(&v))
+}
+
+pub async fn load_releases(pf: &Pathfinder) -> Result<Vec<Release>, SpotifyError> {
+    parse_releases(&pf.whats_new().await?).ok_or_else(|| SpotifyError::Status {
+        status: 0,
+        body: "no releases in the reply".into(),
+    })
 }
 
 pub async fn load_browse(pf: &Pathfinder) -> Result<Vec<BrowseCard>, SpotifyError> {
@@ -3452,6 +3491,39 @@ mod tests {
         assert_eq!(t.duration_ms, 1234);
         assert_eq!(t.color, Some(0xabcdef));
         assert!(t.playable && t.explicit);
+    }
+
+    #[test]
+    fn what_is_new_comes_with_the_latest_first() {
+        let album = |id: &str, kind: &str, date: &str, precision: &str| {
+            json!({"state": {"state": "NEW"}, "content": {"__typename": "AlbumResponseWrapper", "data": {
+                "__typename": "Album", "uri": format!("spotify:album:{id}"), "name": id, "albumType": kind,
+                "date": {"isoString": date, "precision": precision},
+                "artists": {"items": [{"uri": "spotify:artist:a", "profile": {"name": "One"}}]},
+                "coverArt": {"sources": [{"url": "https://img/x", "width": 300, "height": 300}]}
+            }}})
+        };
+        let feed = |items: Vec<Value>| json!({"data": {"whatsNewFeedItems": {"items": items}}});
+        let found = parse_releases(&feed(vec![
+            album("old", "ALBUM", "2026-10-02T00:00:00Z", "DAY"),
+            album("year", "EP", "2026-01-01T00:00:00Z", "YEAR"),
+            json!({"content": {"data": {"__typename": "Episode", "uri": "spotify:episode:e", "name": "E"}}}),
+            json!({"content": {"__typename": "Unknown"}}),
+            album("new", "SINGLE", "2026-12-24T00:00:00Z", "DAY"),
+            album("new", "SINGLE", "2026-12-24T00:00:00Z", "DAY"),
+        ])).unwrap();
+        let seen: Vec<_> = found.iter()
+            .map(|r| (r.card.title.as_str(), r.kind.as_str(), r.date.as_str(), r.card.subtitle.as_str()))
+            .collect();
+        assert_eq!(seen, [
+            ("new", "Single", "2026-12-24", "One"),
+            ("old", "Album", "2026-10-02", "One"),
+            ("year", "EP", "2026", "One"),
+        ]);
+        assert_eq!(found[0].card.art.sources.len(), 1);
+        // A reply without the list is a failure, an empty list is not.
+        assert!(parse_releases(&feed(Vec::new())).unwrap().is_empty());
+        assert!(parse_releases(&json!({"data": null})).is_none());
     }
 
     #[test]

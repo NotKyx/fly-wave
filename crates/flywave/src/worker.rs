@@ -282,6 +282,7 @@ impl Jobs {
                 }
                 Page::User(profile)
             }
+            Route::News => Page::News(load_releases(&pf).await?),
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),

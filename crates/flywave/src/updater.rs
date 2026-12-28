@@ -1391,10 +1391,10 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
 }
 
 // Keep the short in-app list available offline, including for manual upgrades.
-const NEW: &str = "## What’s new";
+pub const NEW: &str = "## What’s new";
 /// Ideas for later versions, in the same list.
-const NEXT: &str = "## Coming next";
-fn highlights(part: &'static str) -> impl Iterator<Item = &'static str> {
+pub const NEXT: &str = "## Coming next";
+pub fn highlights(part: &'static str) -> impl Iterator<Item = &'static str> {
     include_str!("../../../RELEASE_NOTES.md")
         .lines()
         .skip_while(move |line| *line != part)

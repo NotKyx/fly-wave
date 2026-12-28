@@ -387,22 +387,15 @@ impl Desk {
                 )
             }
             Page::Album(a) => {
-                self.hero(
-                    ui,
-                    tr("Album"),
-                    &a.title,
-                    &format!(
-                        "{}   ·   {}   ·   {}   ·   {}",
-                        a.artist_names,
-                        album_date(a),
-                        song_count(a.tracks.len() as u64),
-                        format_duration_long(a.total_ms)
-                    ),
-                    &a.art,
-                    false,
-                    false,
-                    false,
-                );
+                let line = self.hero(ui, tr("Album"), &a.title, "", &a.art, false, false, false);
+                let songs = song_count(a.tracks.len() as u64);
+                let about = [
+                    (a.artist_names.as_str(), muted_color()),
+                    (&album_date(a), accent_color()),
+                    (&songs, muted_color()),
+                    (&format_duration_long(a.total_ms), muted_color()),
+                ];
+                facts(ui, line, &about);
                 self.controls(
                     ui,
                     &a.title,
@@ -921,6 +914,7 @@ impl Desk {
             }
         }
     }
+    /// Returns where the line below the name goes, for who draws it apart.
     fn hero(
         &mut self,
         ui: &mut Ui,
@@ -931,11 +925,11 @@ impl Desk {
         round: bool,
         verified: bool,
         liked: bool,
-    ) {
+    ) -> Rect {
         let z = (ui.available_width() * 0.22).clamp(136., 213.);
         let a = row(ui, z + 16.);
         if !ui.clip.intersects(&a) {
-            return;
+            return Rect::default();
         }
         let cover = sub(a, 3., 6., z, z);
         if !self.v.rendering_old {
@@ -992,14 +986,9 @@ impl Desk {
                 );
             }
         }
-        text(
-            ui,
-            sub(b, 0., 94., b.width(), 26.),
-            meta,
-            15.,
-            Weight::Medium,
-            MUTED,
-        )
+        let line = sub(b, 0., 94., b.width(), 26.);
+        text(ui, line, meta, 15., Weight::Medium, MUTED);
+        line
     }
     fn playlist_sort_control(
         &mut self,
@@ -1961,12 +1950,19 @@ impl Desk {
         }
     }
 }
+/// Facts in one line with dots between them, each in its color.
+fn facts(ui: &mut Ui, a: Rect, facts: &[(&str, Color)]) {
+    let mut x = 0.;
+    let dot = ("   ·   ", muted_color());
+    for (i, fact) in facts.iter().enumerate() {
+        for (s, color) in (i > 0).then_some(&dot).into_iter().chain([fact]) {
+            text(ui, sub(a, x, 0., (a.width() - x).max(0.), a.height()), s, 15., Weight::Medium, *color);
+            x += ui.ctx.measure(s, 15., Weight::Medium).x;
+        }
+    }
+}
 fn card_hover(ui: &mut Ui, r: &Response) -> f32 {
-    let inside = ui
-        .ctx
-        .input
-        .pointer
-        .is_some_and(|p| r.rect.contains(p) && ui.clip.contains(p));
+    let inside = ui.pointer_over(r.rect);
     ui.ctx
         .animate_bool(
             r.id.with("inside"),
@@ -2010,6 +2006,34 @@ fn play_target_survives_hover_and_press() {
         ctx.end_frame()
     }
     assert_eq!(clicks, 1)
+}
+
+#[test]
+fn a_card_under_the_player_does_not_feel_the_pointer() {
+    use rust_glass::input::Event as E;
+    let (card, button) = (rect(20., 20., 100., 100.), rect(70., 30., 40., 40.));
+    let mut ctx = Context::new();
+    let mut time = 0.;
+    let mut lift = |at: Vec2| {
+        let mut h = 0.;
+        for _ in 0..60 {
+            time += 0.02;
+            ctx.begin_frame(vec2(200., 200.), 1., time, &[E::Focus(true), E::PointerMoved(at)]);
+            region(&mut ctx, "content", rect(0., 0., 200., 200.), |ui| {
+                let (r, _) = hit(ui, "card", card, "Card");
+                h = card_hover(ui, &r);
+                hit(ui, "play", button, "Play");
+            });
+            // As the player: over the lower half of the card.
+            Panel::new("player", rect(0., 80., 200., 100.)).show(&mut ctx, |_| {});
+            ctx.end_frame();
+        }
+        h
+    };
+    assert!(lift(vec2(30., 40.)) > 0.9, "on the card");
+    assert!(lift(vec2(90., 50.)) > 0.9, "on its own button");
+    assert!(lift(vec2(30., 100.)) < 0.1, "on the player that covers it");
+    assert!(lift(vec2(180., 40.)) < 0.1, "beside it");
 }
 
 /// What to say at this hour. In Spanish the afternoon lasts until eight.

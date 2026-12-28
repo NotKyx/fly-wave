@@ -216,6 +216,13 @@ impl<'a> Ui<'a> {
         self.ctx.interact(id, rect, self.clip, self.layer, sense)
     }
 
+    /// Whether the pointer is over `rect`, also when it is on another widget
+    /// inside it. Not where another layer, such as a panel, covers it.
+    pub fn pointer_over(&self, rect: Rect) -> bool {
+        self.ctx.input.pointer.is_some_and(|p| rect.contains(p) && self.clip.contains(p))
+            && self.ctx.hovered_layer.is_none_or(|layer| layer == self.layer)
+    }
+
     /// Registers `rect` as a scroll area for the wheel on the axes `x` and `y`
     /// and returns the movement it receives. The part outside [`Self::clip`]
     /// does not take the wheel.

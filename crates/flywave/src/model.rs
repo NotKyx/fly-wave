@@ -14,6 +14,8 @@ pub enum Route {
     Profile,
     Lyrics(String),
     User(String),
+    /// What the bell shows. Never a page of its own.
+    News,
 }
 impl Route {
     pub fn home() -> Self {
@@ -101,6 +103,7 @@ pub enum Page {
     Profile(actions::UserProfile),
     Lyrics(lyrics::Lyrics),
     User(UserProfileView),
+    News(Vec<Release>),
 }
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
@@ -672,6 +675,8 @@ pub struct View {
     pub submenu_pos: Vec2,
     pub submenu_time: f64,
     pub right_targets: Vec<(Rect, menus::Menu)>,
+    /// Panels over the first so many of them.
+    pub right_covers: Vec<(usize, Rect)>,
     pub create_add_track: Option<Track>,
     /// To ask whether to add a song that the playlist has already.
     pub repeated: Option<menus::Menu>,
@@ -725,6 +730,10 @@ pub struct View {
     pub hero_current: Option<(Route, Rect)>,
     pub rendering_old: bool,
     pub search_history_open: bool,
+    /// The bell, whether its menu is open and which of its lists.
+    pub bell: Rect,
+    pub news_open: bool,
+    pub news_tab: usize,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,
     pub history_loading: bool,
@@ -1032,7 +1041,7 @@ fn parse_iso_seconds(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -1088,19 +1097,26 @@ pub fn format_added_at(iso: &str) -> String {
     if diff < 60 {
         return tr("Just now").into();
     }
-    let lang = i18n::current();
-    let (n, unit) = if diff < 3_600 {
-        (diff / 60, "minute")
+    if diff < 3_600 {
+        ago(diff / 60, "minute")
     } else if diff < 86_400 {
-        (diff / 3_600, "hour")
-    } else if diff < 7 * 86_400 {
-        (diff / 86_400, "day")
+        ago(diff / 3_600, "hour")
     } else if diff < 28 * 86_400 {
-        (diff / (7 * 86_400), "week")
+        days_ago(diff / 86_400)
     } else {
-        return format_day(ts);
-    };
-    tf(&ago_key(lang, n, unit), &[("count", &n.to_string())])
+        format_day(ts)
+    }
+}
+fn ago(n: i64, unit: &str) -> String {
+    tf(&ago_key(i18n::current(), n, unit), &[("count", &n.to_string())])
+}
+/// In days, or in weeks from the first one on.
+pub fn days_ago(n: i64) -> String {
+    if n < 7 { ago(n, "day") } else { ago(n / 7, "week") }
+}
+/// The days from 1970 to a date such as `2026-12-28`.
+pub fn day_number(date: &str) -> Option<i64> {
+    parse_iso_seconds(&format!("{date}T00:00:00Z")).map(|ts| ts / 86_400)
 }
 fn format_day(ts: i64) -> String {
     let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
@@ -1112,10 +1128,28 @@ fn format_day(ts: i64) -> String {
     }
     format!("{d:02}.{m:02}.{y}")
 }
+/// `May 4, 2026`, as each language writes it out.
+pub fn long_day(language: Language, ts: i64) -> String {
+    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
+    let months = match language {
+        Language::English => "January February March April May June July August September October November December",
+        Language::Spanish => "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+        Language::German => "Januar Februar März April Mai Juni Juli August September Oktober November Dezember",
+        Language::Polish => "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia",
+        Language::Russian => "января февраля марта апреля мая июня июля августа сентября октября ноября декабря",
+    };
+    let month = months.split(' ').nth(m as usize - 1).unwrap_or_default();
+    match language {
+        Language::English => format!("{month} {d}, {y}"),
+        Language::Spanish => format!("{d} de {month} de {y}"),
+        Language::German => format!("{d}. {month} {y}"),
+        Language::Polish | Language::Russian => format!("{d} {month} {y}"),
+    }
+}
 /// The day an album came out, or its year when that is all there is.
 pub fn album_date(a: &AlbumPage) -> String {
     match parse_iso_seconds(&format!("{}T00:00:00Z", a.released)) {
-        Some(ts) if !a.released.is_empty() => format_day(ts),
+        Some(ts) if !a.released.is_empty() => long_day(i18n::current(), ts),
         _ => a.year.clone(),
     }
 }
@@ -1270,6 +1304,14 @@ mod tests {
         let (setting, sorted) = &mut kept[2];
         let first = sorted.order(&tracks, *setting);
         assert!(Arc::ptr_eq(&first, &sorted.order(&tracks, *setting)), "sorted again");
+    }
+    #[test]
+    fn a_date_is_written_out_in_every_language() {
+        let day = |date: &str| day_number(date).unwrap() * 86_400;
+        let says = |date: &str| Language::ALL.map(|l| long_day(l, day(date)));
+        assert_eq!(says("2026-05-04"), ["May 4, 2026", "4 мая 2026", "4 maja 2026", "4. Mai 2026", "4 de mayo de 2026"]);
+        assert_eq!(says("1999-12-31"), ["December 31, 1999", "31 декабря 1999", "31 grudnia 1999", "31. Dezember 1999", "31 de diciembre de 1999"]);
+        assert!(says("2026-01-01").iter().all(|s| !s.contains("  ")));
     }
     #[test]
     fn an_album_in_discs_says_where_each_begins() {

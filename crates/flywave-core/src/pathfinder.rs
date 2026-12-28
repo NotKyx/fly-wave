@@ -163,6 +163,22 @@ impl Pathfinder {
         .await
     }
 
+    /// The latest music of the artists the listener follows. Only reads: what
+    /// is new stays new in Spotify's own apps.
+    pub async fn whats_new(&self) -> Result<Value, SpotifyError> {
+        self.web(
+            "queryWhatsNewFeed",
+            json!({
+                "offset": 0,
+                "limit": 50,
+                "onlyUnPlayedItems": false,
+                "includedContentTypes": ["ALBUM"],
+                "includeEpisodeContentRatingsV2": false
+            }),
+        )
+        .await
+    }
+
     /// `[verified]` queryArtistOverview query.
     pub async fn artist_overview(&self, uri: &str) -> Result<Value, SpotifyError> {
         self.persisted(
