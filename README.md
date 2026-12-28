@@ -117,8 +117,10 @@ En tu PC las cifras pueden cambiar.
 ### Actualizaciones
 
 - **Al encender el PC o abrir Fly Wave**, la versión nueva se instala sola. Tu sesión y tus ajustes se mantienen.
-- **Si ya está abierto**, aparece el botón **Actualización** junto a los botones de la ventana y tú eliges cuándo.
+- **Si espera en la bandeja**, también se instala sola cuando no suena música.
+- **Si tienes la ventana abierta**, aparece el botón **Actualización** junto a los botones de la ventana y tú eliges cuándo.
 - Si hay música sonando, nunca se reinicia solo.
+- Si GitHub no responde, en Ajustes aparece un botón para descargarla desde la web.
 
 Puedes desactivar la instalación automática en **Ajustes → Actualizar automáticamente**. Solo admite actualizaciones firmadas por Fly Labs.
 

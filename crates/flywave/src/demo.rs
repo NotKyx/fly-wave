@@ -298,6 +298,7 @@ async fn theme_pictures() {
         app.0.show_mode(0, 0.);
         app.0.v.expanded = false;
     }
+    app.0.updater.pretend_unreachable();
     // Chosen in Settings, there and back.
     (app.0.extra.sharp, app.0.extra.dark, app.0.extra.plain) = (false, false, false);
     app.0.go(Route::Settings);
@@ -323,6 +324,8 @@ async fn theme_pictures() {
     then(&mut app, &[down()], "vuelta");
     assert!(!then(&mut app, &click(1201.), "fly"));
     assert!(matches!(wing(30.), Corner::Wing { .. }));
+    // The way out when GitHub does not answer.
+    then(&mut app, &[E::PointerMoved(vec2(700., 450.)), E::Scroll(vec2(0., -9000.))], "final");
 }
 
 /// Draws each page for some seconds of a playing song, only when it asks to

@@ -1,16 +1,16 @@
-# Fly Wave 0.4.0
+# Fly Wave 0.4.1
 
 ## What’s new
 
-- La cola ya se puede cambiar: arrastra las canciones para ordenarlas, quítalas con la × o vacíala entera.
+- La cola se ordena arrastrando y se limpia con la ×. Ya no se pierde al pasar la música a otro dispositivo.
 - Smart Shuffle: el aleatorio puede sumar recomendaciones de Spotify a tus listas y a Canciones que te gustan.
 - Tema Minimalista, en Ajustes → Apariencia: esquinas rectas en toda la app, con los colores que prefieras.
-- La cola ya no se pierde al pasar la música a otro dispositivo, y las canciones no se quedan «cargando» mientras suenan.
-- Los álbumes se separan por disco y muestran su fecha completa. Al encender el PC, la app ya no puede quedar invisible.
+- Las actualizaciones llegan antes: se buscan por dos caminos y se instalan solas en la bandeja, si no suena música.
+- Álbumes separados por disco y con su fecha. Las canciones no se quedan «cargando» ni la app invisible al encender el PC.
 
 ## Coming next
 
-- Novedades de tus artistas: sus discos y canciones nuevas, juntos.
+- Un menú de novedades, con lo último de tus artistas y de Fly Wave.
 - Sesión privada: escuchar sin que cuente en tu perfil de Spotify.
 - En la página de cada artista, las canciones suyas que ya te gustan.
 - Arrastrar canciones a tus listas y elegir varias a la vez.

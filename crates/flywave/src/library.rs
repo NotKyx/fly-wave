@@ -994,6 +994,7 @@ impl Desk {
             Weight::Medium,
             MUTED,
         );
+        let wide = if self.updater.unreachable() { 640. } else { 440. };
         let actions = |ui: &mut Ui| {
             let label = match self.updater.offered() {
                 Some(version) => tf("Update to {version}", &[("version", version)]),
@@ -1008,10 +1009,16 @@ impl Desk {
                     false => self.updater.check(true),
                 }
             }
+            if self.updater.unreachable()
+                && action(ui, tr("Download from the website"), Icon::Download, false)
+            {
+                let page = "https://flylabs.cl/fly-wave/".to_owned();
+                ui.ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(page));
+            }
             #[cfg(windows)]
             crate::setup::portable_action(ui, &mut self.setup_child);
         };
-        if ui.available_width() >= 440. {
+        if ui.available_width() >= wide {
             ui.horizontal(actions);
         } else {
             ui.vertical(ui.available_width(), actions);
@@ -1019,7 +1026,7 @@ impl Desk {
         if self.switch_note(
             ui,
             tr("Update automatically"),
-            tr("New versions install when Fly Wave starts, unless music is playing. You stay signed in."),
+            tr("New versions install when Fly Wave starts or waits in the tray, unless music is playing. You stay signed in."),
             !self.extra.manual_updates,
         ) {
             self.extra.manual_updates ^= true;

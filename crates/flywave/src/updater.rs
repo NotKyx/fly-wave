@@ -13,9 +13,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_API: &str = "https://api.github.com/repos/NotKyx/fly-wave/releases/latest";
-/// How often an open app looks for a new version. GitHub answers 60 requests an
-/// hour to each address, which several computers can share.
-const EVERY: Duration = Duration::from_secs(10 * 60);
+/// Sends to the page of the newest release. It is asked first: the API answers
+/// only 60 requests an hour to each address, which several computers can share.
+const RELEASES_PAGE: &str = "https://github.com/NotKyx/fly-wave/releases";
+/// How often an open app looks for a new version.
+const EVERY: Duration = Duration::from_secs(5 * 60);
+/// Downloads that start by themselves until the app is opened again.
+const TRIES: u8 = 3;
 const MAX_UPDATE_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -81,6 +85,10 @@ fn asset_name(version: &str) -> String {
 }
 
 fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
+    http_builder(seconds).build().map_err(|e| format!("network client: {e}"))
+}
+
+fn http_builder(seconds: u64) -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder()
         .user_agent(format!("FlyWave/{CURRENT_VERSION}"))
         // The size of a download is compared with the one announced.
@@ -88,8 +96,6 @@ fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
         .https_only(!cfg!(debug_assertions))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(seconds))
-        .build()
-        .map_err(|e| format!("network client: {e}"))
 }
 
 fn releases_api() -> String {
@@ -102,9 +108,64 @@ fn releases_api() -> String {
 }
 
 fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
+    fetch_newer(RELEASES_PAGE, &releases_api(), CURRENT_VERSION)
+}
+
+/// Each way in answers when the other can't.
+fn fetch_newer(page: &str, api: &str, current: &str) -> Result<Option<UpdateRelease>, String> {
+    from_page(page, current).or_else(|_| from_api(api, current))
+}
+
+/// The version that the address of a release names, only if it is one.
+fn tagged(address: &str) -> Option<&str> {
+    let version = address.rsplit_once("/releases/tag/")?.1.strip_prefix('v')?;
+    let (a, b, c) = parse_version(version);
+    (version == format!("{a}.{b}.{c}")).then_some(version)
+}
+
+fn from_page(page: &str, current: &str) -> Result<Option<UpdateRelease>, String> {
+    let failed = |e: reqwest::Error| format!("update page: {e}");
+    let answer = http_builder(12)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .and_then(|client| client.get(format!("{page}/latest")).send())
+        .and_then(|answer| answer.error_for_status())
+        .map_err(failed)?;
+    let version = answer
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|address| tagged(address.to_str().ok()?))
+        .ok_or("update page: no version")?
+        .to_owned();
+    if !version_newer(&version, current) {
+        return Ok(None);
+    }
+    let client = http_client(18)?;
+    let asset = asset_name(&version);
+    let url = format!("{page}/download/v{version}/{asset}");
+    let size = client
+        .head(&url)
+        .send()
+        .and_then(|answer| answer.error_for_status())
+        .map_err(failed)?
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|size| size.to_str().ok()?.parse().ok())
+        .filter(|size| (1..=MAX_UPDATE_BYTES).contains(size))
+        .ok_or("update page: no size")?;
+    let signature = client
+        .get(format!("{url}.sig"))
+        .send()
+        .and_then(|answer| answer.error_for_status())
+        .and_then(|answer| answer.text())
+        .map_err(failed)?;
+    Ok(Some(UpdateRelease { version, asset, url, size, signature }))
+}
+
+fn from_api(api: &str, current: &str) -> Result<Option<UpdateRelease>, String> {
     let client = http_client(18)?;
     let release: ReleaseJson = client
-        .get(releases_api())
+        .get(api)
         .header("Accept", "application/vnd.github+json")
         .header("Cache-Control", "no-cache")
         .send()
@@ -113,7 +174,7 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
         .map_err(|e| format!("update check: {e}"))?
         .json()
         .map_err(|e| format!("update check: {e}"))?;
-    if !version_newer(&release.tag_name, CURRENT_VERSION) {
+    if !version_newer(&release.tag_name, current) {
         return Ok(None);
     }
     let tag = release.tag_name.trim().to_string();
@@ -675,6 +736,12 @@ pub struct Updater {
     since: Instant,
     /// The app has just opened: a new version may install itself.
     startup: bool,
+    /// Whether the version found may still install itself: it was not tried
+    /// before, nor put off by the listener.
+    alone: bool,
+    tries: u8,
+    /// GitHub did not answer the last time.
+    unreachable: bool,
     next: Instant,
 }
 
@@ -695,6 +762,9 @@ impl Default for Updater {
             restarting: false,
             since: Instant::now(),
             startup: true,
+            alone: false,
+            tries: 0,
+            unreachable: false,
             next: Instant::now(),
         }
     }
@@ -767,10 +837,15 @@ impl Updater {
         });
         if let Some(result) = checked {
             self.check_rx = None;
+            self.unreachable = result.is_err();
             match result {
                 Ok(Some(release)) => {
-                    let fresh = fs::read_to_string(tried_path()).map_or(true, |v| v != release.version);
-                    self.found(release, now, idle && automatic && fresh);
+                    let known = self.offer.as_ref().is_some_and(|r| r.version == release.version);
+                    if !known {
+                        self.alone = fs::read_to_string(tried_path())
+                            .map_or(true, |v| v != release.version);
+                    }
+                    self.found(release, now, idle && automatic && self.alone);
                 }
                 Ok(None) => {
                     self.startup = false;
@@ -805,7 +880,9 @@ impl Updater {
                     self.failed = None;
                     self.status = tr("Update ready to install").into();
                     let then = std::mem::replace(&mut self.then, Then::Ask);
-                    if then == Then::Install || (then == Then::WhenIdle && idle && automatic) {
+                    // Not in front of somebody who opened the window meanwhile.
+                    let unseen = now.is_none() || self.sheet;
+                    if then == Then::Install || (then == Then::WhenIdle && idle && automatic && unseen) {
                         if then == Then::WhenIdle {
                             if let Some(r) = &self.offer {
                                 let _ = fs::write(tried_path(), &r.version);
@@ -823,10 +900,31 @@ impl Updater {
                 }
             }
         }
+        // In the tray and without music nobody notices the change.
+        if now.is_none() && idle && automatic && self.alone && !self.sheet {
+            if self.ready.is_some() {
+                if let Some(r) = &self.offer {
+                    let _ = fs::write(tried_path(), &r.version);
+                }
+                self.alone = false;
+                if self.install(true) {
+                    return Tick::Restart;
+                }
+            } else if let Some(release) = self.offer.clone().filter(|_| self.failed.is_none()) {
+                self.download_alone(release);
+            }
+        }
         if !self.sheet && Instant::now() >= self.next {
             self.check(false);
         }
         tick
+    }
+
+    /// Pretends that GitHub does not answer, for screenshots.
+    #[cfg(test)]
+    pub fn pretend_unreachable(&mut self) {
+        self.unreachable = true;
+        self.status = tr("Couldn’t check for updates").into();
     }
 
     /// Pretends that a version was found, for screenshots.
@@ -851,12 +949,19 @@ impl Updater {
         self.failed = None;
         self.offer = Some(release.clone());
         if alone {
-            self.start_download(release, Then::WhenIdle);
+            self.download_alone(release);
         }
         if let Some(now) = now {
             if self.manual || alone {
                 self.open(now);
             }
+        }
+    }
+
+    fn download_alone(&mut self, release: UpdateRelease) {
+        if self.tries < TRIES && self.transfer.is_none() {
+            self.tries += 1;
+            self.start_download(release, Then::WhenIdle);
         }
     }
 
@@ -876,6 +981,11 @@ impl Updater {
 
     pub fn checking(&self) -> bool {
         self.check_rx.is_some()
+    }
+
+    /// Whether the listener needs another way to the new version.
+    pub fn unreachable(&self) -> bool {
+        (self.unreachable || self.failed.is_some()) && !self.checking()
     }
 
     pub fn restarting(&self) -> bool {
@@ -922,6 +1032,7 @@ impl Updater {
             t.progress.cancel.store(true, Ordering::Relaxed);
         }
         self.then = Then::Ask;
+        self.alone = false;
         self.failed = None;
         self.closing_at = Some(now);
     }
@@ -1668,6 +1779,116 @@ pub mod tests {
         tx.send(Ok(staged())).unwrap();
         assert!(matches!(u.tick(None, false, true), Tick::Nothing));
         assert!(u.ready.is_some() && !u.restarting());
+    }
+
+    #[test]
+    fn in_the_tray_it_installs_itself_once_the_music_stops() {
+        let mut u = found(false);
+        u.startup = false;
+        // Found while somebody looks at the window: a button, nothing else.
+        u.tick(Some(1.), true, true);
+        assert!(u.offered().is_some() && u.transfer.is_none());
+        u.tick(None, false, true);
+        assert!(u.transfer.is_none(), "music plays");
+        u.tick(None, true, false);
+        assert!(u.transfer.is_none(), "the listener updates by hand");
+        u.tick(None, true, true);
+        assert!(u.transfer.is_some());
+        // The window opened during the download: it does not close in their face.
+        let (tx, rx) = mpsc::channel();
+        u.transfer.as_mut().unwrap().rx = rx;
+        tx.send(Ok(staged())).unwrap();
+        assert!(matches!(u.tick(Some(2.), true, true), Tick::Nothing));
+        assert!(u.ready.is_some() && u.failed.is_none());
+        // One put off by the listener waits for them.
+        let mut u = found(true);
+        u.startup = false;
+        u.tick(Some(1.), true, true);
+        u.dismiss(2.);
+        u.sheet = false;
+        u.tick(None, true, true);
+        assert!(u.transfer.is_none() && u.offered().is_some());
+        // A download that always fails is not repeated all day.
+        let mut u = found(false);
+        for _ in 0..10 {
+            u.startup = false;
+            u.failed = None;
+            u.transfer = None;
+            u.tick(None, true, true);
+        }
+        assert_eq!(u.tries, TRIES);
+    }
+
+    /// Answers like GitHub, or as it does to an address that asked too much.
+    fn github(page: bool, api: bool) -> (String, std::sync::mpsc::Receiver<String>) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let here = base.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut asked = [0; 2048];
+                let n = stream.read(&mut asked).unwrap_or(0);
+                let line = String::from_utf8_lossy(&asked[..n]).lines().next().unwrap_or("").to_owned();
+                let asset = asset_name("9.1.0");
+                let answer = |status: &str, more: &str, body: &str| {
+                    format!("HTTP/1.1 {status}\r\n{more}Connection: close\r\n\r\n{body}")
+                };
+                let path = line.split(' ').nth(1).unwrap_or("").to_owned();
+                let reply = match path.as_str() {
+                    "/page/latest" if page => {
+                        answer("302 Found", &format!("Location: {here}/releases/tag/v9.1.0\r\n"), "")
+                    }
+                    "/api" if api => answer("200 OK", "", &format!(
+                        r#"{{"tag_name":"v9.1.0","assets":[{{"name":"{asset}","browser_download_url":"{here}/x","size":7}},{{"name":"{asset}.sig","browser_download_url":"{here}/sig","size":3}}]}}"#
+                    )),
+                    "/sig" => answer("200 OK", "", "abc"),
+                    p if p.ends_with(".sig") => answer("200 OK", "Content-Length: 3\r\n", "abc"),
+                    p if p.starts_with("/page/download/v9.1.0/") => answer("200 OK", "Content-Length: 5\r\n", ""),
+                    _ => answer("403 Forbidden", "", r#"{"message":"API rate limit exceeded"}"#),
+                };
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = tx.send(path);
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn a_new_version_is_found_when_one_of_the_two_ways_is_closed() {
+        for (page, api, size) in [(true, true, 5), (true, false, 5), (false, true, 7)] {
+            let (base, _) = github(page, api);
+            let found = fetch_newer(&format!("{base}/page"), &format!("{base}/api"), "9.0.9")
+                .unwrap_or_else(|e| panic!("page {page}, api {api}: {e}"))
+                .expect("a version");
+            assert_eq!((found.version.as_str(), found.size), ("9.1.0", size));
+            assert_eq!(found.signature, "abc");
+        }
+        let (base, asked) = github(true, true);
+        let same = fetch_newer(&format!("{base}/page"), &format!("{base}/api"), "9.1.0").unwrap();
+        assert!(same.is_none());
+        assert!(asked.try_iter().all(|path| path != "/api"), "it spends what GitHub counts");
+        let (base, _) = github(false, false);
+        assert!(fetch_newer(&format!("{base}/page"), &format!("{base}/api"), "9.0.9").is_err());
+    }
+
+    #[test]
+    fn only_the_address_of_a_release_names_a_version() {
+        assert_eq!(tagged("https://github.com/NotKyx/fly-wave/releases/tag/v0.4.0"), Some("0.4.0"));
+        for odd in ["https://github.com/login", "x/releases/tag/0.4.0", "x/releases/tag/v0.4", "x/releases/tag/v1.0.0/../../x", "x/releases/tag/v01.0.0"] {
+            assert_eq!(tagged(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    #[ignore = "asks GitHub which version is the newest; uses no account"]
+    fn github_names_the_same_version_both_ways() {
+        let page = from_page(RELEASES_PAGE, "0.0.1").unwrap().unwrap();
+        let api = from_api(RELEASES_API, "0.0.1").unwrap().unwrap();
+        eprintln!("{} {} bytes", page.version, page.size);
+        assert_eq!((page.version, page.url, page.size), (api.version, api.url, api.size));
+        assert_eq!(page.signature, api.signature);
     }
 
     #[test]
