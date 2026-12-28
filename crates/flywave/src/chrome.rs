@@ -19,7 +19,6 @@ static ASIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 pub enum Pressed {
     Update,
     TimerOff,
-    PrivateOff,
 }
 
 /// How large the interface is drawn, as the bits of an `f32`.
@@ -126,11 +125,9 @@ unsafe extern "system" fn test_frame(
 }
 
 #[cfg(windows)]
-/// `timer`: how long until the music stops. `private`: a private session is on.
-pub fn controls(ctx: &mut Context, w: &Window, update: bool, timer: Option<&str>, private: bool) -> Option<Pressed> {
-    let aside = if update { UPDATE + 8. } else { 0. }
-        + if timer.is_some() { TIMER + 8. } else { 0. }
-        + if private { private_width(ctx) + 8. } else { 0. };
+/// `timer`: how long until the music stops.
+pub fn controls(ctx: &mut Context, w: &Window, update: bool, timer: Option<&str>) -> Option<Pressed> {
+    let aside = if update { UPDATE + 8. } else { 0. } + if timer.is_some() { TIMER + 8. } else { 0. };
     ASIDE.store(aside.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let zoom = ctx.pixels_per_point / w.scale_factor() as f32;
     ZOOM.store(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -138,12 +135,11 @@ pub fn controls(ctx: &mut Context, w: &Window, update: bool, timer: Option<&str>
         return None;
     }
     let whole = w.is_maximized();
-    match draw_controls(ctx, whole, update, timer, private) {
+    match draw_controls(ctx, whole, update, timer) {
         Some(0) => w.set_minimized(true),
         Some(1) => w.set_maximized(!whole),
         Some(3) => return Some(Pressed::Update),
         Some(4) => return Some(Pressed::TimerOff),
-        Some(5) => return Some(Pressed::PrivateOff),
         Some(_) => ctx
             .host_commands
             .push(rust_glass::context::HostCommand::Close),
@@ -152,15 +148,9 @@ pub fn controls(ctx: &mut Context, w: &Window, update: bool, timer: Option<&str>
     None
 }
 
-/// As wide as its name in this language.
-#[cfg(windows)]
-fn private_width(ctx: &mut Context) -> f32 {
-    ctx.measure(tr("Private session"), 13., Weight::Bold).x.ceil() + 62.
-}
-
 /// Draws the title strip. Returns the button that was clicked.
 #[cfg(windows)]
-pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool, timer: Option<&str>, private: bool) -> Option<usize> {
+pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool, timer: Option<&str>) -> Option<usize> {
     let a = ctx.screen;
     let id = Id::new("chrome");
     let layer = ctx.layer(id, Order::Bar);
@@ -209,22 +199,6 @@ pub fn draw_controls(ctx: &mut Context, whole: bool, update: bool, timer: Option
             clicked = Some(4);
         }
     }
-    if private {
-        let width = private_width(ui.ctx);
-        let b = rect(left - width - 8., 7., width, 28.);
-        left = b.left();
-        let mut p = ui.painter();
-        p.fill(b, blade(b), petrol().fade(0.82));
-        p.stroke(b, blade(b), 1., accent_color().fade(0.45));
-        // An eye that does not look.
-        let eye = vec2(b.left() + 17., b.center().y);
-        p.icon(eye, 15., Icon::Eye, accent_color());
-        p.line(eye + vec2(-6., -6.), eye + vec2(6., 6.), 1.5, accent_color());
-        text(&mut ui, sub(b, 30., 0., width - 58., b.height()), tr("Private session"), 13., Weight::Bold, WHITE);
-        if window_button(&mut ui, "Turn off private session", sub(b, width - 27., 2., 25., 24.), Icon::Close, true) {
-            clicked = Some(5);
-        }
-    }
     if update {
         let b = rect(left - UPDATE - 8., 7., UPDATE, 28.);
         let label = tr("Update");
@@ -265,7 +239,7 @@ pub fn window_button(ui: &mut Ui, label: &str, b: Rect, icon: Icon, closes: bool
 }
 
 #[cfg(not(windows))]
-pub fn controls(_ctx: &mut Context, _w: &Window, _update: bool, _timer: Option<&str>, _private: bool) -> Option<Pressed> {
+pub fn controls(_ctx: &mut Context, _w: &Window, _update: bool, _timer: Option<&str>) -> Option<Pressed> {
     None
 }
 
@@ -306,7 +280,7 @@ mod tests {
         struct Strip(Option<usize>);
         impl App for Strip {
             fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-                self.0 = draw_controls(ctx, false, true, Some("60:00"), false).or(self.0);
+                self.0 = draw_controls(ctx, false, true, Some("60:00")).or(self.0);
             }
         }
         let mut host = Headless::new(1520, 120, 2.).unwrap();

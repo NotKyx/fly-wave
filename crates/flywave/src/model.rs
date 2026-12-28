@@ -458,8 +458,6 @@ pub struct Extras {
     pub lossless: bool,
     /// The device and the quality that Spotify was last told for it.
     pub quality_sent: (String, u8),
-    /// When the private session that was started here ends, in Unix seconds.
-    pub private_until: u64,
     /// Every song at a similar level. Unset leaves what the account has.
     pub normalize: Option<bool>,
     #[serde(default)]
@@ -587,7 +585,6 @@ impl Extras {
     pub fn forget_account(&mut self) {
         self.soloist = None;
         self.quality_sent = Default::default();
-        self.private_until = 0;
         self.player_settled = false;
         self.dj_name.clear();
         self.dj_heard.clear();
@@ -737,8 +734,6 @@ pub struct View {
     pub bell: Rect,
     pub news_open: bool,
     pub news_tab: usize,
-    /// The private session is being turned on or off.
-    pub going_private: Option<bool>,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,
     pub history_loading: bool,
@@ -1238,14 +1233,12 @@ mod tests {
             history: vec!["mine".into()],
             dj_name: "X".into(),
             soloist: Some(true),
-            private_until: u64::MAX,
             dark: true,
             ..Default::default()
         };
         extra.forget_account();
         assert!(extra.local_recent.is_empty() && extra.hidden_recent.is_empty());
         assert!(extra.history.is_empty() && extra.dj_name.is_empty() && extra.soloist.is_none());
-        assert_eq!(extra.private_until, 0);
         assert!(extra.dark, "the look is of this computer");
     }
     #[test]

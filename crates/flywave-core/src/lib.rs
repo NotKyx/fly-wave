@@ -17,7 +17,6 @@ pub mod old_audio;
 pub mod pairing;
 pub mod pathfinder;
 pub mod podcast;
-pub mod private;
 pub mod quality;
 pub mod release;
 pub mod smart;

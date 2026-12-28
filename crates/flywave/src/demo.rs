@@ -148,7 +148,7 @@ impl App for Show {
         self.0.tick(ctx);
         self.0.shell(ctx, self.1);
         #[cfg(windows)]
-        chrome::draw_controls(ctx, false, self.2, None, self.0.private_on());
+        chrome::draw_controls(ctx, false, self.2, None);
     }
 }
 
@@ -1627,18 +1627,6 @@ async fn the_bell_shows_what_is_new() {
         if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
             image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
                 .save(PathBuf::from(dir).join(format!("campana-{w}-aviso.png"))).unwrap();
-        }
-        // The private session says so in the title strip and in Settings.
-        app.0.extra.private_until = u64::MAX;
-        app.0.go(Route::Settings);
-        host.step(&mut app, 0.05, &[E::PointerMoved(vec2(w as f32 * 0.6, h as f32 * 0.5))]);
-        host.step(&mut app, 0.05, &[E::Scroll(vec2(0., -330.))]);
-        for _ in 0..80 {
-            host.step(&mut app, 0.05, &[]);
-        }
-        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
-            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
-                .save(PathBuf::from(dir).join(format!("campana-{w}-privada.png"))).unwrap();
         }
     }
 }
