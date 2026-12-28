@@ -414,5 +414,6 @@
   "Key": "Tonacja",
   "Auto transition": "Automatyczne",
   "Custom transition": "Własne przejście",
-  "No transition": "Bez przejścia"
+  "No transition": "Bez przejścia",
+  "Disc {n}": "Płyta {n}"
 }

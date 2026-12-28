@@ -414,5 +414,6 @@
   "Key": "Тон",
   "Auto transition": "Автоматически",
   "Custom transition": "Свой переход",
-  "No transition": "Без перехода"
+  "No transition": "Без перехода",
+  "Disc {n}": "Диск {n}"
 }

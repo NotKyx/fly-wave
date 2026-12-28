@@ -1210,6 +1210,18 @@ impl Desk {
         };
         self.set_repeat_active(mode);
     }
+    /// From the media controls of Windows. The DJ has neither of them.
+    pub fn modes_asked(&mut self, shuffle: bool, repeat: RepeatMode) {
+        if self.audio.context_uri == flywave_core::dj::URI {
+            return;
+        }
+        if shuffle != self.audio.shuffle {
+            self.toggle_shuffle_active();
+        }
+        if repeat != self.audio.repeat {
+            self.set_repeat_active(repeat);
+        }
+    }
     /// Adds a song to the queue, or says why it cannot be there.
     pub fn queue_track_active(
         &mut self,
@@ -1496,6 +1508,7 @@ impl Desk {
                 self.v.connect_volume = None;
             }
         }
+        self.follow_waiting();
         if let Some((target, at)) = self.v.connect_pending.clone() {
             let active = self
                 .v
@@ -1504,13 +1517,8 @@ impl Desk {
                 .as_ref()
                 .map(|c| c.active_device_id.as_str())
                 .unwrap_or_default();
-            let there = active == target;
-            if there || ctx.time - at > 8. {
+            if active == target && self.v.parked.is_none() || ctx.time - at > 8. {
                 self.v.connect_pending = None;
-            }
-            // The song that waited here waits there now, and is shown from there.
-            if there && self.v.parked.take().is_some() {
-                self.v.started = true;
             }
         }
         if self.v.connect.enabled && self.v.connect.connected {

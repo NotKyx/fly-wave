@@ -414,5 +414,6 @@
   "Key": "Tonart",
   "Auto transition": "Automatisch",
   "Custom transition": "Angepasst",
-  "No transition": "Kein Übergang"
+  "No transition": "Kein Übergang",
+  "Disc {n}": "CD {n}"
 }

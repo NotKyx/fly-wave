@@ -414,5 +414,6 @@
   "Key": "Tono",
   "Auto transition": "Automática",
   "Custom transition": "Personalizada",
-  "No transition": "Sin transición"
+  "No transition": "Sin transición",
+  "Disc {n}": "Disco {n}"
 }

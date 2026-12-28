@@ -10,6 +10,11 @@ pub enum Command {
     /// From the buttons in the taskbar.
     #[cfg_attr(not(windows), allow(dead_code))]
     Like,
+    /// From the media controls of Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Shuffle(bool),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Repeat(flywave_player::RepeatMode),
     #[cfg_attr(windows, allow(dead_code))]
     Quit,
 }

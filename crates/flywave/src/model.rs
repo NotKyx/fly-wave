@@ -759,6 +759,8 @@ pub struct View {
     pub connect_fetch_at: f64,
     pub connect_remote: String,
     pub connect_pending: Option<(String, f64)>,
+    /// What the device that gets the waiting song had, if it was in use.
+    pub sent_over: Option<String>,
     pub connect_volume: Option<RemoteVolume>,
     pub connect_active: Option<connect::DeviceView>,
     pub connect_prev_active: Option<connect::DeviceView>,
@@ -1066,16 +1068,34 @@ pub fn format_added_at(iso: &str) -> String {
     } else if diff < 28 * 86_400 {
         (diff / (7 * 86_400), "week")
     } else {
-        let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
-        if lang == Language::English {
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
-        }
-        return format!("{d:02}.{m:02}.{y}");
+        return format_day(ts);
     };
     tf(&ago_key(lang, n, unit), &[("count", &n.to_string())])
+}
+fn format_day(ts: i64) -> String {
+    let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
+    if i18n::current() == Language::English {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
+    }
+    format!("{d:02}.{m:02}.{y}")
+}
+/// The day an album came out, or its year when that is all there is.
+pub fn album_date(a: &AlbumPage) -> String {
+    match parse_iso_seconds(&format!("{}T00:00:00Z", a.released)) {
+        Some(ts) if !a.released.is_empty() => format_day(ts),
+        _ => a.year.clone(),
+    }
+}
+/// The rows where another disc begins. None for an album with only one.
+pub fn disc_starts(ts: &[Track]) -> Vec<usize> {
+    let starts: Vec<_> = (0..ts.len())
+        .filter(|&i| i == 0 || ts[i].disc_number != ts[i - 1].disc_number)
+        .collect();
+    let numbered = ts.iter().all(|t| t.disc_number > 0);
+    if numbered && starts.len() > 1 { starts } else { Vec::new() }
 }
 
 pub fn sidebar_index(route: &Route) -> Option<usize> {
@@ -1220,6 +1240,14 @@ mod tests {
         let (setting, sorted) = &mut kept[2];
         let first = sorted.order(&tracks, *setting);
         assert!(Arc::ptr_eq(&first, &sorted.order(&tracks, *setting)), "sorted again");
+    }
+    #[test]
+    fn an_album_in_discs_says_where_each_begins() {
+        let song = |disc_number| Track { disc_number, ..Default::default() };
+        let discs = |numbers: &[u32]| disc_starts(&numbers.iter().map(|&n| song(n)).collect::<Vec<_>>());
+        assert_eq!(discs(&[1, 1, 2, 2, 2, 3]), [0, 2, 5]);
+        assert!(discs(&[1, 1, 1]).is_empty() && discs(&[]).is_empty());
+        assert!(discs(&[0, 0, 1]).is_empty(), "Spotify did not say");
     }
     #[test]
     fn the_volume_goes_down_before_the_timer_and_comes_back() {

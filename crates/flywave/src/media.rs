@@ -14,8 +14,10 @@ use windows::{
     core::{factory, Result, HSTRING},
     Foundation::{TimeSpan, TypedEventHandler},
     Media::{
-        MediaPlaybackStatus as Status, MediaPlaybackType,
-        PlaybackPositionChangeRequestedEventArgs as Seek, SystemMediaTransportControls as Controls,
+        AutoRepeatModeChangeRequestedEventArgs as RepeatAsked,
+        MediaPlaybackAutoRepeatMode as Repeats, MediaPlaybackStatus as Status, MediaPlaybackType,
+        PlaybackPositionChangeRequestedEventArgs as Seek,
+        ShuffleEnabledChangeRequestedEventArgs as ShuffleAsked, SystemMediaTransportControls as Controls,
         SystemMediaTransportControlsButton as Button,
         SystemMediaTransportControlsButtonPressedEventArgs as Press,
         SystemMediaTransportControlsTimelineProperties as Timeline,
@@ -873,6 +875,9 @@ pub struct Media {
     controls: Controls,
     keys: i64,
     seek: Option<i64>,
+    shuffle: Option<i64>,
+    repeat: Option<i64>,
+    modes: Option<(bool, RepeatMode)>,
     last: Option<(String, Status)>,
     at: u64,
     pub direction: Arc<AtomicI8>,
@@ -883,6 +888,12 @@ impl Drop for Media {
         let _ = self.controls.RemoveButtonPressed(self.keys);
         if let Some(token) = self.seek {
             let _ = self.controls.RemovePlaybackPositionChangeRequested(token);
+        }
+        if let Some(token) = self.shuffle {
+            let _ = self.controls.RemoveShuffleEnabledChangeRequested(token);
+        }
+        if let Some(token) = self.repeat {
+            let _ = self.controls.RemoveAutoRepeatModeChangeRequested(token);
         }
         let _ = self.controls.SetIsEnabled(false);
         if let Ok(d) = self.controls.DisplayUpdater() {
@@ -966,10 +977,34 @@ impl Media {
                 },
             ))
             .ok();
+        use crate::tray::{press, Command};
+        let shuffle = controls
+            .ShuffleEnabledChangeRequested(&TypedEventHandler::<Controls, ShuffleAsked>::new(
+                |_, args| {
+                    if let Some(e) = args.as_ref() {
+                        press(Command::Shuffle(e.RequestedShuffleEnabled()?));
+                    }
+                    Ok(())
+                },
+            ))
+            .ok();
+        let repeat = controls
+            .AutoRepeatModeChangeRequested(&TypedEventHandler::<Controls, RepeatAsked>::new(
+                |_, args| {
+                    if let Some(e) = args.as_ref() {
+                        press(Command::Repeat(repeat_mode(e.RequestedAutoRepeatMode()?)));
+                    }
+                    Ok(())
+                },
+            ))
+            .ok();
         Ok(Self {
             controls,
             keys,
             seek,
+            shuffle,
+            repeat,
+            modes: None,
             last: None,
             at: 0,
             direction,
@@ -983,6 +1018,15 @@ impl Media {
             }
             return Ok(());
         };
+        if self.modes != Some((a.shuffle, a.repeat)) {
+            self.controls.SetShuffleEnabled(a.shuffle)?;
+            self.controls.SetAutoRepeatMode(match a.repeat {
+                RepeatMode::Off => Repeats::None,
+                RepeatMode::Track => Repeats::Track,
+                RepeatMode::Context => Repeats::List,
+            })?;
+            self.modes = Some((a.shuffle, a.repeat));
+        }
         // Windows offers "pause" only for what it takes to be playing.
         let coming = || {
             let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1024,6 +1068,14 @@ impl Media {
         t.SetMaxSeekTime(span(a.duration_ms))?;
         t.SetPosition(span(a.position_ms.min(a.duration_ms)))?;
         self.controls.UpdateTimelineProperties(&t)
+    }
+}
+#[cfg(windows)]
+fn repeat_mode(asked: Repeats) -> RepeatMode {
+    match asked {
+        Repeats::Track => RepeatMode::Track,
+        Repeats::List => RepeatMode::Context,
+        _ => RepeatMode::Off,
     }
 }
 #[cfg(windows)]

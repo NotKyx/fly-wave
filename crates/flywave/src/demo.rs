@@ -1004,6 +1004,34 @@ async fn the_waiting_song_takes_orders() {
     desk.recall(last.clone());
     desk.queue_track_active(&song(7), false).unwrap();
     assert!(desk.send_waiting("phone", 1.));
-    assert!(desk.v.parked.is_some() && desk.v.starting.is_none() && desk.v.queued.is_empty());
+    assert!(desk.v.parked.is_some() && desk.v.starting.is_none());
     assert_eq!(desk.v.connect_pending, Some(("phone".into(), 1.)));
+    // The queue waits here until the other device has the song.
+    let cluster = |device: &str, uri: &str| connect::ClusterView {
+        active_device_id: device.into(),
+        player: connect::RemotePlayerView {
+            track: connect::RemoteTrackView { uri: uri.into(), ..Default::default() },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    desk.v.connect.connected = true;
+    desk.hosted_tick(None);
+    assert_eq!(desk.v.queued.len(), 1, "the queue is lost if it does not answer");
+    desk.v.connect.cluster = Some(cluster("phone", &song(2).uri));
+    desk.hosted_tick(None);
+    assert!(desk.v.queued.is_empty() && desk.v.parked.is_none() && desk.v.connect_pending.is_none());
+    assert!(desk.v.started);
+    // One that was in use shows its old song until it takes this one.
+    let mut desk = fresh();
+    desk.v.connect.connected = true;
+    desk.recall(last.clone());
+    desk.queue_track_active(&song(7), false).unwrap();
+    desk.v.connect.cluster = Some(cluster("phone", &song(9).uri));
+    assert!(desk.send_waiting("phone", 1.));
+    desk.hosted_tick(None);
+    assert!(desk.v.queued.len() == 1 && desk.v.parked.is_some(), "it did not get there yet");
+    desk.v.connect.cluster = Some(cluster("phone", &song(2).uri));
+    desk.hosted_tick(None);
+    assert!(desk.v.queued.is_empty() && desk.v.parked.is_none());
 }

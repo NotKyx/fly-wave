@@ -383,20 +383,33 @@ impl Desk {
         let len = order.map_or(ts.len(), |o| o.len().min(ts.len()));
         let n = limit.unwrap_or(len).min(len);
         let rows = found.as_ref().map_or(n, |found| found.len());
-        let area = row(ui, step * rows as f32 - (step - 60.));
-        let first = ((ui.clip.top() - area.top()) / step).floor().max(0.) as usize;
+        // An album in several discs says where each begins.
+        const DISC: f32 = 46.;
+        let discs = if u.starts_with("spotify:album:") && order.is_none() && limit.is_none() {
+            disc_starts(ts)
+        } else {
+            Vec::new()
+        };
+        let heads = |at: usize| DISC * discs.partition_point(|&d| d <= at) as f32;
+        let area = row(ui, step * rows as f32 - (step - 60.) + DISC * discs.len() as f32);
+        let above = ui.clip.top() - area.top() - DISC * discs.len() as f32;
+        let first = (above / step).floor().max(0.) as usize;
         let last = (((ui.clip.bottom() - area.top()) / step).ceil().max(0.) as usize).min(rows);
         if self.v.go_to_song && !self.v.rendering_old {
             let song = |i: usize| ts.get(order.map_or(Some(i), |o| o.get(i).copied())?);
             let plays = |&i: &usize| song(i).is_some_and(|t| self.current(&t.uri)) && self.plays_at(u, ts, order, i);
-            self.v.song_top = (0..n).find(plays).map(|i| area.top() + step * i as f32);
+            self.v.song_top = (0..n).find(plays).map(|i| area.top() + step * i as f32 + heads(i));
         }
         for at in first..last {
             // Its place in the whole list, which is what plays.
             let i = found.as_ref().map_or(at, |found| found[at]);
             let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
             let t = &ts[src];
-            let b = sub(area, 0., step * at as f32, w, 58.);
+            let b = sub(area, 0., step * at as f32 + heads(at), w, 58.);
+            if discs.contains(&at) {
+                let name = tf("Disc {n}", &[("n", &t.disc_number.to_string())]);
+                text(ui, sub(b, 14., -DISC + 4., w - 28., DISC - 4.), &name, 16., Weight::Semibold, muted_color());
+            }
             let next = seams.filter(|_| i + 1 < n).and_then(|mix| {
                 let next = ts.get(order.map_or(i + 1, |o| o.get(i + 1).copied().unwrap_or(i + 1)))?;
                 Some(mix.seam(&t.uri, &next.uri))
@@ -451,7 +464,7 @@ impl Desk {
                 center(
                     ui,
                     index,
-                    &(i + 1).to_string(),
+                    &if discs.is_empty() { i + 1 } else { t.track_number as usize }.to_string(),
                     15.,
                     Weight::Regular,
                     muted_color().fade(1. - vis),

@@ -187,6 +187,16 @@ impl FlyWave {
                         d.like_playing()
                     }
                 }
+                tray::Command::Shuffle(on) => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.modes_asked(on, d.audio.repeat)
+                    }
+                }
+                tray::Command::Repeat(mode) => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.modes_asked(d.audio.shuffle, mode)
+                    }
+                }
             }
         }
         if quit {

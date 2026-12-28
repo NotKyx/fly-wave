@@ -287,6 +287,8 @@ pub struct AlbumPage {
     pub tracks: Vec<Track>,
     pub total_ms: u64,
     pub year: String,
+    /// `1997-05-21`, only when Spotify knows the day.
+    pub released: String,
     pub album_type: String,
     pub label: String,
     pub copyright: String,
@@ -1519,6 +1521,13 @@ pub fn parse_album(v: &Value, uri: &str) -> AlbumPage {
                 .map(|y| y.to_string())
         })
         .unwrap_or_default();
+    let released = au
+        .pointer("/date/isoString")
+        .and_then(|s| s.as_str())
+        .filter(|_| au.pointer("/date/precision").and_then(|p| p.as_str()) == Some("DAY"))
+        .and_then(|s| s.get(..10))
+        .unwrap_or_default()
+        .to_owned();
     let album_type = title_case_kind(
         au.get("type")
             .or_else(|| au.pointer("/releases/items/0/type"))
@@ -1551,6 +1560,7 @@ pub fn parse_album(v: &Value, uri: &str) -> AlbumPage {
         tracks,
         total_ms,
         year,
+        released,
         album_type,
         label,
         copyright,
@@ -3487,7 +3497,11 @@ mod tests {
         }}});
         let a = parse_album(&v, "spotify:album:al");
         assert_eq!(a.title, "Album");
-        assert_eq!(a.year, "1997");
+        assert_eq!((a.year.as_str(), a.released.as_str()), ("1997", "1997-05-21"));
+        let mut only_year = v.clone();
+        only_year["data"]["albumUnion"]["date"]["precision"] = json!("YEAR");
+        let only_year = parse_album(&only_year, "spotify:album:al");
+        assert_eq!((only_year.year.as_str(), only_year.released.as_str()), ("1997", ""));
         assert_eq!(a.total_ms, 3000);
         assert_eq!(a.tracks.len(), 2);
         assert_eq!(a.tracks[0].art.pick(300).as_deref(), Some("https://img/cover"));

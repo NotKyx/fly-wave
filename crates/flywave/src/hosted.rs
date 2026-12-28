@@ -556,12 +556,33 @@ impl Desk {
                 command = fresh;
             }
         }
+        let cluster = self.v.connect.cluster.as_ref();
+        self.v.sent_over = cluster.filter(|c| c.active_device_id == to).map(|c| c.player.track.uri.clone());
         self.connect.play(to, waiting_there(command, shown.shuffle, shown.repeat));
+        self.v.connect_pending = Some((to.into(), now));
+        true
+    }
+    /// Once the song that waited here waits on the other device, the queue
+    /// follows it. Until then it stays, as the device may never answer.
+    pub fn follow_waiting(&mut self) {
+        let Some((to, _)) = self.v.connect_pending.as_ref() else {
+            return;
+        };
+        let there = self.v.connect.cluster.as_ref().is_some_and(|c| {
+            // If it was in use already, only another song says that it came.
+            let track = &c.player.track.uri;
+            let came = self.v.sent_over.as_ref().is_none_or(|before| before != track)
+                || self.v.parked.as_ref().is_some_and(|p| &p.track.uri == track);
+            &c.active_device_id == to && came
+        });
+        if !there || self.v.parked.take().is_none() {
+            return;
+        }
         for song in std::mem::take(&mut self.v.queued) {
             self.connect.queue(to, &song.uri, false);
         }
-        self.v.connect_pending = Some((to.into(), now));
-        true
+        self.v.connect_pending = None;
+        self.v.started = true;
     }
     /// Plays the parked song. `false` when there is none.
     pub fn unpark(&mut self) -> bool {
@@ -1221,6 +1242,7 @@ impl Desk {
         self.keep_last(false);
         self.list_came();
         self.flush_hosted();
+        self.follow_waiting();
         if self.v.parked.is_some()
             && (!held && self.v.soloist.sound == soloist::Sound::Playing
                 || elsewhere(&self.v.connect, self.here_id()))

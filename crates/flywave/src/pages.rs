@@ -394,7 +394,7 @@ impl Desk {
                     &format!(
                         "{}   ·   {}   ·   {}   ·   {}",
                         a.artist_names,
-                        a.year,
+                        album_date(a),
                         song_count(a.tracks.len() as u64),
                         format_duration_long(a.total_ms)
                     ),

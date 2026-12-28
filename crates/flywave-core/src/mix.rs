@@ -7,12 +7,13 @@ use crate::proto::{field_bytes, field_string, field_varint, first_bytes, first_v
 use base64::{prelude::BASE64_STANDARD as B64, Engine};
 use flywave_proto::endpoints::{PATH_PLAYLIST_V2, SPCLIENT_BASE};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const EXTENSIONS: &str = "/extended-metadata/v0/extended-metadata";
 /// Kinds of extended metadata.
 const MIX_STATE: u64 = 225;
 const AUDIO_ATTRIBUTES: u64 = 222;
+const MIXABILITY: u64 = 219;
 /// Songs asked about at once.
 const AT_ONCE: usize = 300;
 
@@ -40,6 +41,8 @@ pub struct Mix {
     pub tones: HashMap<String, Tone>,
     /// By both songs: when another one came between them it no longer counts.
     pub seams: HashMap<(String, String), Seam>,
+    /// Songs that Spotify never mixes.
+    pub fixed: HashSet<String>,
 }
 
 impl Mix {
@@ -48,7 +51,9 @@ impl Mix {
     }
     pub fn seam(&self, from: &str, to: &str) -> Seam {
         let both = (from.to_owned(), to.to_owned());
-        self.seams.get(&both).copied().unwrap_or(Seam::Auto)
+        let fixed = self.fixed.contains(from) || self.fixed.contains(to);
+        let usual = if fixed { Seam::Cut } else { Seam::Auto };
+        self.seams.get(&both).copied().unwrap_or(usual)
     }
 }
 
@@ -72,7 +77,25 @@ pub async fn load_mix(api: &ApiClient, playlist: &str) -> Result<Option<Mix>, Sp
         };
         tones.extend(found.into_iter().filter_map(|(uri, b)| Some((uri, read_tone(&b)?))));
     }
-    Ok(Some(Mix { tones, seams }))
+    let mut fixed = HashSet::new();
+    let mut can = false;
+    for some in songs.chunks(AT_ONCE) {
+        let Ok(found) = extensions(api, MIXABILITY, some).await else {
+            break;
+        };
+        for (uri, b) in found {
+            if on(&b) {
+                can = true;
+            } else {
+                fixed.insert(uri);
+            }
+        }
+    }
+    // A mixed list has songs to mix, so without one the answer means something else.
+    if !can {
+        fixed.clear();
+    }
+    Ok(Some(Mix { tones, seams, fixed }))
 }
 
 fn read_list(list: &Value) -> (Vec<String>, HashMap<(String, String), Seam>) {
@@ -225,6 +248,9 @@ mod tests {
         assert_eq!((mix.seam(a, b), mix.seam(b, c)), (Seam::Custom, Seam::Cut));
         assert_eq!(mix.seam(c, a), Seam::Auto);
         assert_eq!(mix.seam(a, c), Seam::Auto, "another song follows now");
+        let mix = Mix { fixed: [c.to_owned()].into(), ..mix };
+        assert_eq!((mix.seam(a, c), mix.seam(c, a)), (Seam::Cut, Seam::Cut), "it is never mixed");
+        assert_eq!((mix.seam(a, b), mix.seam(b, a)), (Seam::Custom, Seam::Auto));
         assert!(read_list(&json!({})).0.is_empty());
     }
 
@@ -232,8 +258,8 @@ mod tests {
     #[tokio::test]
     async fn an_ordinary_list_takes_one_question() {
         use std::io::{Read, Write};
-        let (list, song) = ("spotify:playlist:a", "spotify:track:a");
-        for mixed in [false, true] {
+        let (list, song, other) = ("spotify:playlist:a", "spotify:track:a", "spotify:track:b");
+        for (mixed, mixes) in [(false, false), (true, false), (true, true)] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let host = format!("http://{}", listener.local_addr().unwrap());
             let asked = Arc::new(Mutex::new(Vec::new()));
@@ -246,8 +272,12 @@ mod tests {
                     let line = String::from_utf8_lossy(&got[..n]).lines().next().unwrap_or_default().to_owned();
                     let answer = match log.lock().unwrap().len() {
                         0 => reply(list, if mixed { number(1, 1) } else { vec![] }),
-                        1 => json!({"contents": {"items": [{"uri": song}]}}).to_string().into_bytes(),
-                        _ => reply(song, tone(128., "10A", "#beceff")),
+                        1 => json!({"contents": {"items": [{"uri": song}, {"uri": other}]}}).to_string().into_bytes(),
+                        2 => reply(song, tone(128., "10A", "#beceff")),
+                        _ => [
+                            reply(song, vec![]),
+                            reply(other, if mixes { number(1, 1) } else { vec![] }),
+                        ].concat(),
                     };
                     log.lock().unwrap().push(line);
                     let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
@@ -256,8 +286,11 @@ mod tests {
             });
             let mix = load_mix(&ApiClient::for_host(host), list).await.unwrap();
             let asked = asked.lock().unwrap();
-            assert_eq!(asked.len(), if mixed { 3 } else { 1 }, "{asked:?}");
+            assert_eq!(asked.len(), if mixed { 4 } else { 1 }, "{asked:?}");
             assert_eq!(mix.as_ref().and_then(|m| m.tone(song)).map(|t| t.key.as_str()), mixed.then_some("10A"));
+            let seam = mix.as_ref().map(|m| m.seam(song, other));
+            // When no song can be mixed the answer is not to be trusted.
+            assert_eq!(seam, mixed.then_some(if mixes { Seam::Cut } else { Seam::Auto }));
         }
     }
 }
