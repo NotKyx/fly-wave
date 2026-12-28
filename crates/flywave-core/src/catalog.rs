@@ -2143,7 +2143,7 @@ pub const LIKED_SONGS_URI: &str = "spotify:playlist:37i9dQZF1F5p3rmiWPIYgZ";
 pub const YOUR_EPISODES_PLAYLIST_ID: &str = "37i9dQZF1FgnTBfUlzkeKt";
 
 /// Maps canonical collection/playlist URIs to the id accepted by spclient.
-fn playlist_id_from_uri(uri: &str) -> &str {
+pub(crate) fn playlist_id_from_uri(uri: &str) -> &str {
     match uri {
         COLLECTION_TRACKS_URI | "spotify:collection" => LIKED_SONGS_PLAYLIST_ID,
         _ => uri.strip_prefix("spotify:playlist:").unwrap_or(uri),

@@ -287,7 +287,7 @@ impl Desk {
         let songs = self.v.smart.as_ref().and_then(|s| s.songs.as_ref());
         songs.is_some_and(|songs| songs.iter().any(|song| song == uri))
     }
-    /// The button: off, shuffle and, in a playlist, Smart Shuffle.
+    /// The button: off, shuffle and, in a playlist or Liked Songs, Smart Shuffle.
     pub fn next_shuffle(&mut self) {
         let list = &self.audio.context_uri;
         let can = self.audio.shuffle
@@ -296,7 +296,7 @@ impl Desk {
             && self.v.smart_none.as_ref() != Some(list)
             && self.playing_here()
             && self.v.starting.is_none()
-            && list.starts_with("spotify:playlist:")
+            && (list == LIKED || list.starts_with("spotify:playlist:"))
             && list != flywave_core::dj::URI;
         if can {
             let list = list.clone();

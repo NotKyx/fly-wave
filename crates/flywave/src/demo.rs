@@ -1436,7 +1436,22 @@ async fn smart_shuffle_comes_and_goes() {
     desk.v.smart = None;
     desk.v.connect.cluster = None;
     assert!(named(&desk.resume_command(0).unwrap().1), "its own songs go on as before");
-    // Only playlists have it.
+    // Liked Songs have it as well, and go on with it when the app opens again.
+    let mut desk = ready();
+    Arc::make_mut(&mut desk.audio).context_uri = LIKED.into();
+    desk.v.connect.cluster.as_mut().unwrap().player.context_uri = "spotify:user:demo:collection".into();
+    desk.next_shuffle();
+    assert!(desk.smart_loading());
+    desk.smart_came(LIKED, songs());
+    later_now(&mut desk);
+    desk.smart_tick();
+    assert!(desk.smart() && added(&desk).len() == 3);
+    let kept = desk.remember(1).unwrap();
+    let mut again = Desk::open_session(session.clone(), false);
+    (again.extra.soloist, again.extra.player_settled, again.prefs.shuffle) = (Some(true), true, true);
+    again.recall(kept);
+    assert!(again.smart() && again.smart_songs(LIKED).is_some());
+    // Albums do not.
     let mut desk = ready();
     Arc::make_mut(&mut desk.audio).context_uri = "spotify:album:demo".into();
     desk.next_shuffle();

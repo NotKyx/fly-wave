@@ -1,5 +1,6 @@
 //! Smart Shuffle: the songs Spotify would add to a playlist. Only read here;
 //! the app puts them between the songs that come next.
+use crate::catalog::playlist_id_from_uri;
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use flywave_proto::endpoints::{PATH_PLAYLIST_V2, SPCLIENT_BASE};
@@ -9,9 +10,8 @@ use serde_json::Value;
 pub const RECOMMENDED: &str = "enhanced_recommendation";
 
 /// None when Spotify has nothing to add, as with its own playlists.
-pub async fn load_smart(api: &ApiClient, playlist: &str) -> Result<Vec<String>, SpotifyError> {
-    let id = playlist.strip_prefix("spotify:playlist:").unwrap_or(playlist);
-    let url = format!("{SPCLIENT_BASE}{PATH_PLAYLIST_V2}{id}?format=json");
+pub async fn load_smart(api: &ApiClient, list: &str) -> Result<Vec<String>, SpotifyError> {
+    let url = format!("{SPCLIENT_BASE}{PATH_PLAYLIST_V2}{}?format=json", playlist_id_from_uri(list));
     let headers = [("Accept", "application/json"), ("spotify-apply-lenses", "enhance")];
     Ok(recommended(&serde_json::from_slice(&api.get_with_headers(&url, &headers).await?)?))
 }
