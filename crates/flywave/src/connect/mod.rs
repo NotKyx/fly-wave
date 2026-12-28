@@ -1645,6 +1645,68 @@ mod tests {
         let _ = link.close().await;
     }
 
+    /// Turns it on once and always off again. Prints no names and no tokens,
+    /// and never renews the session, which the open app uses.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "turns the account's private session on and off once"]
+    async fn live_private_session() {
+        use flywave_core::{private, SpotifyError};
+        let stored = flywave_core::load_stored_session().expect("no session");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let left = stored.expires_at_ms.saturating_sub(now.as_millis() as u64) / 1000;
+        assert!(left > 300, "the token is old: open Fly Wave for a moment");
+        let api = ApiClient::new(&stored.access_token);
+        let session = AuthSession::from_default().await.ok().expect("session");
+        let id = Uuid::new_v4().simple().to_string();
+        let mut link = timeout(Duration::from_secs(15), Link::open(&session, &id)).await.unwrap().unwrap();
+        let said = |r: &std::result::Result<Vec<u8>, SpotifyError>| match r {
+            Ok(b) => format!("ok, {} bytes, names it: {}", b.len(), b.windows(15).any(|w| w == b"private-session")),
+            Err(SpotifyError::Status { status, .. }) => format!("status {status}"),
+            Err(_) => "no answer".into(),
+        };
+        async fn look(when: &str, link: &Link) {
+            match timeout(Duration::from_secs(8), link.cluster()).await {
+                Ok(Ok(c)) => {
+                    println!("{when}: {} devices", c.device.len());
+                    for (id, d) in &c.device {
+                        let active = *id == c.active_device_id;
+                        println!("  model {:?}, active {active}, private {}", d.model, d.is_private_session);
+                    }
+                }
+                _ => println!("{when}: no device list"),
+            }
+        }
+        const READ: &str = "https://spclient.wg.spotify.com/clientsettings/api/v1/private-session-duration";
+        println!("read before: {}", said(&api.get_bytes(READ, "application/x-protobuf").await));
+        look("before", &link).await;
+        let on = private::set(&api, true).await;
+        // Nothing here may fail before it is off again.
+        println!("on: {}", said(&on.map(|()| Vec::new())));
+        let until = tokio::time::Instant::now() + Duration::from_secs(8);
+        while let Ok(Ok(v)) = tokio::time::timeout_at(until, receive(&mut link.socket)).await {
+            let uri = v["uri"].as_str().unwrap_or_default();
+            let kind: Vec<&str> = uri.split('/').take(5).filter(|s| s.len() < 24).collect();
+            let named = v["payloads"].as_array().into_iter().flatten().filter_map(payload)
+                .any(|b| b.windows(7).any(|w| w == b"private"));
+            println!("  told: {} names it: {named}", kind.join("/"));
+        }
+        println!("read while on: {}", said(&api.get_bytes(READ, "application/x-protobuf").await));
+        look("while on", &link).await;
+        let mut off = false;
+        for _ in 0..6 {
+            off = private::set(&api, false).await.is_ok();
+            if off {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        println!("off: {off}");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        look("after", &link).await;
+        let _ = link.socket.close(None).await;
+        assert!(off, "TURN IT OFF BY HAND in Spotify: Settings, Social, Private session");
+    }
+
     #[tokio::test]
     #[ignore = "registers a temporary inactive device in the signed-in Spotify account"]
     async fn live_connect_registration() {

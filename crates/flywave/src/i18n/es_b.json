@@ -435,5 +435,11 @@
   "Nothing new yet": "Aún no hay novedades",
   "Follow artists to see their new music here.": "Sigue a tus artistas para ver aquí su música nueva.",
   "Couldn’t load what’s new": "No se pudieron cargar las novedades",
-  "today": "hoy"
+  "today": "hoy",
+  "Private session": "Sesión privada",
+  "Private session on": "Sesión privada activada",
+  "Private session off": "Sesión privada desactivada",
+  "Turn off private session": "Desactivar la sesión privada",
+  "Couldn’t change the private session. Try again.": "No se pudo cambiar la sesión privada. Inténtalo otra vez.",
+  "Your followers don’t see what you play, and it doesn’t change your recommendations. Your own history still keeps it. It covers your whole account and ends after 6 hours or when you close Fly Wave. One started on another device isn’t shown here.": "Tus seguidores no ven lo que escuchas y no cambia tus recomendaciones. Tu historial sí lo guarda. Vale para toda tu cuenta y termina a las 6 horas o al cerrar Fly Wave. Si la activas en otro dispositivo, aquí no se muestra."
 }

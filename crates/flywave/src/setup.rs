@@ -356,7 +356,7 @@ impl App for Setup {
             self.error.clear();
         }
         if let Some(window) = &self.window {
-            chrome::controls(ctx, window, false, None);
+            chrome::controls(ctx, window, false, None, false);
         }
     }
 }

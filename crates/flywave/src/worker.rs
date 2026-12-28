@@ -26,6 +26,8 @@ pub enum Event {
     CrossfadeSaved(bool),
     /// The device, the quality sent for it, and whether Spotify took it.
     QualityKept(String, u8, bool),
+    /// Whether it was to be on or off, and whether Spotify took it.
+    Private(bool, bool),
     /// The artists on the listener's profile and the credits of their last songs.
     Tastes(Vec<(String, String)>, Vec<String>),
     Radio(u64, String, String, Result<Vec<Track>, &'static str>),

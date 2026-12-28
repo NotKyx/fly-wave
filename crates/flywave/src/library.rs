@@ -742,6 +742,7 @@ impl Desk {
         if self.switch_note(ui, tr("Media keys"), note, keys) {
             self.extra.no_keys ^= true
         }
+        self.private_setting(ui);
         section(ui, tr("Playback"));
         let a = self.setting(ui, tr("Volume"));
         self.volume(ui, a);

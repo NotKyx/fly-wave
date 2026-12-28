@@ -601,7 +601,7 @@ fn window_buttons() {
     impl App for Strip {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
             background(ctx, self.2, 0x7a0c1e);
-            if let Some(n) = chrome::draw_controls(ctx, self.0, self.0, None) {
+            if let Some(n) = chrome::draw_controls(ctx, self.0, self.0, None, false) {
                 self.1 = Some(n);
             }
         }
@@ -922,7 +922,7 @@ impl App for Tour {
         }
         self.0.shell(ctx, self.1);
         #[cfg(windows)]
-        chrome::draw_controls(ctx, false, self.0.updater.offered().is_some() && !self.0.updater.visible(), None);
+        chrome::draw_controls(ctx, false, self.0.updater.offered().is_some() && !self.0.updater.visible(), None, false);
     }
 }
 

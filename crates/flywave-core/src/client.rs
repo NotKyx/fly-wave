@@ -171,6 +171,26 @@ impl ApiClient {
         body: Vec<u8>,
         headers: &[(&str, &str)],
     ) -> Result<Vec<u8>, SpotifyError> {
+        self.bytes_with_headers(Method::POST, url, body, headers).await
+    }
+
+    /// The same with PUT.
+    pub async fn put_bytes_with_headers(
+        &self,
+        url: &str,
+        body: Vec<u8>,
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, SpotifyError> {
+        self.bytes_with_headers(Method::PUT, url, body, headers).await
+    }
+
+    async fn bytes_with_headers(
+        &self,
+        method: Method,
+        url: &str,
+        body: Vec<u8>,
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, SpotifyError> {
         let has_ua = headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
@@ -181,7 +201,7 @@ impl ApiClient {
             .send_auth(|token| {
                 let mut req = self
                     .http
-                    .request(Method::POST, url)
+                    .request(method.clone(), url)
                     .header(AUTHORIZATION, format!("Bearer {token}"));
                 for (k, v) in headers {
                     req = req.header(*k, *v);

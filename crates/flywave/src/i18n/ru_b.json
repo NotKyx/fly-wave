@@ -435,5 +435,11 @@
   "Nothing new yet": "Пока ничего нового",
   "Follow artists to see their new music here.": "Подпишитесь на исполнителей, чтобы видеть здесь их новую музыку.",
   "Couldn’t load what’s new": "Не удалось загрузить новинки",
-  "today": "сегодня"
+  "today": "сегодня",
+  "Private session": "Приватный сеанс",
+  "Private session on": "Приватный сеанс включён",
+  "Private session off": "Приватный сеанс выключен",
+  "Turn off private session": "Выключить приватный сеанс",
+  "Couldn’t change the private session. Try again.": "Не удалось изменить приватный сеанс. Попробуйте ещё раз.",
+  "Your followers don’t see what you play, and it doesn’t change your recommendations. Your own history still keeps it. It covers your whole account and ends after 6 hours or when you close Fly Wave. One started on another device isn’t shown here.": "Подписчики не видят, что вы слушаете, и это не влияет на рекомендации. В вашей истории это останется. Действует для всего аккаунта и заканчивается через 6 часов или при закрытии Fly Wave. Сеанс, начатый на другом устройстве, здесь не отображается."
 }

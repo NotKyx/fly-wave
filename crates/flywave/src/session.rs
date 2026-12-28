@@ -487,6 +487,9 @@ impl Desk {
         ] {
             d.reload(r)
         }
+        if live {
+            d.end_old_private();
+        }
         d.v.history_loading = true;
         d.v.transition = Transition::Reveal;
         d.v.transition_at = -1.;
@@ -676,6 +679,7 @@ impl Desk {
         crate::tray::refresh_language();
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
+        self.leave_private();
         self.save();
         self.connect.close();
         self.player.stop();
@@ -1995,6 +1999,7 @@ impl Desk {
         self.track_transition(ctx, &display);
         self.audio = display;
         self.guide_tick();
+        self.private_tick(ctx);
         self.dj_tick(Some(ctx));
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -2025,6 +2030,7 @@ impl Desk {
                 // Settings ask for it when they open.
                 Event::CrossfadeMoved if self.v.fade.on_screen() => self.load_crossfade(),
                 Event::CrossfadeMoved => {}
+                Event::Private(on, taken) => self.private_set(ctx, on, taken),
                 Event::CrossfadeRead(moves, value) => self.crossfade_read(moves, value),
                 Event::CrossfadeSaved(done) => self.crossfade_saved(done, ctx),
                 Event::QualityKept(device, level, taken) => self.quality_kept(device, level, taken),

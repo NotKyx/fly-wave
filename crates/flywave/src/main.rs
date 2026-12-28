@@ -27,6 +27,7 @@ mod menus;
 mod native;
 mod pages;
 mod playback;
+mod private;
 mod quality;
 mod queue;
 mod session;
@@ -254,6 +255,7 @@ impl FlyWave {
     }
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
+            d.leave_private();
             d.save();
             d.connect.close();
             d.player.stop();
@@ -581,7 +583,8 @@ impl App for FlyWave {
             };
             let update = updater.offered().is_some() && !updater.visible();
             let timer = self.desk.as_ref().and_then(Desk::sleep_clock);
-            match chrome::controls(ctx, w, update, timer.as_deref()) {
+            let private = self.desk.as_ref().is_some_and(Desk::private_on);
+            match chrome::controls(ctx, w, update, timer.as_deref(), private) {
                 Some(chrome::Pressed::Update) => match &mut self.desk {
                     Some(d) => d.updater.open(ctx.time),
                     None => self.updater.open(ctx.time),
@@ -589,6 +592,11 @@ impl App for FlyWave {
                 Some(chrome::Pressed::TimerOff) => {
                     if let Some(d) = &mut self.desk {
                         d.clear_sleep(Some(ctx))
+                    }
+                }
+                Some(chrome::Pressed::PrivateOff) => {
+                    if let Some(d) = &mut self.desk {
+                        d.set_private(false)
                     }
                 }
                 None => {}
