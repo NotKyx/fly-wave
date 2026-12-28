@@ -357,6 +357,14 @@ impl Desk {
         extra.validate_eq();
         let cached_access = extra.dj_access;
         let account = s.username().unwrap_or_default();
+        if extra.from_another(&account) {
+            extra.forget_account();
+            last::forget();
+        }
+        let new_account = !account.is_empty() && extra.account != account;
+        if new_account {
+            extra.account = account.clone();
+        }
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
             api: ApiClient::from_session(&s),
@@ -435,7 +443,7 @@ impl Desk {
         // The servers still know the lists of the last run.
         d.v.sent_serial = now_ms() / 1000;
         d.recall_saved();
-        if language_first || discord_migrated || new_id || search_history_migrated {
+        if language_first || discord_migrated || new_id || search_history_migrated || new_account {
             d.save();
         }
         if !cfg!(test) {

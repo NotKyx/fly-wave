@@ -124,7 +124,7 @@ impl Desk {
                 WHITE,
             );
             let badge = sub(head, hw + 10., 7., 42., 20.);
-            ui.painter().fill(badge, 7., Color::white(0.16));
+            ui.painter().fill(badge, even(7.), Color::white(0.16));
             center(ui, badge, tr("Beta"), 11.5, Weight::Semibold, MUTED);
             ui.space(8.);
             let count = items.len();

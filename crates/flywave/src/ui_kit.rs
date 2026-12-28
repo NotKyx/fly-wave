@@ -9,7 +9,16 @@ pub const PINK: Color = Color::hex(0xff83ac);
 pub const PETROL: Color = Color::hex(0x0c252f);
 pub const SKY: Color = Color::hex(0xc2dff8);
 /// The Fly shape: two corners sweep round like a wing, two stay tight.
+/// Straight corners, all alike, in the minimalist theme.
 pub fn wing(r: f32) -> Corner {
+    if css::sharp() { even(r) } else { fly_wing(r) }
+}
+/// Corners all alike, as round as the theme lets them.
+pub fn even(r: f32) -> Corner {
+    Corner::Radius(if css::sharp() { r.min(css::EDGE) } else { r })
+}
+/// The Fly shape in every theme, for the DJ.
+pub fn fly_wing(r: f32) -> Corner {
     Corner::Wing {
         round: r,
         tight: (r * 0.26).max(3.5),
@@ -341,7 +350,7 @@ pub fn artist_links(
 /// horizontal offset for the following text.
 pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
     let badge = rect(a.left(), a.center().y - 9., 19., 18.);
-    ui.painter().fill(badge, 5.5, Color::white(0.26));
+    ui.painter().fill(badge, even(5.5), Color::white(0.26));
     center(ui, badge, "E", 12.5, Weight::Bold, WHITE);
     24.
 }

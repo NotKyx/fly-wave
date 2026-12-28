@@ -475,7 +475,7 @@ impl Desk {
             let opacity = ui.opacity;
             ui.opacity *= show;
             let mut p = ui.painter();
-            p.shadow(v, 30., 25., Color::black(0.48));
+            p.shadow(v, even(30.), 25., Color::black(0.48));
             self.movie.draw(ui, v, playing);
             ui.painter().stroke(v, wing(30.), 1., Color::white(0.2));
             ui.opacity = opacity;

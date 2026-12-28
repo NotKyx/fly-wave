@@ -743,11 +743,12 @@ mod imp {
                     NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
-                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW,
+                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, LoadIconW,
                     PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
-                    TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
+                    SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
                     TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_GETICON,
                     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+                    WM_TIMER,
                 },
             },
         },
@@ -757,11 +758,16 @@ mod imp {
     const CALLBACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
     const QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
     const SUBCLASS_ID: usize = 2;
+    /// While Windows starts, its taskbar can refuse the icon for a moment.
+    const RETRY_ID: usize = 0x7a71;
+    const RETRY_MS: u32 = if cfg!(test) { 40 } else { 2_000 };
+    const RETRIES: u32 = 15;
 
     static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
     static HICON_RAW: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
     static ACTIVE: AtomicBool = AtomicBool::new(false);
+    static TRIES: AtomicU32 = AtomicU32::new(0);
     static EXITING: AtomicBool = AtomicBool::new(false);
     static PLAYING: AtomicBool = AtomicBool::new(false);
     static TIP: Mutex<String> = Mutex::new(String::new());
@@ -802,8 +808,36 @@ mod imp {
         if HWND_RAW.load(Ordering::Relaxed) == 0 {
             return false;
         }
+        #[cfg(test)]
+        if REFUSED.load(Ordering::Relaxed) > 0 {
+            REFUSED.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
         let data = icon_data();
-        unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() }
+        // It can be there although Windows took too long to say so.
+        let there = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &data).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
+        };
+        if there {
+            ACTIVE.store(true, Ordering::Relaxed);
+        }
+        there
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub enum Retry {
+        Wait,
+        Stop,
+        /// Without an icon a hidden window could not be opened from anywhere.
+        Show,
+    }
+    pub fn after_try(there: bool, tries: u32, shown: bool) -> Retry {
+        match there {
+            true => Retry::Stop,
+            false if tries < RETRIES => Retry::Wait,
+            false if shown => Retry::Stop,
+            false => Retry::Show,
+        }
     }
 
     fn shown() -> bool {
@@ -944,6 +978,17 @@ mod imp {
             add_icon();
             return LRESULT(0);
         }
+        if msg == WM_TIMER && wp.0 == RETRY_ID {
+            let there = ACTIVE.load(Ordering::Relaxed) || add_icon();
+            let next = after_try(there, TRIES.fetch_add(1, Ordering::Relaxed) + 1, shown());
+            if next != Retry::Wait {
+                let _ = KillTimer(Some(window), RETRY_ID);
+            }
+            if next == Retry::Show {
+                show_window(window.0 as isize);
+            }
+            return LRESULT(0);
+        }
         if msg == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(window, Some(tray_proc), id);
         }
@@ -980,10 +1025,11 @@ mod imp {
         let created = wide("TaskbarCreated");
         let message = unsafe { RegisterWindowMessageW(PCWSTR(created.as_ptr())) };
         TASKBAR_CREATED.store(message, Ordering::Relaxed);
-        if add_icon() {
-            let _ = unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) };
-            WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
-            ACTIVE.store(true, Ordering::Relaxed);
+        let _ = unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) };
+        WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
+        if !add_icon() {
+            TRIES.store(0, Ordering::Relaxed);
+            unsafe { SetTimer(Some(hwnd), RETRY_ID, RETRY_MS, None) };
         }
     }
 
@@ -1034,15 +1080,73 @@ mod imp {
     pub fn shutdown() {
         if ACTIVE.swap(false, Ordering::Relaxed) {
             let data = icon_data();
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-                let _ = RemoveWindowSubclass(
-                    hwnd(HWND_RAW.load(Ordering::Relaxed)),
-                    Some(tray_proc),
-                    SUBCLASS_ID,
-                );
-            }
+            let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
         }
+        let raw = HWND_RAW.load(Ordering::Relaxed);
+        if raw != 0 {
+            let _ = unsafe { RemoveWindowSubclass(hwnd(raw), Some(tray_proc), SUBCLASS_ID) };
+        }
+    }
+
+    /// How many times the icon is refused, as Windows may do.
+    #[cfg(test)]
+    static REFUSED: AtomicU32 = AtomicU32::new(0);
+
+    /// Hidden windows of its own, whose icon comes late or never.
+    #[test]
+    #[ignore = "opens a window and an icon beside the clock"]
+    fn a_late_icon_comes_and_without_one_the_window_does() {
+        use rust_glass::winit::{
+            application::ApplicationHandler,
+            event::WindowEvent,
+            event_loop::{ActiveEventLoop, EventLoop},
+            platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},
+            window::WindowId,
+        };
+        #[derive(Default)]
+        struct Host(Vec<Arc<Window>>);
+        impl ApplicationHandler for Host {
+            fn resumed(&mut self, el: &ActiveEventLoop) {
+                for _ in 0..2 {
+                    let look = Window::default_attributes().with_title("Fly Wave (prueba)").with_visible(false);
+                    self.0.push(Arc::new(el.create_window(look).unwrap()));
+                }
+            }
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+        let mut el = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let mut host = Host::default();
+        let mut pump = |host: &mut Host| {
+            for _ in 0..50 {
+                el.pump_app_events(Some(std::time::Duration::from_millis(25)), host);
+            }
+        };
+        pump(&mut host);
+        REFUSED.store(3, Ordering::Relaxed);
+        init(host.0[0].clone());
+        assert!(!enabled());
+        pump(&mut host);
+        assert!(enabled(), "nobody asks for the icon again");
+        assert_eq!(host.0[0].is_visible(), Some(false), "it opens by itself");
+        shutdown();
+        while next().is_some() {}
+
+        REFUSED.store(1_000, Ordering::Relaxed);
+        init(host.0[1].clone());
+        pump(&mut host);
+        assert!(!enabled());
+        assert_eq!(host.0[1].is_visible(), Some(true), "it can not be opened from anywhere");
+        assert_eq!(next(), Some(Command::Show));
+        REFUSED.store(0, Ordering::Relaxed);
+        shutdown();
+    }
+
+    #[test]
+    fn a_hidden_window_is_shown_when_the_icon_never_comes() {
+        assert_eq!(after_try(true, 1, false), Retry::Stop);
+        assert_eq!(after_try(false, 1, false), Retry::Wait);
+        assert_eq!(after_try(false, RETRIES, false), Retry::Show);
+        assert_eq!(after_try(false, RETRIES, true), Retry::Stop);
     }
 
     pub fn refresh_language() {}

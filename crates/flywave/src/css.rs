@@ -56,6 +56,17 @@ pub fn set_dark(on: bool) {
     DARK.set(on)
 }
 
+/// How round the corners of the minimalist theme are: only enough for clean edges.
+pub const EDGE: f32 = 3.;
+thread_local!(static SHARP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// Whether corners are straight and all alike, instead of wings.
+pub fn sharp() -> bool {
+    SHARP.get()
+}
+pub fn set_sharp(on: bool) {
+    SHARP.set(on)
+}
+
 pub fn active() -> CustomTheme {
     if !dark() {
         return CustomTheme::default();
@@ -98,6 +109,15 @@ pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     ctx.theme.thick.inner_glow = glow(rust_glass::Material::THICK);
     ctx.theme.regular.inner_glow = glow(rust_glass::Material::REGULAR);
     ctx.theme.wing = 0.26;
+    ctx.theme.max_corner = sharp().then_some(EDGE);
+    for glass in [&mut ctx.theme.thick, &mut ctx.theme.regular] {
+        // Over black nothing else tells where a panel ends.
+        glass.outline = (sharp() && dark()).then_some(Color::white(0.11));
+        if sharp() {
+            // Along straight corners these lights meet in a line, like a frame.
+            (glass.inner_glow, glass.light_spill, glass.inner_shadow) = (0., 0., 0.);
+        }
+    }
     let bar = ctx.theme.accent;
     ctx.theme.scroll_bar = Some((sky().fade(0.5), bar));
 }

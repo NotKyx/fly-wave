@@ -252,6 +252,79 @@ async fn readme_pictures() {
     save(&host, "letra");
 }
 
+/// The places with corners of their own, in both themes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn theme_pictures() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (w, h) = (1440, 860);
+    let (mut host, mut app, list) = stage(w, h, 1., &covers).await;
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+    for (look, sharp, dark, plain) in
+        [("fly", false, false, false), ("recto", true, false, false), ("negro", true, true, true)]
+    {
+        (app.0.extra.sharp, app.0.extra.dark, app.0.extra.plain) = (sharp, dark, plain);
+        let mut shot = |app: &mut Show, name: &str| {
+            for _ in 0..40 {
+                host.step(app, 0.05, &[]);
+            }
+            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                .save(dir.join(format!("{look}-{name}.png"))).unwrap();
+        };
+        app.0.go(Route::home());
+        shot(&mut app, "inicio");
+        app.0.v.pane = Pane::Queue;
+        app.0.v.menu = Some(menus::Menu::track(song(1), None));
+        app.0.v.menu_pos = vec2(620., 300.);
+        shot(&mut app, "menu");
+        app.0.v.menu = Some(menus::Menu::Logout);
+        shot(&mut app, "aviso");
+        app.0.v.menu = None;
+        app.0.v.pane = Pane::None;
+        app.0.go(list.clone());
+        shot(&mut app, "lista");
+        app.0.go(Route::home());
+        app.0.dj_example(0., "algo tranquilo para la tarde", "Bajemos las revoluciones.");
+        shot(&mut app, "dj");
+        app.0.dj.open = false;
+        app.0.v.expanded = true;
+        shot(&mut app, "completa");
+        app.0.show_mode(1, 0.);
+        shot(&mut app, "letra");
+        app.0.show_mode(0, 0.);
+        app.0.v.expanded = false;
+    }
+    // Chosen in Settings, there and back.
+    (app.0.extra.sharp, app.0.extra.dark, app.0.extra.plain) = (false, false, false);
+    app.0.go(Route::Settings);
+    let mut then = |app: &mut Show, events: &[E], name: &str| {
+        for e in events {
+            host.step(app, 0.05, std::slice::from_ref(e));
+        }
+        for _ in 0..40 {
+            host.step(app, 0.05, &[]);
+        }
+        image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+            .save(dir.join(format!("ajustes-{name}.png"))).unwrap();
+        app.0.extra.sharp
+    };
+    let down = || E::Scroll(vec2(0., -420.));
+    let click = |x: f32| [E::PointerMoved(vec2(x, 357.)), E::PointerDown, E::PointerUp];
+    then(&mut app, &[], "arriba");
+    for name in ["1", "2", "3"] {
+        then(&mut app, &[E::PointerMoved(vec2(700., 450.)), down()], name);
+    }
+    assert!(then(&mut app, &click(1333.), "minimalista"), "nothing was chosen");
+    then(&mut app, &[E::PointerMoved(vec2(700., 450.)), E::Scroll(vec2(0., 420.))], "ecualizador");
+    then(&mut app, &[down()], "vuelta");
+    assert!(!then(&mut app, &click(1201.), "fly"));
+    assert!(matches!(wing(30.), Corner::Wing { .. }));
+}
+
 /// Draws each page for some seconds of a playing song, only when it asks to
 /// be drawn, and says how often that was and what it took of the processor.
 #[tokio::test(flavor = "multi_thread")]

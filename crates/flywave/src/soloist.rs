@@ -698,6 +698,15 @@ fn download(app: &Path) -> Result<Build> {
     result
 }
 
+/// What is left of an install that was cut short, as when the computer went off.
+fn drop_stages(app: &Path) {
+    for entry in std::fs::read_dir(app).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(|n| n.starts_with("staging-")) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn install(app: &Path, stage: &Path) -> Result<Build> {
     const BROKEN: &str = "Soloist does not run on this computer";
     let output = hidden(&stage.join(EXE))
@@ -1239,6 +1248,7 @@ impl Runner {
                 let _ = std::fs::remove_dir_all(home);
             }
         }
+        drop_stages(&self.app());
     }
 
     fn launch(&self, build: &Build, output: Option<&str>) -> Option<Process> {
@@ -1672,6 +1682,9 @@ mod tests {
         std::fs::create_dir(app.join("900-9.0")).unwrap(); // no program in it
         let found: Vec<u64> = builds(&app).iter().map(|b| b.built).collect();
         assert_eq!(found, [300, 100]);
+        drop_stages(&app);
+        assert!(!app.join("staging-500").exists() && app.join("300-3.0").join(EXE).exists());
+        assert!(app.join("bad-400-4.0").exists(), "it would be tried again");
         std::fs::remove_dir_all(app).unwrap();
     }
 

@@ -1401,7 +1401,7 @@ impl Desk {
                 if let Some(folder) = pick.folder.clone() {
                     let b = row(ui, 34.);
                     let (r, h) = hit(ui, "pick-back", b, tr("Back"));
-                    ui.painter().fill(b, 11., Color::white(0.06 * h));
+                    ui.painter().fill(b, even(11.), Color::white(0.06 * h));
                     ui.painter().icon(
                         vec2(b.left() + 14., b.center().y),
                         16.,
@@ -1486,7 +1486,7 @@ impl Desk {
                                 b,
                                 item_title(&item.uri, &item.name),
                             );
-                            ui.painter().fill(b, 11., Color::white(0.085 * h));
+                            ui.painter().fill(b, even(11.), Color::white(0.085 * h));
                             let is_folder = item.kind == LibraryKind::Folder;
                             let is_liked = item.kind == LibraryKind::LikedSongs;
                             let icon = if is_folder {

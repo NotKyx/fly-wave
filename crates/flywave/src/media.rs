@@ -1037,7 +1037,9 @@ impl Media {
         } else {
             Status::Paused
         };
-        let changed = self.last.as_ref().is_none_or(|(u, _)| u != &song.uri);
+        // Its name can come later than the song.
+        let key = format!("{} {}", song.uri, song.title);
+        let changed = self.last.as_ref().is_none_or(|(was, _)| *was != key);
         if changed {
             let d = self.controls.DisplayUpdater()?;
             d.ClearAll()?;
@@ -1053,7 +1055,7 @@ impl Media {
         }
         if changed || self.last.as_ref().is_none_or(|(_, s)| *s != status) {
             self.controls.SetPlaybackStatus(status)?;
-            self.last = Some((song.uri.clone(), status))
+            self.last = Some((key, status))
         } else if self.at.abs_diff(a.position_ms) < 1000 {
             return Ok(());
         }

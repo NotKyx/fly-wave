@@ -47,6 +47,9 @@ pub struct Theme {
     /// Shape of buttons, menus and dialogs: 0 rounds all corners alike. Above
     /// 0 they are wings, whose tight corners have this part of the radius.
     pub wing: f32,
+    /// Rounds the corners of buttons, menus and dialogs all alike and no more
+    /// than this, in place of wings.
+    pub max_corner: Option<f32>,
     /// Color of scroll bars at rest and under the pointer. None follows the
     /// surface.
     pub scroll_bar: Option<(Color, Color)>,
@@ -82,6 +85,7 @@ impl Default for Theme {
             blob: Material::BLOB,
             blob_labels: Material::BLOB_LABELS,
             wing: 0.0,
+            max_corner: None,
             scroll_bar: None,
             control_height: 36.0,
             spacing: 10.0,
@@ -98,7 +102,9 @@ impl Theme {
 
     /// Corners of a panel with this radius.
     pub fn corner(&self, radius: f32) -> Corner {
-        if self.wing > 0.0 {
+        if let Some(most) = self.max_corner {
+            Corner::Radius(radius.min(most))
+        } else if self.wing > 0.0 {
             Corner::Wing { round: radius, tight: (radius * self.wing).max(3.5) }
         } else {
             Corner::Radius(radius)
@@ -106,7 +112,7 @@ impl Theme {
     }
     /// Corners of a button that fills `rect`.
     pub fn pill(&self, rect: Rect) -> Corner {
-        if self.wing > 0.0 { self.corner(rect.height().min(rect.width()) * 0.5) } else { Corner::Capsule }
+        if self.wing > 0.0 || self.max_corner.is_some() { self.corner(rect.height().min(rect.width()) * 0.5) } else { Corner::Capsule }
     }
 
     /// How far the tint setting is past the default, from 0 to 1.

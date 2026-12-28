@@ -80,8 +80,11 @@ En tu PC las cifras pueden cambiar.
 - **Escuchar tu Spotify** sin tener la app oficial instalada ni abierta en segundo plano.
 - **Pedirle música al DJ** de Spotify, con la voz y el nombre que tenga en tu cuenta.
 - **Seguir la letra**, ver los créditos, ordenar tu biblioteca y buscar dentro de cada lista.
+- **Ordenar la cola** arrastrando canciones, quitar las que no quieras o vaciarla.
+- **Descubrir canciones con Smart Shuffle**, que suma recomendaciones de Spotify a tus listas y a Canciones que te gustan.
 - **Controlar otros dispositivos** con Spotify Connect.
 - **Ajustar el sonido** con el ecualizador y el Crossfade.
+- **Elegir su aspecto:** tema Fly o Minimalista, con esquinas rectas, y colores originales u oscuros.
 - **Olvidarte de abrirlo:** puede iniciar con Windows y quedarse en la bandeja.
 
 ## Así se ve
@@ -175,7 +178,9 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 **Fly Wave is a free, lightweight Spotify player for Windows, written in Rust.** It draws its own window, with no browser inside, and includes Spotify's DJ.
 
 - **Less memory:** 143 MB while playing, against 667 MB for the official app on the same PC. [How we measured it](#tu-música-con-mucha-menos-memoria) (in Spanish).
-- **Your Spotify:** playlists, queue, synced lyrics, the DJ and Spotify Connect, without the official app installed.
+- **Your Spotify:** playlists, synced lyrics, the DJ and Spotify Connect, without the official app installed.
+- **Your queue:** drag songs to reorder them, remove them or clear it all. Smart Shuffle adds Spotify's recommendations to your playlists and Liked Songs.
+- **Your look:** the Fly theme or a minimalist one with straight corners, in the original or dark colors.
 - **Your sound:** equalizer, Crossfade and a sleep timer that lowers the volume before stopping.
 - **In your language:** English, Spanish, German, Polish and Russian.
 

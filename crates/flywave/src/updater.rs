@@ -544,6 +544,14 @@ fn prune_previous() {
     let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
         return;
     };
+    // Only the first time: later ones can be waiting to be installed.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let mut first = false;
+    FIRST.call_once(|| first = true);
+    prune_beside(dir, name, first);
+}
+/// Old programs, and downloads that were cut short before they took its place.
+fn prune_beside(dir: &Path, name: &str, downloads: bool) {
     let prefix = format!("{name}.");
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -551,7 +559,8 @@ fn prune_previous() {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(name) = file.to_str() else { continue };
-        if name.starts_with(&prefix) && name.ends_with(".previous") {
+        let old = name.ends_with(".previous") || downloads && name.ends_with(".update");
+        if name.starts_with(&prefix) && old {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1271,10 +1280,13 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
 }
 
 // Keep the short in-app list available offline, including for manual upgrades.
-fn highlights() -> impl Iterator<Item = &'static str> {
+const NEW: &str = "## What’s new";
+/// Ideas for later versions, in the same list.
+const NEXT: &str = "## Coming next";
+fn highlights(part: &'static str) -> impl Iterator<Item = &'static str> {
     include_str!("../../../RELEASE_NOTES.md")
         .lines()
-        .skip_while(|line| *line != "## What’s new")
+        .skip_while(move |line| *line != part)
         .skip(1)
         .take_while(|line| !line.starts_with('#'))
         .filter_map(|line| line.strip_prefix("- "))
@@ -1290,19 +1302,23 @@ fn news_style() -> TextStyle {
     TextStyle::new(15.).weight(Weight::Medium).wrap(NEWS_WIDTH - 2. * PADDING - 62.)
 }
 
+/// Where the points begin, below the title and the tabs.
+const NEWS_TOP: f32 = 148.;
+const NEWS_GAP: f32 = 6.;
+
 /// Top and height of each point, below the title, and the height of the window
 /// around them. In a low window the last points are left out.
 fn news_rows(texts: &[f32], room: f32) -> (Vec<(f32, f32)>, f32) {
     let size = |below: f32| below + 14. + NEWS_BUTTON + 2. * PADDING;
-    let (mut rows, mut below) = (Vec::new(), 140.);
-    for height in texts.iter().map(|h| h.max(32.)) {
+    let (mut rows, mut below) = (Vec::new(), NEWS_TOP);
+    for height in texts.iter().map(|h| h.max(28.)) {
         if !rows.is_empty() && size(below + height) > room {
             break;
         }
         rows.push((below, height));
-        below += height + 8.;
+        below += height + NEWS_GAP;
     }
-    (rows, size(below - 8.))
+    (rows, size(below - NEWS_GAP))
 }
 
 fn pending_news(dir: &Path, current: &str) -> bool {
@@ -1334,6 +1350,10 @@ pub(super) struct News {
     opened: Option<f64>,
     closing: Option<f64>,
     pending: Option<PathBuf>,
+    /// What is new, or what comes next.
+    tab: usize,
+    #[cfg(test)]
+    tabs_y: f32,
 }
 
 impl News {
@@ -1386,28 +1406,57 @@ impl News {
         let mut done = ctx.input.take_key(Key::Escape)
             || ctx.input.take_key(Key::Enter)
             || ctx.input.take_key(Key::Space);
+        // The arrows turn the pages without having to reach the tabs first.
+        if ctx.input.take_key(Key::Right) {
+            self.tab = 1;
+        }
+        if ctx.input.take_key(Key::Left) {
+            self.tab = 0;
+        }
         let style = news_style();
-        let heights: Vec<f32> =
-            highlights().map(|line| ctx.text.layout(line, &style).size.y).collect();
-        let (rows, tall) = news_rows(&heights, body.height() - 8.);
+        let ideas = tr("These are ideas without a date. They can change.");
+        let pages: [Vec<&str>; 2] =
+            [highlights(NEW).collect(), highlights(NEXT).chain([ideas]).collect()];
+        let layouts = pages.each_ref().map(|lines| {
+            let heights: Vec<f32> =
+                lines.iter().map(|line| ctx.text.layout(line, &style).size.y).collect();
+            let (rows, tall) = news_rows(&heights, body.height() - 8.);
+            (heights, rows, tall)
+        });
+        // As tall as the longer page, so that the button stays in its place.
+        let tall = layouts[0].2.max(layouts[1].2);
         welcome_panel("updated", screen, vec2(NEWS_WIDTH, tall), t, top * 0.5)
             .order(Order::Popup)
             .show(ctx, |ui| {
                 let a = ui.available();
-                welcome_header(
-                    ui,
-                    tr("Fly Wave updated"),
-                    &tf("What’s new in {version}", &[("version", CURRENT_VERSION)]),
-                    t,
-                    false,
-                );
+                // A little higher than in other windows, to leave room for the tabs.
+                ui.in_rect("news-header", sub(a, 0., -8., a.width(), 104.), |ui| {
+                    welcome_header(ui, tr("Fly Wave updated"), "", t, false);
+                });
+                let new = tf("What’s new in {version}", &[("version", CURRENT_VERSION)]);
+                let tabs = sub(a, (a.width() - 400.) * 0.5, 104., 400., 34.);
+                #[cfg(test)]
+                {
+                    self.tabs_y = tabs.center().y;
+                }
+                ui.in_rect("news-tabs", tabs, |ui| {
+                    ui.add(segments(&mut self.tab, &[&new, tr("Coming next")]).width(400.))
+                });
+                let next = self.tab == 1;
+                let lines = &pages[self.tab.min(1)];
+                let (heights, rows, _) = &layouts[self.tab.min(1)];
                 let width = a.width() - 62.;
-                for (i, (line, (y, height))) in highlights().zip(rows).enumerate() {
-                    ui.painter()
-                        .icon(sub(a, 22., y, 24., height).center(), 17., Icon::Check, ACCENT);
+                for (i, (line, &(y, height))) in lines.iter().zip(rows).enumerate() {
+                    let aside = next && i + 1 == lines.len();
+                    if !aside {
+                        let (icon, color) =
+                            if next { (Icon::Clock, sky()) } else { (Icon::Check, ACCENT) };
+                        ui.painter().icon(sub(a, 22., y, 24., height).center(), 17., icon, color);
+                    }
                     let top = y + (height - heights[i]) * 0.5;
-                    ui.in_rect(("news", i), sub(a, 56., top, width, heights[i] + 2.), |ui| {
-                        ui.styled_text(line, style, text_color());
+                    let color = if aside { muted_color() } else { text_color() };
+                    ui.in_rect(("news", self.tab, i), sub(a, 56., top, width, heights[i] + 2.), |ui| {
+                        ui.styled_text(line, style, color);
                     });
                 }
                 done |= update_primary(
@@ -1437,6 +1486,22 @@ pub mod tests {
     use super::*;
 
     #[test]
+    fn what_an_update_leaves_behind_goes() {
+        let dir = std::env::temp_dir().join(format!("flywave-prune-{}", unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let left = |downloads| {
+            let all = ["FlyWave.exe", "FlyWave.exe.1.previous", "FlyWave.exe.2.update", "Other.exe.3.update"];
+            all.iter().for_each(|n| fs::write(dir.join(n), b"").unwrap());
+            prune_beside(&dir, "FlyWave.exe", downloads);
+            all.into_iter().filter(|n| dir.join(n).exists()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(true), ["FlyWave.exe", "Other.exe.3.update"]);
+        // One that was just downloaded waits for the listener.
+        assert_eq!(left(false), ["FlyWave.exe", "FlyWave.exe.2.update", "Other.exe.3.update"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn news_once_after_upgrade_only() {
         let dir = std::env::temp_dir().join(format!("flywave-news-{}", unique_suffix()));
         assert!(!pending_news(&dir, "0.1.2"));
@@ -1457,32 +1522,37 @@ pub mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(include_str!("../../../RELEASE_NOTES.md")
             .starts_with(&format!("# Fly Wave {CURRENT_VERSION}")));
-        assert!((1..=5).contains(&highlights().count()));
+        assert!((1..=5).contains(&highlights(NEW).count()));
+        assert!((1..=5).contains(&highlights(NEXT).count()));
     }
 
     #[test]
     fn news_fits_between_title_and_button() {
         let (rows, tall) = news_rows(&[20.; 3], 900.);
-        assert_eq!(rows, [(140., 32.), (180., 32.), (220., 32.)]);
-        assert_eq!(tall, 252. + 14. + NEWS_BUTTON + 2. * PADDING);
+        assert_eq!(rows, [(148., 28.), (182., 28.), (216., 28.)]);
+        assert_eq!(tall, 244. + 14. + NEWS_BUTTON + 2. * PADDING);
         // A low window keeps the first points, and always one.
         let (rows, tall) = news_rows(&[40.; 5], 450.);
         assert!(rows.len() == 3 && tall <= 450.);
         assert_eq!(news_rows(&[40.; 5], 0.).0.len(), 1);
         // All of these notes are there in the smallest window the app has.
         let mut ctx = Context::new();
-        let heights: Vec<f32> =
-            highlights().map(|line| ctx.text.layout(line, &news_style()).size.y).collect();
         let two_lines = ctx.text.layout("A\nA", &news_style()).size.y;
-        assert!(heights.iter().all(|h| *h <= two_lines + 1.), "{heights:?}");
-        let (rows, _) = news_rows(&heights, 540. - 36. - 8.);
-        assert_eq!(rows.len(), heights.len());
+        for (part, after) in [(NEW, None), (NEXT, Some("A"))] {
+            let heights: Vec<f32> = highlights(part)
+                .chain(after)
+                .map(|line| ctx.text.layout(line, &news_style()).size.y)
+                .collect();
+            assert!(heights.iter().all(|h| *h <= two_lines + 1.), "{part}: {heights:?}");
+            let (rows, _) = news_rows(&heights, 540. - 36. - 8.);
+            assert_eq!(rows.len(), heights.len(), "{part}: {heights:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "draws what is new on a GPU, in FLYWAVE_SETUP_SHOTS"]
     async fn news_screens() {
-        use rust_glass::headless::Headless;
+        use rust_glass::{headless::Headless, input::Event};
         struct Shown(News, ImageId);
         impl App for Shown {
             fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
@@ -1497,11 +1567,29 @@ pub mod tests {
             host.ctx.theme.dark = true;
             css::apply_to_context(&mut host.ctx, ACCENT);
             let mut app = Shown(News::default(), glow(&mut host.ctx));
-            host.settle(&mut app, 0.6);
-            image::RgbaImage::from_raw(w, h, host.pixels())
-                .unwrap()
-                .save(dir.join(format!("novedades-{w}.png")))
-                .unwrap();
+            for (look, sharp, dark) in
+                [("fly", false, false), ("fly-oscuro", false, true), ("recto", true, false), ("recto-oscuro", true, true)]
+            {
+                Extras { sharp, dark, ..Default::default() }.apply_look(&mut host.ctx);
+                for (key, tab, name) in [(Key::Left, 0, "nuevo"), (Key::Right, 1, "viene")] {
+                    host.step(&mut app, 0.04, &[Event::Key(key)]);
+                    assert_eq!(app.0.tab, tab);
+                    host.settle(&mut app, 0.6);
+                    image::RgbaImage::from_raw(w, h, host.pixels())
+                        .unwrap()
+                        .save(dir.join(format!("novedades-{w}-{look}-{name}.png")))
+                        .unwrap();
+                }
+            }
+            // The tabs answer to the pointer too, without closing the window.
+            let (middle, top) = (w as f32 * 0.5, app.0.tabs_y);
+            for (x, tab) in [(middle - 100., 0), (middle + 100., 1)] {
+                for e in [Event::PointerMoved(vec2(x, top)), Event::PointerDown, Event::PointerUp] {
+                    host.step(&mut app, 0.04, &[e]);
+                }
+                assert_eq!(app.0.tab, tab);
+            }
+            assert!(app.0.closing.is_none());
         }
     }
 

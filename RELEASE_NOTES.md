@@ -1,9 +1,17 @@
-# Fly Wave 0.3.0
+# Fly Wave 0.4.0
 
 ## What’s new
 
-- Configurar Fly Wave ya no necesita el móvil: pones tu clave de Spotify una vez y el reproductor se conecta solo.
-- Cada lista tiene su buscador (Ctrl + F), que no mira los acentos, y un botón que baja hasta la canción que suena.
-- Los paneles se agrandan arrastrando su borde. El temporizador muestra arriba cuánto falta y baja el volumen antes de parar.
-- Minimizar y cerrar ya no fallan, al reabrir sigue tu última canción y su nombre sale enseguida, sin «Cargando pista…».
-- Avisa antes de repetir una canción en una lista, y Ajustes muestra la calidad real de lo que suena.
+- La cola ya se puede cambiar: arrastra las canciones para ordenarlas, quítalas con la × o vacíala entera.
+- Smart Shuffle: el aleatorio puede sumar recomendaciones de Spotify a tus listas y a Canciones que te gustan.
+- Tema Minimalista, en Ajustes → Apariencia: esquinas rectas en toda la app, con los colores que prefieras.
+- La cola ya no se pierde al pasar la música a otro dispositivo, y las canciones no se quedan «cargando» mientras suenan.
+- Los álbumes se separan por disco y muestran su fecha completa. Al encender el PC, la app ya no puede quedar invisible.
+
+## Coming next
+
+- Novedades de tus artistas: sus discos y canciones nuevas, juntos.
+- Sesión privada: escuchar sin que cuente en tu perfil de Spotify.
+- En la página de cada artista, las canciones suyas que ya te gustan.
+- Arrastrar canciones a tus listas y elegir varias a la vez.
+- En estudio: ver qué escuchan tus amigos y oír música en grupo.

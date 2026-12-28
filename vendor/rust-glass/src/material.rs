@@ -159,6 +159,9 @@ pub struct Material {
     /// glass stretches more as it speeds up and slows down, and wobbles
     /// longer before it settles. 0.5 is the default of every preset.
     pub liquidity: f32,
+    /// A thin line of this color along the outline, for glass that would not
+    /// stand out from what is behind it.
+    pub outline: Option<Color>,
 }
 
 impl Material {
@@ -193,6 +196,7 @@ impl Material {
         tint_follow: 1.0,
         glass_tint_response: 1.0,
         liquidity: 0.5,
+        outline: None,
     };
 
     /// Clear glass that stays transparent, for controls over photos and video.
@@ -396,6 +400,7 @@ impl Material {
             tint_follow: l(self.tint_follow, o.tint_follow),
             glass_tint_response: l(self.glass_tint_response, o.glass_tint_response),
             liquidity: l(self.liquidity, o.liquidity),
+            outline: if t < 0.5 { self.outline } else { o.outline },
         }
     }
 }

@@ -194,7 +194,7 @@ impl Movie {
         }
         if let Frame::Shown(id, _) = *frame {
             let mut p = ui.painter();
-            let mask = p.add_mask(a, 30., false, Default::default());
+            let mask = p.add_mask(a, even(30.), false, Default::default());
             p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))
         }
     }

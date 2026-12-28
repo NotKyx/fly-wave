@@ -440,6 +440,8 @@ pub struct Extras {
     pub pane_w: f32,
     /// Black and grays instead of petrol.
     pub dark: bool,
+    /// The minimalist theme: straight corners instead of wings.
+    pub sharp: bool,
     /// Size of the interface: tens of percent above or below 100%.
     pub size_step: i8,
     pub eco: bool,
@@ -489,6 +491,9 @@ pub struct Extras {
     pub local_recent: Vec<RecentItem>,
     #[serde(default)]
     pub search_history_v2: bool,
+    /// Whose searches and songs these are.
+    #[serde(default)]
+    pub account: String,
     #[serde(default)]
     pub hidden_recent: Vec<String>,
     #[serde(default)]
@@ -568,6 +573,11 @@ impl Extras {
     pub fn size_index(&self) -> usize {
         (self.size_step.clamp(-3, 3) + 3) as usize
     }
+    /// Whether what is kept here is from somebody else, who did not sign out.
+    /// Without both names nothing is known.
+    pub fn from_another(&self, account: &str) -> bool {
+        !account.is_empty() && !self.account.is_empty() && self.account != account
+    }
     /// What belongs to the account that signs out, not to this computer.
     pub fn forget_account(&mut self) {
         self.soloist = None;
@@ -579,13 +589,15 @@ impl Extras {
         self.history.clear();
         self.local_recent.clear();
         self.hidden_recent.clear();
+        self.account.clear();
     }
     /// The next frame is drawn with the chosen size and colors.
     pub fn apply_look(&self, ctx: &mut Context) {
         let zoom = (self.size_index() + 7) as f32 / 10.;
-        if ctx.zoom != zoom || css::dark() != self.dark {
+        if ctx.zoom != zoom || css::dark() != self.dark || css::sharp() != self.sharp {
             ctx.zoom = zoom;
             css::set_dark(self.dark);
+            css::set_sharp(self.sharp);
             css::apply_to_context(ctx, ACCENT);
             ctx.request_repaint();
         }
@@ -1268,6 +1280,51 @@ mod tests {
         assert!(discs(&[0, 0, 1]).is_empty(), "Spotify did not say");
     }
     #[test]
+    fn the_minimalist_theme_changes_every_corner_but_the_dj() {
+        let mut ctx = Context::new();
+        let button = rect(0., 0., 90., 36.);
+        let mut x = Extras::default();
+        css::apply_to_context(&mut ctx, ACCENT);
+        x.apply_look(&mut ctx);
+        assert!(matches!(crate::ui_kit::wing(30.), Corner::Wing { .. }));
+        assert!(matches!(ctx.theme.corner(30.), Corner::Wing { .. }));
+        assert_eq!(crate::ui_kit::even(12.), Corner::Radius(12.));
+        x.sharp = true;
+        x.apply_look(&mut ctx);
+        let straight = Corner::Radius(css::EDGE);
+        for corner in [
+            crate::ui_kit::wing(30.),
+            crate::ui_kit::blade(button),
+            crate::ui_kit::even(12.),
+            ctx.theme.corner(30.),
+            ctx.theme.pill(button),
+        ] {
+            assert_eq!(corner, straight);
+        }
+        assert!(matches!(crate::ui_kit::fly_wing(16.), Corner::Wing { .. }));
+        // The colors are chosen apart. Only over black is a line needed.
+        assert!(!css::dark() && ctx.theme.thick.outline.is_none());
+        x.dark = true;
+        x.apply_look(&mut ctx);
+        assert!(css::dark() && ctx.theme.thick.outline.is_some());
+        x.sharp = false;
+        x.apply_look(&mut ctx);
+        assert!(ctx.theme.thick.outline.is_none(), "the Fly theme stays as it was");
+        assert_eq!(ctx.theme.pill(button), crate::ui_kit::blade(button));
+    }
+    #[test]
+    fn what_somebody_else_left_is_not_shown() {
+        let of = |account: &str| Extras { account: account.into(), ..Default::default() };
+        assert!(of("ana").from_another("luis"));
+        assert!(!of("ana").from_another("ana"));
+        // From a version that did not say, or without an answer from Spotify.
+        assert!(!of("").from_another("luis") && !of("ana").from_another(""));
+        let mut left = of("ana");
+        left.history.push("a song".into());
+        left.forget_account();
+        assert!(left.history.is_empty() && left.account.is_empty());
+    }
+    #[test]
     fn the_volume_goes_down_before_the_timer_and_comes_back() {
         let secs = Duration::from_secs;
         let mut lull = Lull { base: 0.8, shown: 0.8, over: None };
@@ -1449,7 +1506,7 @@ mod tests {
     #[test]
     fn older_settings_keep_the_size_and_colors_they_had() {
         let mut x: Extras = serde_json::from_str("{}").unwrap();
-        assert_eq!((SIZES[x.size_index()], x.dark), ("100%", false));
+        assert_eq!((SIZES[x.size_index()], x.dark, x.sharp), ("100%", false, false));
         for (step, label) in [(-3, "70%"), (3, "130%"), (-128, "70%"), (127, "130%")] {
             x.size_step = step;
             assert_eq!(SIZES[x.size_index()], label);

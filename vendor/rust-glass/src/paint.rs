@@ -701,5 +701,10 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
+        if let Some(line) = m.outline {
+            for sh in &g.shapes {
+                self.stroke(sh.rect, sh.corner, 1.0, line.fade(g.presence));
+            }
+        }
     }
 }

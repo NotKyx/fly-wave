@@ -183,7 +183,7 @@ impl Desk {
                                     .as_deref()
                                     .is_some_and(|u| u.starts_with("spotify:artist:"));
                                 let (r, h) = hit(ui, key, b, &person.name);
-                                ui.painter().fill(b, 11., Color::white(0.075 * h));
+                                ui.painter().fill(b, even(11.), Color::white(0.075 * h));
                                 let name_color = if clickable {
                                     muted_color().lerp(WHITE, h).lerp(ACCENT, h * 0.45)
                                 } else {

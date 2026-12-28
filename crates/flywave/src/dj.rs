@@ -943,7 +943,9 @@ impl Desk {
             let neck = rect(x - width * 0.5, top, width, tip - top);
             shapes.push(GlassShape::new(neck, Corner::Capsule).tint(Some(tint)));
         }
-        let mut glass = Glass::group(shapes, ctx.theme.regular).fuse(fuse);
+        // Round in every theme, so without the line of the others.
+        let material = Material { outline: None, ..ctx.theme.regular };
+        let mut glass = Glass::group(shapes, material).fuse(fuse);
         ctx.prepare_glass(id, &mut glass, false);
         let mut ui = Ui::new(ctx, layer, id, a);
         ui.surface = Surface::Glass { dark: 1. };
@@ -1222,9 +1224,9 @@ impl Desk {
             true,
             Tuning::SMOOTH,
         );
-        ui.painter().fill(card, wing(16.), Color::white(0.035 + h * 0.08));
+        ui.painter().fill(card, fly_wing(16.), Color::white(0.035 + h * 0.08));
         ui.painter()
-            .stroke(card, wing(16.), 1., Color::white(0.24 + h * 0.16));
+            .stroke(card, fly_wing(16.), 1., Color::white(0.24 + h * 0.16));
         let layout = ui.layout_text(
             &query,
             &TextStyle::new(15.)

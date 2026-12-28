@@ -810,6 +810,12 @@ impl Desk {
             );
         }
         section(ui, tr("Appearance"));
+        let b = self.setting(ui, tr("Theme"));
+        let mut theme = self.extra.sharp as usize;
+        ui.in_rect("theme", b, |ui| {
+            ui.add(segments(&mut theme, &["Fly", tr("Minimalist")]).width(b.width()))
+        });
+        self.extra.sharp = theme == 1;
         let b = self.setting(ui, tr("Colors"));
         let mut look = self.extra.dark as usize;
         ui.in_rect("colors", b, |ui| {

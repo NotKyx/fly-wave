@@ -699,7 +699,7 @@ impl Desk {
                         });
                     let f = row(ui, 36.);
                     let (fr, fh) = hit(ui, "clear-search-history", f, tr("Clear search history"));
-                    ui.painter().fill(f, 12., Color::white(fh * 0.06));
+                    ui.painter().fill(f, even(12.), Color::white(fh * 0.06));
                     ui.painter().icon(
                         vec2(f.left() + 15., f.center().y),
                         16.,
