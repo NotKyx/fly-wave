@@ -1,9 +1,13 @@
 use super::*;
 use menus::Menu;
+use queue::{landed, Change, Shown};
 use rust_glass::geometry::smoothstep;
 use flywave_player::{UpcomingItem, UpcomingSource};
 use std::hash::{Hash, Hasher};
 use worker::{FPS, VH, VW};
+const QUEUE_ROW: f32 = 44.;
+/// How long a removed song takes to leave its place to the next, in seconds.
+const QUEUE_CLOSES: f64 = 0.2;
 const CANVAS_RETRY_DELAYS: [f64; 3] = [1.5, 4., 10.];
 struct QueueEntry {
     snapshot: usize,
@@ -647,9 +651,15 @@ impl Desk {
                 }
                 continue;
             }
-            if icon(ui, s, rect(x + dx - 19., y + 3., 38., 38.), i, s, on) {
+            let b = rect(x + dx - 19., y + 3., 38., 38.);
+            if i == Icon::Shuffle {
+                if self.shuffle_button(ui, "shuffle", b) {
+                    self.next_shuffle();
+                }
+                continue;
+            }
+            if icon(ui, s, b, i, s, on) {
                 match i {
-                    Icon::Shuffle => self.toggle_shuffle_active(),
                     Icon::Backward => self.skip(-1),
                     Icon::Forward => self.skip(1),
                     _ => self.cycle_repeat_active(),
@@ -791,7 +801,16 @@ impl Desk {
         label: &str,
         entries: &mut Vec<QueueEntry>,
     ) {
-        let b = row(ui, 26.);
+        let own = id == "queue-user";
+        let can = match self.queue_change() {
+            Change::Everything => true,
+            Change::Queued => own,
+            Change::Nothing => false,
+        };
+        let b = row(ui, 28.);
+        if own && can && quiet_button(ui, "queue-clear", b, tr("Clear queue")) {
+            self.queue_remove(&entries.iter().map(|e| e.snapshot).collect::<Vec<_>>());
+        }
         if b.intersects(&ui.clip) {
             text(
                 ui,
@@ -805,8 +824,20 @@ impl Desk {
         if entries.is_empty() {
             return;
         }
+        // The songs below a removed one close its gap, instead of jumping.
+        let gone = self.v.queue_gone.clone().filter(|_| !self.extra.reduce).and_then(|(key, at)| {
+            let left = 1. - ((ui.ctx.time - at) / QUEUE_CLOSES).clamp(0., 1.) as f32;
+            (left > 0.).then_some((key, left.powi(3)))
+        });
+        if gone.is_some() {
+            ui.ctx.request_repaint();
+        }
+        let room = if can { 32. } else { 0. };
         let (changed, responses) = ui.reorder_with_responses(id, entries, |ui, entry| {
-            let b = row(ui, 44.);
+            if let Some((_, left)) = gone.as_ref().filter(|(key, _)| *key == entry.key) {
+                ui.space((QUEUE_ROW + ui.spacing) * left);
+            }
+            let b = row(ui, QUEUE_ROW);
             if !b.intersects(&ui.clip) {
                 return;
             }
@@ -823,20 +854,22 @@ impl Desk {
             self.cover(ui, sub(b, 5., 6., 32., 32.), &t.art, false, Icon::Music);
             text(
                 ui,
-                sub(b, 47., 1., b.width() - 52., 21.),
+                sub(b, 47., 1., b.width() - 52. - room, 21.),
                 &t.title,
                 14.,
                 Weight::Semibold,
                 WHITE,
             );
-            let artist_x = if t.explicit {
-                47. + explicit_badge(ui, sub(b, 47., 21., 17., 19.))
-            } else {
-                47.
-            };
+            let mut artist_x = 47.;
+            if self.recommended(&t.uri) {
+                artist_x += smart_mark(ui, sub(b, artist_x, 21., 17., 19.));
+            }
+            if t.explicit {
+                artist_x += explicit_badge(ui, sub(b, artist_x, 21., 17., 19.));
+            }
             text(
                 ui,
-                sub(b, artist_x, 21., (b.width() - artist_x - 5.).max(10.), 19.),
+                sub(b, artist_x, 21., (b.width() - artist_x - 5. - room).max(10.), 19.),
                 &t.artist_names,
                 12.,
                 Weight::Regular,
@@ -844,13 +877,45 @@ impl Desk {
             );
         });
         if changed {
-            ui.ctx.toast(Some(Icon::Info), tr("Queue is controlled on the active device."));
+            let order: Vec<_> = entries.iter().map(|e| e.snapshot).collect();
+            if can {
+                if let Some((song, beside, after)) = landed(&order) {
+                    self.queue_move(song, beside, after);
+                }
+            } else {
+                ui.ctx.toast(Some(Icon::Info), if self.audio.context_uri == flywave_core::dj::URI {
+                    tr("The DJ chooses the order.")
+                } else if self.v.parked.is_some() || self.v.starting.is_some() {
+                    tr("Start the music first, then change what comes next.")
+                } else {
+                    tr("Queue is controlled on the active device.")
+                });
+            }
             return;
         }
-        for (entry, r) in entries.iter().zip(responses.iter()) {
+        let still = ui.ctx.dragged_id().is_none();
+        for (n, (entry, r)) in entries.iter().zip(responses.iter()).enumerate() {
             let t = &entry.item.track;
+            let from = can.then(|| (menus::QUEUE.to_owned(), entry.snapshot.to_string()));
             if r.rect.intersects(&ui.clip) {
-                self.v.right_targets.push((r.rect, Menu::track(t.clone(), None)));
+                self.v.right_targets.push((r.rect, Menu::track(t.clone(), from.clone())));
+                if can && still {
+                    let a = rect(r.rect.right() - 36., r.rect.bottom() - 38., 32., 32.);
+                    let key = ("queue-remove", &entry.key);
+                    let id = ui.make_id(key);
+                    let over = ui.ctx.input.pointer.is_some_and(|p| r.rect.contains(p) && ui.clip.contains(p));
+                    let shown = over || ui.ctx.shows_focus(id);
+                    let t = ui.ctx.animate_bool(id.with("shown"), shown, Tuning::SNAP);
+                    let opacity = ui.opacity;
+                    ui.opacity *= t.clamp(0., 1.);
+                    let out = icon(ui, key, a, Icon::Close, tr("Remove from queue"), false);
+                    ui.opacity = opacity;
+                    if out {
+                        self.v.queue_gone = entries.get(n + 1).map(|e| (e.key.clone(), ui.ctx.time));
+                        self.queue_remove(&[entry.snapshot]);
+                        return;
+                    }
+                }
             }
             if r.clicked() {
                 if self.play_upcoming_hosted(entry.snapshot) {
@@ -863,9 +928,32 @@ impl Desk {
                 }
             }
             if r.secondary_clicked {
-                self.popup(ui.ctx, Menu::track(t.clone(), None))
+                self.popup(ui.ctx, Menu::track(t.clone(), from))
             }
         }
+    }
+    /// Off, shuffle, and Smart Shuffle with a spark on it.
+    pub fn shuffle_button(&mut self, ui: &mut Ui, key: &'static str, a: Rect) -> bool {
+        let smart = self.smart();
+        let label = tr(if smart { "Smart Shuffle" } else { "Shuffle" });
+        let clicked = icon(ui, key, a, Icon::Shuffle, label, self.audio.shuffle);
+        let id = ui.make_id((key, "smart"));
+        let t = ui.ctx.animate_bool(id, smart, Tuning::PRESS);
+        if t > 0.01 {
+            let waits = self.smart_loading();
+            let light = if waits && !self.extra.reduce {
+                ui.ctx.request_repaint();
+                0.55 + 0.35 * (ui.ctx.time * 6.).sin() as f32
+            } else if waits {
+                0.5
+            } else {
+                1.
+            };
+            let side = a.width().min(a.height()).min(40.);
+            let at = a.center() + vec2(side * 0.36, -side * 0.3);
+            ui.painter().icon(at, side * 0.34 * (0.6 + 0.4 * t), Icon::Sparkles, accent_color().fade(light * t.min(1.)));
+        }
+        clicked
     }
     pub fn drawer(&mut self, ctx: &mut Context, a: Rect, pane_t: f32) {
         if self.v.pane != Pane::None {
@@ -966,6 +1054,9 @@ impl Desk {
                             Weight::Semibold,
                             WHITE,
                         );
+                        if self.recommended(&t.uri) {
+                            smart_mark(ui, sub(b, b.width() - 28., 6., 17., 20.));
+                        }
                         let current = hit(ui, "current", b, &t.title).0;
                         if current.clicked() {
                             self.v.expanded = true;
@@ -989,7 +1080,11 @@ impl Desk {
                     }
                     let mut counts: HashMap<String, usize> = HashMap::new();
                     let mut entries = Vec::with_capacity(audio.upcoming.len());
+                    let mut shown = Shown::default();
                     for (n, item) in audio.upcoming.iter().enumerate() {
+                        if !shown.takes(matches!(item.source, UpcomingSource::UserQueue(_))) {
+                            continue;
+                        }
                         let count = counts.entry(item.track.uri.clone()).or_default();
                         let key = format!("{}#{}", item.track.uri, *count);
                         *count += 1;

@@ -1116,16 +1116,15 @@ impl Desk {
                     self.start(name, u, ts, 0)
                 }
             }
-            if icon(
-                ui,
-                "random",
-                sub(a, 62., 7., 44., 44.),
-                Icon::Shuffle,
-                tr("Shuffle"),
-                self.audio.shuffle,
-            ) {
+            let random = sub(a, 62., 7., 44., 44.);
+            let pressed = if on {
+                self.shuffle_button(ui, "random", random)
+            } else {
+                icon(ui, "random", random, Icon::Shuffle, tr("Shuffle"), self.audio.shuffle)
+            };
+            if pressed {
                 if on {
-                    self.toggle_shuffle_active()
+                    self.next_shuffle()
                 } else {
                     self.player.set_shuffle(true);
                     // The list below starts with this, before the player answers.

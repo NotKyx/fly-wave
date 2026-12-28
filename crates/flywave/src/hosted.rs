@@ -28,6 +28,9 @@ pub struct Sent {
     pub label: String,
     /// The names of the songs in a list of the app's own, in order.
     pub songs: Vec<String>,
+    /// Shuffled already when it was sent, to come in the order seen before.
+    /// Soloist does not know, and must not shuffle it again.
+    pub mixed: bool,
 }
 
 /// Shuffle and repeat as the listener wants them in Soloist, until the servers
@@ -160,6 +163,10 @@ pub struct Starting {
 }
 
 impl Starting {
+    /// It is the song that plays, sent again with other songs after it.
+    pub fn go_on(&mut self, upcoming: Arc<Vec<flywave_player::UpcomingItem>>) {
+        (self.again, self.upcoming) = (true, upcoming);
+    }
     fn new(track: Track, command: Value) -> Self {
         Self {
             position_ms: command["options"]["seek_to"].as_u64().unwrap_or(0),
@@ -558,7 +565,8 @@ impl Desk {
         }
         let cluster = self.v.connect.cluster.as_ref();
         self.v.sent_over = cluster.filter(|c| c.active_device_id == to).map(|c| c.player.track.uri.clone());
-        self.connect.play(to, waiting_there(command, shown.shuffle, shown.repeat));
+        let shuffle = shown.shuffle && !self.v.sent.mixed;
+        self.connect.play(to, waiting_there(command, shuffle, shown.repeat));
         self.v.connect_pending = Some((to.into(), now));
         true
     }
@@ -599,7 +607,7 @@ impl Desk {
         }
         self.v.started = true;
         self.v.modes = (p.shown.context_uri != dj::URI)
-            .then(|| Modes::new(p.shown.shuffle, p.shown.repeat));
+            .then(|| Modes::new(p.shown.shuffle && !self.v.sent.mixed, p.shown.repeat));
         self.send_hosted(p.track, p.command);
         if let Some(start) = self.v.starting.as_mut() {
             start.again = true;
@@ -667,7 +675,7 @@ impl Desk {
         let queued = !self.v.queued.is_empty();
         if let Some(next) = upcoming.first().filter(|_| !queued) {
             let same = command.and_then(|c| next_in_list(c, &next.track.uri));
-            let modes = Modes::new(self.audio.shuffle, self.audio.repeat);
+            let modes = Modes::new(self.audio.shuffle && !self.v.sent.mixed, self.audio.repeat);
             let (track, command) = if let Some(command) = same {
                 self.v.modes = (self.v.sent.uri != dj::URI).then_some(modes);
                 (next.track.clone(), command)
@@ -754,7 +762,7 @@ impl Desk {
             && self.own_context(uri, 0).is_none()
     }
     /// The songs of a loaded list as `start` plays them.
-    fn page_songs(&self, uri: &str) -> Option<Vec<Track>> {
+    pub fn page_songs(&self, uri: &str) -> Option<Vec<Track>> {
         let mut all = match self.pages.get(&Route::item(uri))?.as_ref() {
             Page::List(l) => self.playlist_tracks_ordered(l),
             Page::Album(a) => a.tracks.clone(),
@@ -789,6 +797,7 @@ impl Desk {
         if !self.hosted() || !ours(&track.uri) {
             return None;
         }
+        self.v.mixed_here = None;
         // Their names are known here, also those of the DJ's songs.
         self.keep_names(s.tracks[s.index..].iter().take(64));
         let (shuffle, repeat) = (self.audio.shuffle, self.audio.repeat);
@@ -806,6 +815,7 @@ impl Desk {
         } else if let Some(context) = self
             .own_context(s.uri, s.tracks.len())
             .filter(|_| shuffle || !repeated(s.tracks, s.index))
+            .filter(|_| !self.brought(&track.uri))
         {
             let command = context_command(&context, Some(&track.uri), options);
             (context, command)
@@ -826,11 +836,31 @@ impl Desk {
             uri: s.uri.to_owned(),
             label: s.label.to_owned(),
             songs,
+            mixed: false,
         };
         self.v.modes = modes;
         Some((track.clone(), command))
     }
-    fn send_hosted(&mut self, track: Track, command: Value) {
+    /// Songs in this very order, under the name of the list they are from.
+    /// `mixed`: they are shuffled, and shown so.
+    pub fn exact_command(&mut self, s: &Selection, mixed: bool) -> Option<(Track, Value)> {
+        let track = s.tracks.get(s.index)?;
+        if !self.hosted() || !ours(&track.uri) {
+            return None;
+        }
+        self.keep_names(s.tracks[s.index..].iter().take(64));
+        self.v.sent_serial += 1;
+        let context = format!("{LIST}{}", self.v.sent_serial);
+        let mut options = options(s.position_ms);
+        options["player_options_override"] = json!({ "shuffling_context": false });
+        let command = list_command(&context, s.tracks, s.index, false, options);
+        let songs = command["context"]["pages"][0]["tracks"].as_array().into_iter().flatten();
+        let songs = songs.filter_map(|t| t["uid"].as_str().map(str::to_owned)).collect();
+        self.v.sent = Sent { context, uri: s.uri.to_owned(), label: s.label.to_owned(), songs, mixed };
+        self.v.modes = Some(Modes::new(false, self.audio.repeat));
+        Some((track.clone(), command))
+    }
+    pub fn send_hosted(&mut self, track: Track, command: Value) {
         // The DJ's last words end by themselves while Soloist gets ready.
         let l = &self.local;
         let words = l.context_uri == VOICE && l.position_ms + 600 >= l.duration_ms;
@@ -890,6 +920,24 @@ impl Desk {
             .collect();
         let index = ahead.min(tracks.len().checked_sub(1)?);
         let position_ms = if ahead == 0 { a.position_ms } else { 0 };
+        // What was shuffled here, or by Smart Shuffle, is only in what comes
+        // next, and Spotify would shuffle it again.
+        let here = self.v.mixed_here.as_ref() == Some(&a.context_uri);
+        if a.shuffle && (here || self.smart_songs(&a.context_uri).is_some()) {
+            let there: HashSet<&str> = tracks.iter().map(|t| t.uri.as_str()).collect();
+            let mut rest = self.page_songs(&a.context_uri).unwrap_or_default();
+            rest.retain(|t| !there.contains(t.uri.as_str()));
+            queue::mix(&mut rest);
+            let tracks = [tracks, rest].concat();
+            let s = Selection {
+                label: &a.context_label,
+                uri: &a.context_uri,
+                tracks: &tracks,
+                index,
+                position_ms,
+            };
+            return self.exact_command(&s, true);
+        }
         if known_context(&a.context_uri) || a.context_uri == LIKED {
             let one = tracks[index].clone();
             let next = tracks.get(index + 1).map(|t| t.uri.as_str());
@@ -910,7 +958,7 @@ impl Desk {
                 });
             }
             // Only the song and the address matter: Spotify has the rest.
-            if ours(&one.uri) {
+            if ours(&one.uri) && !self.brought(&one.uri) {
                 if let Some(context) = self.own_context(&a.context_uri, all.len()) {
                     let command = context_command(
                         &context,
@@ -921,7 +969,7 @@ impl Desk {
                         context,
                         uri: a.context_uri.clone(),
                         label: a.context_label.clone(),
-                        songs: Vec::new(),
+                        ..Default::default()
                     };
                     self.v.modes = Some(Modes::new(a.shuffle, a.repeat));
                     return Some((one, command));
@@ -974,13 +1022,18 @@ impl Desk {
     pub fn set_modes_hosted(&mut self, shuffle: bool, repeat: RepeatMode) -> bool {
         if let Some(p) = self.v.parked.as_mut() {
             let shown = Arc::make_mut(&mut p.shown);
+            let changed = shown.shuffle != shuffle;
             (shown.shuffle, shown.repeat) = (shuffle, repeat);
+            if changed {
+                self.v.reorder = Some(shuffle);
+                self.order_waiting();
+            }
             return true;
         }
         if !self.hosted() || !(self.v.starting.is_some() || self.playing_here()) {
             return false;
         }
-        self.v.modes = Some(Modes::new(shuffle, repeat));
+        self.v.modes = Some(Modes::new(shuffle && !self.v.sent.mixed, repeat));
         // What is on its way shows these.
         let shown = Arc::make_mut(&mut self.audio);
         (shown.shuffle, shown.repeat) = (shuffle, repeat);
@@ -1027,7 +1080,7 @@ impl Desk {
             context: dj::URI.into(),
             uri: dj::URI.into(),
             label: tr("Spotify DJ").into(),
-            songs: Vec::new(),
+            ..Default::default()
         };
         self.v.modes = None;
         let command = context_command(dj::URI, None, dj_options(0));
@@ -1240,6 +1293,7 @@ impl Desk {
         }
         self.keep_quality();
         self.keep_last(false);
+        self.order_waiting();
         self.list_came();
         self.flush_hosted();
         self.follow_waiting();
@@ -1361,6 +1415,7 @@ impl Desk {
             }
         }
         self.modes_tick();
+        self.smart_tick();
         self.skip_blocked();
         // After the DJ's words the app's own player has nothing more to play.
         let l = &self.local;

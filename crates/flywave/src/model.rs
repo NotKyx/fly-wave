@@ -759,6 +759,24 @@ pub struct View {
     pub connect_fetch_at: f64,
     pub connect_remote: String,
     pub connect_pending: Option<(String, f64)>,
+    /// Changes to what comes next that the servers may not know yet.
+    pub queue_edits: Vec<(Instant, queue::Edit)>,
+    /// A song that was just taken out: the one after it, and since when.
+    pub queue_gone: Option<(String, f64)>,
+    pub smart: Option<queue::Smart>,
+    /// The waiting song's list has to be shown shuffled, or in its own order,
+    /// as soon as it is there.
+    pub reorder: Option<bool>,
+    /// The list that was shuffled here, while its song waited.
+    pub mixed_here: Option<String>,
+    /// The songs of Smart Shuffle that were heard or taken out in each list, so
+    /// that others come when it is turned on again.
+    pub smart_heard: HashMap<String, HashSet<String>>,
+    /// Shuffle was just turned off: the songs that come next in the list,
+    /// until the player says so.
+    pub calmed: Option<(Instant, Vec<connect::RemoteTrackView>)>,
+    /// The playlist Smart Shuffle had nothing for.
+    pub smart_none: Option<String>,
     /// What the device that gets the waiting song had, if it was in use.
     pub sent_over: Option<String>,
     pub connect_volume: Option<RemoteVolume>,

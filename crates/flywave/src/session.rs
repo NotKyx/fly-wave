@@ -189,6 +189,13 @@ fn another_copy_is_shown_as_the_one_of_the_list() {
     assert_eq!(shown(&song("c", "Otra", "Uno")), None, "it is there itself");
 }
 
+/// How many names are asked for at once, the next songs first.
+const NAMES: usize = 24;
+/// Whether its name is still on the way.
+fn nameless(t: &Track) -> bool {
+    t.narration.is_none() && (t.title.is_empty() || t.title == tr("Loading track…"))
+}
+
 /// What to ask for: the song that plays by itself and at once, since a group
 /// answers when the last of it is there, and the others from time to time.
 fn names_to_ask(playing: &str, missing: Vec<String>, others: bool) -> Vec<Vec<String>> {
@@ -273,6 +280,7 @@ fn connect_toast(message: &str) -> String {
     match message {
         "Connect access denied" => tr("Spotify Connect access denied. Check your account.").into(),
         "Rate limited" => tr("Spotify Connect is rate limited. Try again in a minute.").into(),
+        "Queue request failed" => tr("Couldn't change the queue. Try again.").into(),
         "Refreshing session" => tr("Refreshing Spotify session…").into(),
         "Connect request timed out" | "Connect unavailable" => {
             tr("Couldn't reach Spotify Connect. Check your connection.").into()
@@ -1185,6 +1193,12 @@ impl Desk {
         let on = !self.audio.shuffle;
         // Its own player keeps the last choice, for when nothing plays here.
         self.player.set_shuffle(on);
+        if !on {
+            if self.unmix() {
+                return;
+            }
+            self.calm();
+        }
         if self.set_modes_hosted(on, self.audio.repeat) {
             return;
         }
@@ -1272,9 +1286,63 @@ impl Desk {
                 .collect();
             self.v.remote_tracks.retain(|uri, _| shown.contains(uri.as_str()));
         }
-        for t in songs.filter(|t| t.narration.is_none() && !t.title.is_empty()) {
+        // A song far down the queue may be saved before its name came.
+        for t in songs.filter(|t| t.narration.is_none() && !nameless(t)) {
             self.v.remote_tracks.insert(t.uri.clone(), t.clone());
         }
+    }
+    /// Gets the names that are missing, from the pages or from Spotify.
+    fn ask_names(&mut self, context: &str, playing: &str, mut uris: Vec<String>, now: f64) {
+        uris.retain(|u| {
+            (u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
+                && !self.v.remote_tracks.contains_key(u)
+                && !self.v.connect_fetching.contains(u)
+                && self.v.connect_skipped.due(u, now)
+        });
+        if uris.is_empty() {
+            return;
+        }
+        let here = self.names_here(context, &uris);
+        self.keep_names(here.iter());
+        uris.retain(|u| !self.v.remote_tracks.contains_key(u));
+        uris.truncate(NAMES);
+        let others = now - self.v.connect_fetch_at >= 0.8;
+        if others && !uris.is_empty() {
+            self.v.connect_fetch_at = now;
+        }
+        for group in names_to_ask(playing, uris, others) {
+            self.v.connect_fetching.extend(group.iter().cloned());
+            self.jobs.connect_tracks(group);
+        }
+    }
+    /// The songs that wait can be from before their names came.
+    pub fn name_waiting(&mut self, now: f64) {
+        let Some(p) = self.v.parked.as_ref() else {
+            return;
+        };
+        let mut shown = queue::Shown::default();
+        let next = p.shown.upcoming.iter();
+        let next = next.filter(|u| shown.takes(matches!(u.source, flywave_player::UpcomingSource::UserQueue(_))));
+        let songs = std::iter::once(&p.track).chain(next.map(|u| &u.track));
+        let missing: Vec<_> = songs.filter(|t| nameless(t)).map(|t| t.uri.clone()).collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (context, playing) = (p.shown.context_uri.clone(), p.track.uri.clone());
+        self.ask_names(&context, &playing, missing.clone(), now);
+        let names = &self.v.remote_tracks;
+        let Some(p) = self.v.parked.as_mut().filter(|_| missing.iter().any(|uri| names.contains_key(uri))) else {
+            return;
+        };
+        let name = |t: &mut Track| {
+            if let Some(known) = names.get(&t.uri).filter(|_| nameless(t)) {
+                *t = known.clone();
+            }
+        };
+        name(&mut p.track);
+        let shown = Arc::make_mut(&mut p.shown);
+        shown.now_playing.iter_mut().for_each(name);
+        Arc::make_mut(&mut shown.upcoming).iter_mut().for_each(|u| name(&mut u.track));
     }
     /// The missing names that a page has already: the list that plays, or
     /// Liked Songs, which are always there.
@@ -1441,6 +1509,7 @@ impl Desk {
         if let Some(modes) = self.v.modes.filter(|_| here) {
             (state.shuffle, state.repeat) = (modes.shuffle, modes.repeat);
         }
+        state.shuffle |= sent.is_some_and(|s| s.mixed);
         // Its own word is newer than the servers'.
         state.audio_loading =
             remote.is_buffering && (!here || self.v.soloist.sound != soloist::Sound::Playing);
@@ -1476,6 +1545,7 @@ impl Desk {
             let error = snapshot.error.clone();
             self.v.connect = snapshot;
             if error_changed {
+                self.v.queue_edits.clear();
                 if self.v.starting.as_ref().is_some_and(hosted::Starting::refused) {
                     self.v.starting = None;
                 }
@@ -1483,6 +1553,7 @@ impl Desk {
                     ctx.toast(Some(Icon::Warning), connect_toast(&message));
                 }
             }
+            self.queue_again();
         }
         let mut send_volume = None;
         if let Some(rv) = self.v.connect_volume.as_mut() {
@@ -1521,34 +1592,20 @@ impl Desk {
                 self.v.connect_pending = None;
             }
         }
+        self.name_waiting(ctx.time);
         if self.v.connect.enabled && self.v.connect.connected {
             let newer = self.newer_elsewhere();
             if let Some(cluster) = self.v.connect.cluster.clone() {
                 if newer || cluster.active_is_remote(&self.extra.connect_id) {
-                    let mut uris: Vec<String> = std::iter::once(&cluster.player.track)
-                        .chain(cluster.player.next.iter())
-                        .take(24)
-                        .map(|rt| rt.uri.clone())
-                        .filter(|u| {
-                            (u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
-                                && !self.v.remote_tracks.contains_key(u)
-                                && !self.v.connect_fetching.contains(u)
-                                && self.v.connect_skipped.due(u, ctx.time)
-                        })
-                        .collect();
-                    if !uris.is_empty() {
-                        let here = self.names_here(&cluster.player.context_uri, &uris);
-                        self.keep_names(here.iter());
-                        uris.retain(|u| !self.v.remote_tracks.contains_key(u));
-                    }
-                    let others = ctx.time - self.v.connect_fetch_at >= 0.8;
-                    if others && !uris.is_empty() {
-                        self.v.connect_fetch_at = ctx.time;
-                    }
-                    for group in names_to_ask(&cluster.player.track.uri, uris, others) {
-                        self.v.connect_fetching.extend(group.iter().cloned());
-                        self.jobs.connect_tracks(group);
-                    }
+                    // Those that the queue shows.
+                    let mut shown = queue::Shown::default();
+                    let next = cluster.player.next.iter().filter(|rt| {
+                        rt.metadata.get("hidden_in_queue").is_none_or(|v| v != "true")
+                            && shown.takes(rt.provider == "queue")
+                    });
+                    let songs = std::iter::once(&cluster.player.track).chain(next);
+                    let uris = songs.map(|rt| rt.uri.clone()).collect();
+                    self.ask_names(&cluster.player.context_uri, &cluster.player.track.uri, uris, ctx.time);
                 }
             }
             if newer {
@@ -2147,6 +2204,14 @@ impl Desk {
                     }
                 }
                 Event::Cache(b) => self.v.cache_bytes = Some(b),
+                Event::Smart(list, songs) => {
+                    let waited = self.smart_loading();
+                    if let Some(why) = self.smart_came(&list, songs) {
+                        ctx.toast(Some(Icon::Info), why);
+                    } else if waited && !self.smart_loading() {
+                        ctx.toast(Some(Icon::Sparkles), tr("Smart Shuffle adds songs you may like."));
+                    }
+                }
                 Event::Mix(uri, found) => {
                     let (pages, loading) = (&self.pages, &self.loading);
                     self.v.mixes.retain(|uri, _| {

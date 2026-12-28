@@ -415,5 +415,14 @@
   "Auto transition": "Автоматически",
   "Custom transition": "Свой переход",
   "No transition": "Без перехода",
-  "Disc {n}": "Диск {n}"
+  "Disc {n}": "Диск {n}",
+  "Remove from queue": "Удалить из очереди",
+  "Clear queue": "Очистить",
+  "The DJ chooses the order.": "Порядок выбирает DJ.",
+  "Start the music first, then change what comes next.": "Сначала включите музыку, затем меняйте очередь.",
+  "Couldn't change the queue. Try again.": "Не удалось изменить очередь. Попробуйте ещё раз.",
+  "Spotify has nothing to add to this playlist.": "Spotify нечего добавить в этот плейлист.",
+  "Couldn't get songs for Smart Shuffle.": "Не удалось получить треки для Smart Shuffle.",
+  "Smart Shuffle": "Smart Shuffle",
+  "Smart Shuffle adds songs you may like.": "Smart Shuffle добавляет треки, которые могут вам понравиться."
 }

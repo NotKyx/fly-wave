@@ -38,6 +38,8 @@ pub enum Event {
     Elsewhere(Route, Instant),
     /// Whether a playlist is mixed, and how.
     Mix(String, Option<Arc<Mix>>),
+    /// The songs of Smart Shuffle for a playlist. `None` without an answer.
+    Smart(String, Option<Vec<String>>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -202,6 +204,13 @@ impl Jobs {
             if let Ok(found) = load_mix(&j.api, &playlist).await {
                 j.send(Event::Mix(playlist, found.map(Arc::new)));
             }
+        });
+    }
+    pub fn smart(&self, playlist: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let songs = flywave_core::smart::load_smart(&j.api, &playlist).await.ok();
+            j.send(Event::Smart(playlist, songs));
         });
     }
     pub fn preview(&self, r: Route, id: u64) {

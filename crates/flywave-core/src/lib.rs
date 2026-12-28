@@ -19,6 +19,7 @@ pub mod pathfinder;
 pub mod podcast;
 pub mod quality;
 pub mod release;
+pub mod smart;
 pub mod spclient;
 pub mod user_data;
 mod proto;

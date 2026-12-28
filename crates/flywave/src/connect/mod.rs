@@ -728,6 +728,11 @@ enum Request {
         target: String,
         command: Value,
     },
+    /// Changes what comes next.
+    Queue {
+        target: String,
+        edit: crate::queue::Edit,
+    },
     /// Puts a song right after the current one.
     PlayNext {
         target: String,
@@ -765,22 +770,75 @@ fn play_next_command(uri: &str, player: &RemoteState) -> Value {
     if player.next_tracks.iter().all(|t| t.provider != "queue") {
         return json!({"endpoint": "add_to_queue", "track": {"uri": uri}});
     }
+    let song = ProvidedTrack {
+        uri: uri.into(),
+        provider: "queue".into(),
+        metadata: [("is_queued".into(), "true".into())].into(),
+        ..Default::default()
+    };
+    let next: Vec<_> = std::iter::once(&song).chain(&player.next_tracks).collect();
+    set_queue(player, &next)
+}
+
+/// Gives a player its next songs back, in another order or with others.
+fn set_queue(player: &RemoteState, next: &[&ProvidedTrack]) -> Value {
     let track = |t: &ProvidedTrack| {
         json!({"uri": t.uri, "uid": t.uid, "provider": t.provider, "metadata": t.metadata})
     };
-    let mut next = vec![json!({
-        "uri": uri,
-        "uid": "",
-        "provider": "queue",
-        "metadata": {"is_queued": "true"},
-    })];
-    next.extend(player.next_tracks.iter().map(track));
     json!({
         "endpoint": "set_queue",
-        "next_tracks": next,
+        "next_tracks": next.iter().map(|t| track(t)).collect::<Vec<_>>(),
         "prev_tracks": player.prev_tracks.iter().map(track).collect::<Vec<_>>(),
         "queue_revision": player.queue_revision,
     })
+}
+impl crate::queue::Coming for ProvidedTrack {
+    fn uri(&self) -> &str {
+        &self.uri
+    }
+    fn uid(&self) -> &str {
+        &self.uid
+    }
+    fn queued(&self) -> bool {
+        self.provider == "queue"
+    }
+    fn recommended(uri: &str) -> Self {
+        Self {
+            uri: uri.into(),
+            uid: crate::queue::smart_uid(uri),
+            provider: "context".into(),
+            metadata: [("provider".into(), flywave_core::smart::RECOMMENDED.into())].into(),
+            ..Default::default()
+        }
+    }
+}
+/// The newest list with the change in it. A player refuses one that was made
+/// from an older list, as happens with two changes in a row, so it is read again.
+async fn edit_queue(client: &Client, target: &str, edit: &crate::queue::Edit) -> Result<()> {
+    let mut result = Err("Queue request failed");
+    for wait in [0, 400, 600, 900] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let cluster = client.cluster().await?;
+        if cluster.active_device_id != target {
+            return Err("Queue request failed");
+        }
+        let player = &cluster.player_state;
+        if !edit.fits(&player.context_uri, player.options.shuffling_context) {
+            return Ok(());
+        }
+        let mut next = player.next_tracks.clone();
+        edit.apply(&mut next);
+        if next.len() == player.next_tracks.len()
+            && next.iter().zip(&player.next_tracks).all(|(a, b)| a.uri == b.uri && a.uid == b.uid)
+        {
+            return Ok(());
+        }
+        result = client.send_command(target, &set_queue(player, &next.iter().collect::<Vec<_>>())).await;
+        if result.is_ok() || result == Err("Rate limited") {
+            break;
+        }
+    }
+    result.map_err(|e| if e == "Rate limited" { e } else { "Queue request failed" })
 }
 
 /// The player on this computer, when it takes commands itself.
@@ -1187,6 +1245,11 @@ impl Receiver {
             json!({"endpoint": "add_to_queue", "track": {"uri": uri}}),
         );
     }
+    pub fn edit_queue(&self, target: &str, edit: crate::queue::Edit) {
+        if !target.is_empty() {
+            let _ = self.commands.send(Request::Queue { target: target.into(), edit });
+        }
+    }
     pub fn transfer(&self, from: &str, to: &str, paused: bool) {
         if from.is_empty() || to.is_empty() || from == to {
             return;
@@ -1398,6 +1461,13 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
+                set_error(view, e);
+            }
+        }
+        Request::Queue { target, edit } => {
+            let result = edit_queue(client, &target, &edit).await;
+            // Nobody asked for the songs that are added on the way.
+            if let Err(e) = result.or_else(|e| if edit.by_itself() { Ok(()) } else { Err(e) }) {
                 set_error(view, e);
             }
         }

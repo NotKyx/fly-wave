@@ -40,6 +40,18 @@ pub struct Last {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub next: Vec<(u8, usize, Track)>,
+    /// Smart Shuffle brought it, so its list does not have it.
+    pub brought: bool,
+    /// Smart Shuffle was on for the list.
+    pub smart: Option<KeptSmart>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct KeptSmart {
+    pub songs: Vec<String>,
+    /// Those that were heard or taken out.
+    pub heard: Vec<String>,
 }
 
 /// What is known of the file, and what was written last.
@@ -89,6 +101,8 @@ impl Desk {
         let sent = &self.v.sent;
         let own = sent.uri == a.context_uri && sent.context.starts_with(hosted::LIST);
         Some(Last {
+            brought: self.brought(&song.uri),
+            smart: self.keep_smart(&a.context_uri),
             at,
             song: song.clone(),
             context: a.context_uri.clone(),
@@ -109,6 +123,15 @@ impl Desk {
                 })
                 .collect(),
         })
+    }
+    /// Whether a song plays that its list does not have. To go on with it the
+    /// player needs the songs themselves, not the address of the list.
+    pub fn brought(&self, uri: &str) -> bool {
+        let last = &self.v.last.last;
+        let told = self.v.connect.cluster.as_ref().map(|c| &c.player.track).is_some_and(|t| {
+            t.uri == uri && t.metadata.get("provider").is_some_and(|p| p == flywave_core::smart::RECOMMENDED)
+        });
+        told || self.recommended(uri) || last.brought && last.song.uri == uri
     }
     /// Writes it when it changed, or now if the app may be closing.
     pub fn keep_last(&mut self, now: bool) {
@@ -161,6 +184,7 @@ impl Desk {
         self.v.parked.is_some() && self.toggle_waiting()
     }
     fn show_last(&mut self, last: Last) {
+        self.recall_smart(&last);
         let next = last.next.into_iter().map(|(kind, i, track)| UpcomingItem {
             source: match kind {
                 0 => UpcomingSource::UserQueue(i),
@@ -210,6 +234,10 @@ impl Desk {
         self.v.last.added = true;
         true
     }
+    /// Its queue changed, so it is written down as it is now.
+    pub fn queue_kept(&mut self) {
+        self.v.last.added = true;
+    }
     fn park_last(&mut self, mut shown: PlayerState) {
         let (queued, next) = queue_first(&shown.upcoming);
         (self.v.queued, shown.upcoming) = (queued, Arc::new(next));
@@ -221,7 +249,9 @@ impl Desk {
         // Spotify does not know the order chosen here, so it takes the whole
         // list. Liked Songs always load when the app opens.
         let list = self.audio.context_uri.clone();
-        if list != LIKED && self.needs_list(&list) {
+        // The one that is shuffled is there to show when shuffle is turned off.
+        let shuffled = shown.shuffle && (list.starts_with("spotify:playlist:") || list.starts_with("spotify:album:"));
+        if list != LIKED && list != flywave_core::dj::URI && (self.needs_list(&list) || shuffled) {
             self.ensure(&Route::item(&list));
         }
     }
@@ -290,7 +320,7 @@ impl Desk {
                 context: last.list.clone(),
                 uri: last.context.clone(),
                 label: last.label.clone(),
-                songs: Vec::new(),
+                ..Default::default()
             };
         }
         // It is not on that device any more, nor does it go on by itself.

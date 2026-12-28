@@ -346,6 +346,23 @@ pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
     24.
 }
 
+/// Says that Smart Shuffle brought a song. Returns the room it takes.
+pub fn smart_mark(ui: &mut Ui, a: Rect) -> f32 {
+    ui.painter().icon(vec2(a.left() + 7., a.center().y), 14., Icon::Sparkles, accent_color());
+    19.
+}
+
+/// A short action beside a heading, against its right end.
+pub fn quiet_button(ui: &mut Ui, key: impl Hash, heading: Rect, label: &str) -> bool {
+    let w = ui.ctx.measure(label, 12.5, Weight::Semibold).x.ceil() + 22.;
+    let a = rect(heading.right() - w, heading.top(), w, heading.height());
+    let (r, h) = hit(ui, key, a, label);
+    let b = a.shrink(press(ui, &r));
+    ui.painter().fill(b, wing(9.), sky().fade(0.07 + 0.1 * h));
+    center(ui, b, label, 12.5, Weight::Semibold, muted_color().lerp(text_color(), h));
+    r.clicked()
+}
+
 /// Mint-green verified seal with a transparent check cutout (matches the badge asset).
 pub fn verified_badge(ui: &mut Ui, center: Vec2, size: f32) {
     let mut p = ui.painter();

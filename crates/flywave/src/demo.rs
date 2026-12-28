@@ -1035,3 +1035,426 @@ async fn the_waiting_song_takes_orders() {
     desk.hosted_tick(None);
     assert!(desk.v.queued.is_empty() && desk.v.parked.is_none());
 }
+
+/// The queue as the listener changes it: the cross, the drag and the button
+/// that empties it, with pictures if there is a folder for them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and the demo session"]
+async fn the_queue_takes_changes() {
+    struct Live(Desk, ImageId);
+    impl App for Live {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            self.0.loading.clear();
+            self.0.tick(ctx);
+            self.0.shell(ctx, self.1);
+        }
+    }
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (w, h, scale) = (1860, 1230, 1.5);
+    let (mut host, Show(mut desk, light, _), _) = stage(w, h, scale, &covers).await;
+    let named = |n: usize, provider: &str| connect::RemoteTrackView {
+        uri: song(n).uri, uid: format!("u{n}"), provider: provider.into(), ..Default::default()
+    };
+    let mut next: Vec<_> = [7, 8, 9].map(|n| named(n, "queue")).into();
+    next.extend([1, 2, 3, 4, 5, 6].map(|n| named(n, "context")));
+    desk.keep_names((0..12).map(song).collect::<Vec<_>>().iter());
+    desk.extra.reduce = true;
+    desk.v.pane = Pane::Queue;
+    let mut app = Live(desk, light);
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+    let desk = &mut app.0;
+    desk.v.started = true;
+    desk.v.connect.enabled = true;
+    desk.v.connect.connected = true;
+    let list = "spotify:playlist:demo";
+    desk.v.connect.cluster = Some(connect::ClusterView {
+        active_device_id: "phone".into(),
+        player: connect::RemotePlayerView {
+            context_uri: list.into(), track: named(0, "context"), next, duration_ms: 200_000,
+            position_ms: 60_000, is_playing: true, is_paused: true, shuffle: true, ..Default::default()
+        },
+        devices: vec![connect::DeviceView { id: "phone".into(), name: "Phone".into(), is_active: true, can_play: true, ..Default::default() }],
+        ..Default::default()
+    });
+    let mut shots = 0;
+    let mut shot = |h: &Headless| {
+        if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(w, 1230, h.pixels()).unwrap()
+                .save(PathBuf::from(dir).join(format!("cola-{shots}.png"))).unwrap();
+            shots += 1;
+        }
+    };
+    let calm = |host: &mut Headless, app: &mut Live| for _ in 0..30 { host.step(app, 0.05, &[]) };
+    let titles = |a: &Live| a.0.v.connect.cluster.as_ref().unwrap().player.next.iter()
+        .map(|t| t.uri.trim_start_matches("spotify:track:demo").to_owned()).collect::<Vec<_>>().join(" ");
+    calm(&mut host, &mut app);
+    assert_eq!(titles(&app), "7 8 9 1 2 3 4 5 6");
+    let row = |a: &Live, n: usize| {
+        let uri = song(n).uri;
+        a.0.v.right_targets.iter().rev().find_map(|(r, m)| match m {
+            menus::Menu::Song(t, Some((from, _))) if t.uri == uri && from == menus::QUEUE => Some(*r),
+            _ => None,
+        }).expect("it is not in the queue")
+    };
+    // The cross of the second song, and not the song under it.
+    let at = row(&app, 8);
+    host.step(&mut app, 0.05, &[E::PointerMoved(at.center())]);
+    calm(&mut host, &mut app);
+    shot(&host);
+    let cross = vec2(at.right() - 20., at.bottom() - 22.);
+    host.step(&mut app, 0.05, &[E::PointerMoved(cross)]);
+    host.step(&mut app, 0.05, &[E::PointerDown]);
+    host.step(&mut app, 0.05, &[E::PointerUp]);
+    calm(&mut host, &mut app);
+    assert_eq!(titles(&app), "7 9 1 2 3 4 5 6");
+    // The third of the list, dragged above the first.
+    let (from, to) = (row(&app, 3).center(), row(&app, 1).center());
+    host.step(&mut app, 0.05, &[E::PointerMoved(from)]);
+    host.step(&mut app, 0.05, &[E::PointerDown]);
+    for i in 1..=10 {
+        host.step(&mut app, 0.05, &[E::PointerMoved(from.lerp(to - vec2(0., 12.), i as f32 / 10.))]);
+    }
+    shot(&host);
+    host.step(&mut app, 0.05, &[E::PointerUp]);
+    calm(&mut host, &mut app);
+    assert_eq!(titles(&app), "7 9 3 1 2 4 5 6");
+    // What the servers still say from before does not bring it back.
+    app.0.queue_again();
+    assert_eq!(titles(&app), "7 9 3 1 2 4 5 6");
+    // Smart Shuffle marks its songs, and the button shows it.
+    app.0.smart_demo(list, vec![song(2).uri, song(5).uri]);
+    host.step(&mut app, 0.05, &[E::PointerMoved(vec2(2., 300.))]);
+    calm(&mut host, &mut app);
+    shot(&host);
+    // Emptied, the list stays.
+    let first = row(&app, 7);
+    host.step(&mut app, 0.05, &[E::PointerMoved(vec2(first.right() - 24., first.top() - 16.))]);
+    host.step(&mut app, 0.05, &[E::PointerDown]);
+    host.step(&mut app, 0.05, &[E::PointerUp]);
+    calm(&mut host, &mut app);
+    assert_eq!(titles(&app), "3 1 2 4 5 6");
+    shot(&host);
+    // The DJ has the last word on its own songs.
+    let player = &mut app.0.v.connect.cluster.as_mut().unwrap().player;
+    player.context_uri = flywave_core::dj::URI.into();
+    calm(&mut host, &mut app);
+    assert_eq!(app.0.queue_change(), queue::Change::Nothing);
+    app.0.queue_remove(&[0]);
+    assert_eq!(titles(&app), "3 1 2 4 5 6");
+}
+
+/// Smart Shuffle from the button to its end, without asking Spotify.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the demo session"]
+async fn smart_shuffle_comes_and_goes() {
+    let session = AuthSession::from_default().await.ok().expect("demo session");
+    let list = "spotify:playlist:demo";
+    let ready = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        desk.extra.soloist = Some(true);
+        desk.v.soloist.device_id = "pc".into();
+        desk.v.connect_remote = "pc".into();
+        let next = (1..12).map(|n| connect::RemoteTrackView {
+            uri: song(n).uri, uid: format!("u{n}"), provider: "context".into(), ..Default::default()
+        }).collect();
+        desk.v.connect.cluster = Some(connect::ClusterView {
+            active_device_id: "pc".into(),
+            player: connect::RemotePlayerView { context_uri: list.into(), next, shuffle: true, ..Default::default() },
+            ..Default::default()
+        });
+        let audio = Arc::make_mut(&mut desk.audio);
+        (audio.context_uri, audio.shuffle, audio.now_playing) = (list.into(), true, Some(song(0)));
+        desk
+    };
+    let added = |d: &Desk| d.v.connect.cluster.as_ref().unwrap().player.next.iter()
+        .filter(|t| t.metadata.contains_key("provider")).map(|t| t.uri.clone()).collect::<Vec<_>>();
+    let songs = || Some(["x", "y", "z"].map(|n| format!("spotify:track:{n}")).to_vec());
+    let later = || std::thread::sleep(Duration::from_millis(650));
+    let later_now = |d: &mut Desk| d.smart_due();
+
+    let mut desk = ready();
+    desk.next_shuffle();
+    assert!(desk.smart() && desk.smart_loading() && desk.audio.shuffle);
+    assert!(desk.smart_came("spotify:playlist:other", songs()).is_none() && desk.smart_loading());
+    assert!(desk.smart_came(list, songs()).is_none() && !desk.smart_loading());
+    later();
+    desk.smart_tick();
+    let sorted = |d: &Desk| { let mut all = added(d); all.sort_unstable(); all };
+    assert_eq!(sorted(&desk), ["spotify:track:x", "spotify:track:y", "spotify:track:z"]);
+    assert!(desk.recommended("spotify:track:y") && !desk.recommended(&song(3).uri));
+    desk.smart_tick();
+    assert_eq!(added(&desk).len(), 3);
+    // The next press turns all of it off, and shows the list at once, also
+    // while the servers still say what was before.
+    let page: Vec<_> = (0..12).map(song).collect();
+    desk.pages.insert(Route::item(list), Arc::new(Page::List(PlaylistPage { uri: list.into(), tracks: page, ..Default::default() })));
+    let before = desk.v.connect.cluster.clone();
+    desk.next_shuffle();
+    assert!(!desk.smart());
+    let coming = |d: &Desk| d.v.connect.cluster.as_ref().unwrap().player.next.iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
+    let whole: Vec<_> = (1..12).map(|n| song(n).uri).collect();
+    assert_eq!(coming(&desk), whole);
+    desk.v.connect.cluster = before.clone();
+    desk.queue_again();
+    assert_eq!(coming(&desk), whole, "the old songs flash by");
+    // Its own answer counts, once it is there.
+    let mut said = before.unwrap();
+    (said.player.shuffle, said.player.next) = (false, said.player.next.split_off(9));
+    desk.v.connect.cluster = Some(said.clone());
+    desk.queue_again();
+    assert_eq!(coming(&desk).len(), said.player.next.len());
+
+    // Turned on again, those that were heard do not come first.
+    let many: Vec<_> = (0..20).map(|n| format!("spotify:track:r{n}")).collect();
+    let mut desk = ready();
+    desk.next_shuffle();
+    desk.smart_came(list, Some(many.clone()));
+    let first = desk.smart_songs(list).unwrap().to_vec();
+    assert_ne!(first, many, "always the same ones");
+    for uri in &many[..15] {
+        Arc::make_mut(&mut desk.audio).now_playing = Some(Track { uri: uri.clone(), ..song(0) });
+        later_now(&mut desk);
+        desk.smart_tick();
+    }
+    desk.next_shuffle();
+    Arc::make_mut(&mut desk.audio).shuffle = true;
+    (desk.v.starting, desk.v.modes) = (None, None);
+    let mut fresh = ready();
+    std::mem::swap(&mut fresh.v.smart_heard, &mut desk.v.smart_heard);
+    fresh.next_shuffle();
+    fresh.smart_came(list, Some(many.clone()));
+    later_now(&mut fresh);
+    fresh.smart_tick();
+    let new = added(&fresh);
+    assert!(!new.is_empty() && new.iter().all(|uri| many[15..].contains(uri)), "{new:?}");
+    // When all were heard they begin again.
+    fresh.v.smart_heard.insert(list.into(), many.iter().cloned().collect());
+    fresh.v.smart = None;
+    fresh.next_shuffle();
+    fresh.smart_came(list, Some(many.clone()));
+    later_now(&mut fresh);
+    fresh.v.connect.cluster = ready().v.connect.cluster.clone();
+    fresh.smart_tick();
+    assert!(!added(&fresh).is_empty());
+
+    // Another list, or shuffle turned off on the phone.
+    for end in [|a: &mut PlayerState| a.context_uri = "spotify:album:demo".into(), |a: &mut PlayerState| a.shuffle = false] {
+        let mut desk = ready();
+        desk.next_shuffle();
+        later();
+        end(Arc::make_mut(&mut desk.audio));
+        desk.smart_tick();
+        assert!(!desk.smart());
+    }
+    // Nothing to add, or no answer: shuffle stays as it was.
+    for none in [Some(Vec::new()), None] {
+        let mut desk = ready();
+        desk.next_shuffle();
+        assert!(desk.smart_came(list, none).is_some());
+        assert!(!desk.smart() && desk.audio.shuffle);
+        // Then the next press is for turning it off, and does not ask again.
+        desk.next_shuffle();
+        assert!(!desk.smart(), "it can never be turned off");
+    }
+    // A song that is taken out does not come back.
+    let mut desk = ready();
+    desk.next_shuffle();
+    desk.smart_came(list, songs());
+    later();
+    desk.smart_tick();
+    let next = &desk.v.connect.cluster.as_ref().unwrap().player.next;
+    let places = next.iter().enumerate().map(|(i, t)| flywave_player::UpcomingItem {
+        source: flywave_player::UpcomingSource::Context(i),
+        track: Track { uri: t.uri.clone(), ..Default::default() },
+    }).collect();
+    Arc::make_mut(&mut desk.audio).upcoming = Arc::new(places);
+    let y = desk.audio.upcoming.iter().position(|u| u.track.uri == "spotify:track:y").unwrap();
+    desk.queue_remove(&[y]);
+    desk.smart_due();
+    desk.smart_tick();
+    let mut left = added(&desk);
+    left.sort_unstable();
+    assert_eq!(left, ["spotify:track:x", "spotify:track:z"]);
+    // To go on with one of its songs the list has to say them all, also after
+    // the app was closed.
+    let audio = Arc::make_mut(&mut desk.audio);
+    audio.now_playing = Some(Track { uri: "spotify:track:x".into(), ..song(0) });
+    let named = |c: &serde_json::Value| c["context"]["url"].is_string();
+    let (track, command) = desk.resume_command(0).unwrap();
+    assert!(track.uri == "spotify:track:x" && !named(&command), "{command}");
+    let last = desk.remember(1).unwrap();
+    assert!(last.brought);
+    let mut again = Desk::open_session(session.clone(), false);
+    (again.extra.soloist, again.extra.player_settled) = (Some(true), true);
+    again.recall(last);
+    assert!(!named(&again.v.parked.as_ref().expect("nothing waits").command));
+    // Closed and opened again, it goes on with the same songs in the same order.
+    let coming: Vec<_> = desk.audio.upcoming.iter().map(|u| u.track.uri.clone()).collect();
+    let mut last = desk.remember(1).unwrap();
+    last.position_ms = 30_000;
+    let last: last::Last = serde_json::from_slice(&serde_json::to_vec(&last).unwrap()).unwrap();
+    let old: last::Last = serde_json::from_str("{}").unwrap();
+    assert!(old.smart.is_none(), "files from before open too");
+    let opened = || {
+        let mut desk = Desk::open_session(session.clone(), false);
+        (desk.extra.soloist, desk.extra.player_settled, desk.prefs.shuffle) = (Some(true), true, true);
+        desk.recall(last.clone());
+        desk.audio = desk.current_audio();
+        desk
+    };
+    let mut again = opened();
+    assert!(again.smart() && !again.smart_loading() && again.audio.shuffle);
+    assert!(again.recommended("spotify:track:x"));
+    later();
+    again.smart_tick();
+    assert!(again.smart(), "it ends before anything plays");
+    again.toggle();
+    let start = again.v.starting.as_ref().expect("nothing plays");
+    let command = start.command.clone().unwrap();
+    let sent: Vec<_> = command["context"]["pages"][0]["tracks"].as_array().unwrap().iter()
+        .map(|t| t["uri"].as_str().unwrap().to_owned()).collect();
+    assert_eq!((sent[0].as_str(), &sent[1..]), ("spotify:track:x", &coming[..]));
+    assert_eq!(command["options"]["player_options_override"]["shuffling_context"], false);
+    assert_eq!(command["options"]["seek_to"], 30_000);
+    assert!(again.v.modes.is_some_and(|m| !m.shuffle), "Soloist would shuffle it again");
+    let nameless = Track { title: tr("Loading track…").into(), ..song(11) };
+    again.v.remote_tracks.remove(&nameless.uri);
+    again.keep_names([nameless.clone()].iter());
+    assert!(!again.v.remote_tracks.contains_key(&nameless.uri), "its name is never asked for");
+    // There it still shows as shuffled, and gets more songs.
+    let play = |desk: &mut Desk, now: &str| {
+        desk.v.starting = None;
+        desk.v.soloist.device_id = "pc".into();
+        desk.v.connect_remote = "pc".into();
+        let track = |uri: &str| connect::RemoteTrackView { uri: uri.into(), provider: "context".into(), ..Default::default() };
+        let cluster = connect::ClusterView {
+            active_device_id: "pc".into(),
+            player: connect::RemotePlayerView {
+                context_uri: desk.v.sent.context.clone(), track: track(now), is_playing: true,
+                next: coming.iter().map(|uri| track(uri)).collect(), ..Default::default()
+            },
+            ..Default::default()
+        };
+        desk.v.modes = None;
+        desk.audio = Arc::new(desk.build_remote_state(&cluster, &PlayerState::default(), 0));
+        desk.v.connect.cluster = Some(cluster);
+    };
+    play(&mut again, "spotify:track:x");
+    assert!(again.audio.shuffle && again.audio.context_uri == list);
+    again.smart_tick();
+    assert!(again.smart());
+    // Repeat does not shuffle it, and turning shuffle off brings the list back.
+    again.set_repeat_active(RepeatMode::Context);
+    assert!(again.v.modes.is_some_and(|m| !m.shuffle) && again.audio.shuffle);
+    let page: Vec<_> = (0..12).map(song).collect();
+    again.pages.insert(Route::item(list), Arc::new(Page::List(PlaylistPage { uri: list.into(), tracks: page, ..Default::default() })));
+    again.next_shuffle();
+    assert!(!again.smart() && !again.audio.shuffle);
+    let command = again.v.starting.as_ref().and_then(|s| s.command.clone()).expect("the order stays mixed");
+    let sent = command["context"]["pages"][0]["tracks"].as_array().unwrap();
+    assert_eq!(sent[0]["uri"], "spotify:track:x");
+    assert_eq!((&sent[1]["uri"], &sent[2]["uri"]), (&serde_json::json!(song(0).uri), &serde_json::json!(song(1).uri)));
+    // From one of its own songs the playlist itself plays.
+    let mut again = opened();
+    again.toggle();
+    play(&mut again, &song(3).uri);
+    again.next_shuffle();
+    let start = again.v.starting.as_ref().unwrap();
+    assert!(start.track.uri == song(3).uri && named(start.command.as_ref().unwrap()));
+    // Songs that were saved without a name get it, also far down the queue.
+    let mut unnamed = last.clone();
+    let place = unnamed.next.len() as u8;
+    unnamed.next.push((1, 40, Track { title: tr("Loading track…").into(), ..song(11) }));
+    unnamed.next.push((1, 41, Track { uri: "spotify:track:far".into(), ..Default::default() }));
+    let mut again = Desk::open_session(session.clone(), false);
+    (again.extra.soloist, again.extra.player_settled, again.prefs.shuffle) = (Some(true), true, true);
+    again.recall(unnamed);
+    let title = |d: &Desk, n: u8| d.v.parked.as_ref().unwrap().shown.upcoming[n as usize].track.title.clone();
+    again.name_waiting(10.);
+    assert!(again.v.connect_fetching.contains("spotify:track:far"), "its name is never asked for");
+    again.pages.insert(Route::item(list), Arc::new(Page::List(PlaylistPage { uri: list.into(), tracks: vec![song(11)], ..Default::default() })));
+    again.v.connect_fetching.clear();
+    again.name_waiting(11.);
+    assert_eq!(title(&again, place), song(11).title);
+    again.keep_names([Track { title: "Far".into(), ..Track { uri: "spotify:track:far".into(), ..Default::default() } }].iter());
+    again.name_waiting(12.);
+    assert_eq!(title(&again, place + 1), "Far");
+    // Only for those the queue shows, and the rest is still there.
+    let mut long = last.clone();
+    long.next = (0..50).map(|n| (1, n, Track { uri: format!("spotify:track:n{n}"), ..Default::default() })).collect();
+    let mut again = Desk::open_session(session.clone(), false);
+    (again.extra.soloist, again.extra.player_settled, again.prefs.shuffle) = (Some(true), true, true);
+    again.recall(long);
+    again.name_waiting(10.);
+    assert_eq!(again.v.connect_fetching.len(), 20);
+    assert_eq!(again.v.parked.as_ref().unwrap().shown.upcoming.len(), 50);
+    // Turned off while it waits, the queue is the list from there on, as it
+    // will play, and not the shuffled one.
+    let page: Vec<_> = (0..12).map(song).collect();
+    let page = Arc::new(Page::List(PlaylistPage { uri: list.into(), tracks: page, ..Default::default() }));
+    let shown = |d: &Desk| d.v.parked.as_ref().expect("nothing waits").shown.upcoming.iter().map(|u| u.track.uri.clone()).collect::<Vec<_>>();
+    let from = |n: usize| (n..12).map(|n| song(n).uri).collect::<Vec<_>>();
+    let mut last_own = last.clone();
+    (last_own.song, last_own.brought) = (song(3), false);
+    last_own.next.reverse();
+    for late in [false, true] {
+        let mut again = Desk::open_session(session.clone(), false);
+        (again.extra.soloist, again.extra.player_settled, again.prefs.shuffle) = (Some(true), true, true);
+        again.recall(last_own.clone());
+        again.audio = again.current_audio();
+        assert_ne!(shown(&again), from(4));
+        if !late {
+            again.pages.insert(Route::item(list), page.clone());
+        }
+        again.next_shuffle();
+        if late {
+            // The list is asked for, and comes later.
+            again.pages.insert(Route::item(list), page.clone());
+            again.hosted_tick(None);
+        }
+        assert_eq!(shown(&again), from(4), "it still shows the shuffled songs");
+        // On again, it is shuffled here, and plays just so.
+        again.audio = again.current_audio();
+        again.next_shuffle();
+        let mixed = shown(&again);
+        assert!(mixed.len() == 11 && mixed != from(4) && !mixed.contains(&song(3).uri));
+        again.audio = again.current_audio();
+        again.toggle();
+        let command = again.v.starting.as_ref().and_then(|s| s.command.clone()).expect("nothing plays");
+        let sent: Vec<_> = command["context"]["pages"][0]["tracks"].as_array().expect("Soloist shuffles it again").iter()
+            .map(|t| t["uri"].as_str().unwrap().to_owned()).collect();
+        assert_eq!((&sent[0], &sent[1..]), (&song(3).uri, &mixed[..]));
+    }
+    // Turned off before play, its songs are gone.
+    let mut again = opened();
+    again.next_shuffle();
+    again.audio = again.current_audio();
+    assert!(!again.smart() && !again.audio.shuffle);
+    assert!(again.audio.upcoming.iter().all(|u| u.track.uri.contains("demo")));
+
+    Arc::make_mut(&mut desk.audio).now_playing = Some(song(2));
+    desk.v.smart = None;
+    desk.v.connect.cluster = None;
+    assert!(named(&desk.resume_command(0).unwrap().1), "its own songs go on as before");
+    // Only playlists have it.
+    let mut desk = ready();
+    Arc::make_mut(&mut desk.audio).context_uri = "spotify:album:demo".into();
+    desk.next_shuffle();
+    assert!(!desk.smart());
+
+    // Songs that were added before anything plays can be moved too.
+    let mut desk = ready();
+    let mut shown = PlayerState { now_playing: Some(song(0)), context_uri: list.into(), ..Default::default() };
+    shown.upcoming = Arc::new(vec![flywave_player::UpcomingItem { source: flywave_player::UpcomingSource::Context(1), track: song(1) }]);
+    desk.park(song(0), serde_json::json!({}), &shown);
+    for n in [7, 8, 9] {
+        assert!(desk.queue_waiting(&song(n), false));
+    }
+    let coming = |d: &Desk| d.v.parked.as_ref().unwrap().shown.upcoming.iter().map(|u| u.track.uri.clone()).collect::<Vec<_>>();
+    assert_eq!(desk.queue_change(), queue::Change::Queued);
+    desk.queue_move(2, 0, false);
+    assert_eq!(coming(&desk), [9, 7, 8, 1].map(|n| song(n).uri));
+    desk.queue_remove(&[1]);
+    assert_eq!(coming(&desk), [9, 8, 1].map(|n| song(n).uri));
+    assert_eq!(desk.v.queued.iter().map(|t| t.uri.clone()).collect::<Vec<_>>(), [9, 8].map(|n| song(n).uri));
+}

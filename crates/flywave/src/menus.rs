@@ -176,6 +176,8 @@ enum Do {
     Next(Menu),
     PlayTrack,
     Queue(bool),
+    /// Out of the queue, by its place on screen.
+    Unqueue(usize),
     Edit(String),
     Pin(String, bool),
     Sleep(SleepChoice),
@@ -202,6 +204,8 @@ fn copy(ctx: &mut Context, uri: &str) {
     ctx.toast(Some(Icon::Copy), tr("Link copied"))
 }
 
+/// Where a song comes from, when it is not a playlist.
+pub const QUEUE: &str = "queue";
 const ROW_H: f32 = 38.;
 const DIVIDER_H: f32 = 9.;
 const MENU_PAD: f32 = 10.;
@@ -342,6 +346,9 @@ impl Desk {
                             tr("View credits"),
                             Do::Credits(Box::new(track.clone())),
                         ));
+                    }
+                    if let Some(place) = src.as_ref().filter(|(u, _)| u == QUEUE).and_then(|(_, n)| n.parse().ok()) {
+                        list.push(Entry::new(Icon::Close, tr("Remove from queue"), Do::Unqueue(place)).divider());
                     }
                     if let Some((u, id)) = src {
                         if let Some(Page::List(p)) =
@@ -1248,6 +1255,15 @@ impl Desk {
                             ctx.toast(Some(Icon::Queue), tr("Playing next"));
                         } else {
                             ctx.toast(Some(Icon::Queue), tr("Added to queue"));
+                        }
+                    }
+                }
+                Do::Unqueue(place) => {
+                    if let Song(t, _) = m {
+                        // Songs may have ended while the menu was open.
+                        let same = |&n: &usize| self.audio.upcoming.get(n).is_some_and(|u| u.track.uri == t.uri);
+                        if let Some(place) = (0..=place).rev().find(same) {
+                            self.queue_remove(&[place]);
                         }
                     }
                 }

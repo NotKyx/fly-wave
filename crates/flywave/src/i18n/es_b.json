@@ -415,5 +415,14 @@
   "Auto transition": "Automática",
   "Custom transition": "Personalizada",
   "No transition": "Sin transición",
-  "Disc {n}": "Disco {n}"
+  "Disc {n}": "Disco {n}",
+  "Remove from queue": "Quitar de la cola",
+  "Clear queue": "Vaciar",
+  "The DJ chooses the order.": "El DJ elige el orden.",
+  "Start the music first, then change what comes next.": "Pon primero la música y luego cambia lo que sigue.",
+  "Couldn't change the queue. Try again.": "No se pudo cambiar la cola. Inténtalo otra vez.",
+  "Spotify has nothing to add to this playlist.": "Spotify no tiene nada que añadir a esta lista.",
+  "Couldn't get songs for Smart Shuffle.": "No se pudieron traer canciones para Smart Shuffle.",
+  "Smart Shuffle": "Smart Shuffle",
+  "Smart Shuffle adds songs you may like.": "Smart Shuffle añade canciones que te pueden gustar."
 }
