@@ -45,6 +45,14 @@
 
 </div>
 
+## Tu cuenta y tus datos
+
+- **El sonido es de Spotify:** lo pone Soloist, su reproductor oficial, que se descarga de sus propios servidores.
+- **No vemos tu contraseña:** inicias sesión en la página de Spotify.
+- **Nada pasa por nosotros:** la app habla directo con Spotify. No hay telemetría ni servidores de Fly Labs, y tu sesión queda cifrada en tu PC.
+- **No descarga canciones:** solo reproduce, con tu propia cuenta Premium.
+- **Puedes comprobarlo:** todo el código está en este repositorio y las actualizaciones van firmadas.
+
 ## Tu música, con mucha menos memoria
 
 <div align="center">
@@ -184,6 +192,7 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 **Fly Wave is a free, lightweight Spotify player for Windows, written in Rust.** It draws its own window, with no browser inside, and includes Spotify's DJ.
 
 - **Less memory:** 143 MB while playing, against 667 MB for the official app on the same PC. [How we measured it](#tu-música-con-mucha-menos-memoria) (in Spanish).
+- **Your account:** the sound comes from Soloist, Spotify's official player. You sign in on Spotify's own page, so Fly Wave never sees your password. No telemetry and no Fly Labs servers.
 - **Your Spotify:** playlists, synced lyrics, the DJ and Spotify Connect, without the official app installed.
 - **Your queue:** drag songs to reorder them, remove them or clear it all. Smart Shuffle adds Spotify's recommendations to your playlists and Liked Songs.
 - **What's playing:** click the cover to open a panel beside the page with the lyrics, the artist, the credits and what comes next.
