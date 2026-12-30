@@ -79,10 +79,12 @@ En tu PC las cifras pueden cambiar.
 
 - **Escuchar tu Spotify** sin tener la app oficial instalada ni abierta en segundo plano.
 - **Pedirle música al DJ** de Spotify, con la voz y el nombre que tenga en tu cuenta.
-- **Seguir la letra**, ver los créditos, ordenar tu biblioteca y buscar dentro de cada lista.
+- **Ver todo sobre lo que suena:** toca la portada y se abre un panel con la letra, el artista, los créditos y lo que sigue, al lado de la página.
+- **Ordenar tu biblioteca** y buscar dentro de cada lista.
 - **Ordenar la cola** arrastrando canciones, quitar las que no quieras o vaciarla.
-- **Llenar tus listas más rápido:** elige varias canciones y arrástralas a la que quieras.
+- **Armar tus listas más rápido:** elige varias canciones y arrástralas a la que quieras, o cámbialas de lugar.
 - **Estar al día:** una campana reúne la música nueva de los artistas que sigues, y la página de cada uno te dice qué canciones suyas te gustan.
+- **Ver qué escuchan tus amigos** y poner esa misma canción.
 - **Descubrir canciones con Smart Shuffle**, que suma recomendaciones de Spotify a tus listas y a Canciones que te gustan.
 - **Controlar otros dispositivos** con Spotify Connect.
 - **Ajustar el sonido** con el ecualizador y el Crossfade.
@@ -184,7 +186,9 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 - **Less memory:** 143 MB while playing, against 667 MB for the official app on the same PC. [How we measured it](#tu-música-con-mucha-menos-memoria) (in Spanish).
 - **Your Spotify:** playlists, synced lyrics, the DJ and Spotify Connect, without the official app installed.
 - **Your queue:** drag songs to reorder them, remove them or clear it all. Smart Shuffle adds Spotify's recommendations to your playlists and Liked Songs.
-- **Your playlists and artists:** choose several songs and drag them to a playlist. A bell gathers new music by the artists you follow, and each artist's page shows which of their songs you like.
+- **What's playing:** click the cover to open a panel beside the page with the lyrics, the artist, the credits and what comes next.
+- **Your friends:** see what the people you follow are listening to, and play the same song.
+- **Your playlists and artists:** choose several songs and drag them to a playlist, or to another place in it. A bell gathers new music by the artists you follow, and each artist's page shows which of their songs you like.
 - **Your look:** the Fly theme or a minimalist one with straight corners, in the original or dark colors.
 - **Your sound:** equalizer, Crossfade and a sleep timer that lowers the volume before stopping.
 - **In your language:** English, Spanish, German, Polish and Russian.

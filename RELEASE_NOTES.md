@@ -1,16 +1,17 @@
-# Fly Wave 0.5.0
+# Fly Wave 0.6.0
 
 ## What’s new
 
-- Elige varias canciones con Ctrl o Mayús y arrástralas a tus listas. Si la lista ya tiene alguna, te pregunta antes.
-- Una campana junto a tu foto reúne la música nueva de los artistas que sigues y las novedades de Fly Wave.
-- La página de cada artista te dice cuáles de sus canciones ya te gustan, y las abre como una lista propia.
-- La barra de tareas muestra la canción que suena, y el menú del icono junto al reloj sigue los colores de Windows.
-- La fecha de los álbumes va escrita y en color. Las portadas ya no se mueven si el ratón está sobre la barra de abajo.
+- Toca la portada de la canción y se abre un panel con su letra, el artista, los créditos y lo que sigue, al lado de la página.
+- Actividad de amigos: junto a la campana, mira qué escuchan las personas que sigues y pon esa misma canción.
+- Ordena tus listas arrastrando las canciones, una o varias a la vez.
+- La campana lleva un punto cuando un artista que sigues saca música nueva.
+- El DJ que empiezas en el teléfono sigue en el PC con su cola, y ya no se queda cargando.
 
 ## Coming next
 
-- Arrastrar también para cambiar el orden de las canciones en tus listas.
-- Un punto en la campana cuando haya música nueva de tus artistas.
-- Amigos: ver en la campana qué están escuchando. Lo estamos estudiando.
-- Escuchar en grupo, cada persona en su casa. Lo estamos estudiando.
+- Tu perfil, con tus artistas del mes, y un menú al tocar tu foto.
+- Cambiar la foto de tus listas y editarlas en una sola ventana.
+- Agregar una lista entera a otra.
+- En estudio: invitar colaboradores a tus listas, excluirlas de tus gustos y cambiar tu nombre o tu foto.
+- En estudio: escuchar a la vez que un amigo, o en grupo.
