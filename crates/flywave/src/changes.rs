@@ -16,7 +16,8 @@ pub enum Change {
     /// again without asking.
     Add(String, Vec<Track>, Option<String>),
     Remove(String, String),
-    Move(String, String, Position),
+    /// Rows of a playlist, by their names there, to stay together.
+    Move(String, Vec<String>, Position),
     Place(String, Root),
 }
 use Change::*;
@@ -60,6 +61,7 @@ impl Change {
             Delete(_) => tr("Removed from library"),
             Add(..) => tr("Added to playlist"),
             Remove(..) => tr("Removed from playlist"),
+            Move(_, ids, _) if ids.len() > 1 => tr("Tracks moved"),
             Move(..) => tr("Track moved"),
             Place(..) => tr("Playlist moved"),
         }
@@ -127,7 +129,7 @@ impl Change {
                 }
             }
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
-            Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
+            Move(u, ids, pos) => actions::move_playlist_items(a, &u, &ids, pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
         }
         Ok(Done::Saved)
@@ -216,27 +218,26 @@ impl Change {
                         l.tracks.extend(songs.iter().cloned());
                         l.uids.extend(songs.iter().map(|_| String::new()))
                     }
-                    Remove(_, id) | Move(_, id, _)
-                        if !id.is_empty() && l.uids.len() == l.tracks.len() =>
-                    {
+                    Remove(_, id) if !id.is_empty() && l.uids.len() == l.tracks.len() => {
                         if let Some(i) = l.uids.iter().position(|x| x == id) {
-                            let t = l.tracks.remove(i);
-                            let uid = l.uids.remove(i);
-                            if let Move(_, _, pos) = self {
-                                let dest = match pos {
-                                    Position::Top => 0,
-                                    Position::Bottom => l.uids.len(),
-                                    Position::BeforeUid(k) => {
-                                        l.uids.iter().position(|x| x == k).unwrap_or(i)
-                                    }
-                                    Position::AfterUid(k) => {
-                                        l.uids.iter().position(|x| x == k).map_or(i, |j| j + 1)
-                                    }
-                                };
-                                l.tracks.insert(dest, t);
-                                l.uids.insert(dest, uid)
-                            }
+                            l.tracks.remove(i);
+                            l.uids.remove(i);
                         }
+                    }
+                    Move(_, ids, pos) if l.uids.len() == l.tracks.len() => {
+                        let moves = |uid: &String| !uid.is_empty() && ids.contains(uid);
+                        let Some(first) = l.uids.iter().position(moves) else { return };
+                        let rows = std::mem::take(&mut l.uids).into_iter().zip(std::mem::take(&mut l.tracks));
+                        let (moved, mut rows): (Vec<_>, Vec<_>) = rows.partition(|(uid, _)| moves(uid));
+                        let place = |k: &String| rows.iter().position(|(uid, _)| uid == k);
+                        let dest = match pos {
+                            Position::Top => 0,
+                            Position::Bottom => rows.len(),
+                            Position::BeforeUid(k) => place(k).unwrap_or(first),
+                            Position::AfterUid(k) => place(k).map_or(first, |i| i + 1),
+                        };
+                        rows.splice(dest..dest, moved);
+                        (l.uids, l.tracks) = rows.into_iter().unzip();
                     }
                     _ => (),
                 }
@@ -473,10 +474,32 @@ mod tests {
             uids: vec!["a".into(), "b".into(), "c".into()],
             ..Default::default()
         });
-        Move("p".into(), "a".into(), Position::AfterUid("b".into())).preview(&mut p, false);
+        Move("p".into(), vec!["a".into()], Position::AfterUid("b".into())).preview(&mut p, false);
         Remove("p".into(), "c".into()).preview(&mut p, false);
         let Page::List(l) = p else { panic!() };
         assert_eq!(l.uids, ["b", "a"]);
         assert_eq!(l.total_tracks, 2);
+    }
+    #[test]
+    fn several_rows_move_together() {
+        let song = |n: &str| Track { uri: n.into(), ..Default::default() };
+        let names = ["a", "b", "c", "d", "e"];
+        let after = |ids: &[&str], pos: Position| {
+            let mut p = Page::List(PlaylistPage {
+                tracks: names.map(song).to_vec(),
+                uids: names.map(String::from).to_vec(),
+                ..Default::default()
+            });
+            let ids = ids.iter().map(|id| id.to_string()).collect();
+            Move("p".into(), ids, pos).preview(&mut p, false);
+            let Page::List(l) = p else { panic!() };
+            assert!(l.tracks.iter().map(|t| &t.uri).eq(&l.uids), "each song keeps its row");
+            l.uids.concat()
+        };
+        assert_eq!(after(&["a", "c"], Position::BeforeUid("e".into())), "bdace");
+        assert_eq!(after(&["d", "e"], Position::BeforeUid("a".into())), "deabc");
+        assert_eq!(after(&["b"], Position::Bottom), "acdeb");
+        assert_eq!(after(&["d"], Position::Top), "dabce");
+        assert_eq!(after(&["gone"], Position::Top), "abcde");
     }
 }

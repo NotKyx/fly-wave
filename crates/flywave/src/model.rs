@@ -438,6 +438,8 @@ pub struct Extras {
     pub compact: bool,
     /// Opened by the listener in a window where it is folded otherwise.
     pub side_open: bool,
+    /// What plays stays on the right, beside the page.
+    pub now_panel: bool,
     /// Widths the listener gave the sidebar and the lyrics or queue. 0: the usual.
     pub side_w: f32,
     pub pane_w: f32,
@@ -499,6 +501,9 @@ pub struct Extras {
     pub account: String,
     #[serde(default)]
     pub hidden_recent: Vec<String>,
+    /// New music that the listener saw in the bell. Unset until it is known
+    /// what was there from before.
+    pub news_seen: Option<Vec<String>>,
     #[serde(default)]
     pub blocked_artists: Vec<String>,
     pub eq_enabled: bool,
@@ -592,6 +597,7 @@ impl Extras {
         self.history.clear();
         self.local_recent.clear();
         self.hidden_recent.clear();
+        self.news_seen = None;
         self.account.clear();
     }
     /// The next frame is drawn with the chosen size and colors.
@@ -771,6 +777,15 @@ pub struct View {
     pub bar_since: f64,
     pub bar_sign: f32,
     pub player_more: Option<Rect>,
+    /// The panel on the right has its own place, and does not cover the page.
+    pub docked: bool,
+    /// There is room for that.
+    pub docks: bool,
+    /// The panel comes and goes at the edge, as it has a place of its own.
+    pub slides: bool,
+    pub glide: glide::Glide,
+    /// What the panel shows, and since when.
+    pub pane_shown: (Option<Pane>, f64),
     pub connect: connect::ConnectState,
     pub remote_tracks: HashMap<String, Track>,
     /// The song last sent to Soloist, as the listener saw it.
@@ -812,8 +827,18 @@ pub struct View {
     pub keeping: quality::Keeping,
     pub soloist_notice: bool,
     pub guide: onboarding::Guide,
+    /// There is new music that the bell did not show yet, and the page that
+    /// says so.
+    pub news_dot: bool,
+    pub news_page: Option<Arc<Page>>,
     /// The last song of a request to the DJ plays: playing or not, and where.
     pub request_tail: Option<(bool, u64)>,
+    /// Since when that last song stays loading at its end.
+    pub request_stuck: Option<Instant>,
+    /// What the DJ was about to play on another device.
+    pub dj_there: hosted::Programme,
+    /// Since when Soloist stays loading the DJ from there, and at which place.
+    pub dj_lost: Option<(Instant, u64)>,
     /// Since when Soloist and Spotify's servers disagree on what is active.
     pub soloist_rested: Option<Instant>,
     pub soloist_apart: Option<std::time::Instant>,

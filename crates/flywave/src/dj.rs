@@ -606,7 +606,7 @@ impl Desk {
         self.dj_intro_tick(time);
     }
     /// Remembers the songs of the DJ's programme, so that it does not repeat.
-    fn dj_heard(&mut self, tracks: &[Track]) {
+    pub fn dj_heard(&mut self, tracks: &[Track]) {
         let songs = tracks.iter().filter(|t| t.narration.is_none());
         self.dj_heard_uris(songs.map(|t| t.uri.clone()).collect());
     }
@@ -640,6 +640,13 @@ impl Desk {
         if skipped {
             self.dj.farewell = None;
         }
+        // First the rest of the set that began on another device.
+        let rest = self.dj_rest();
+        if !rest.is_empty() {
+            self.dj_heard(&rest);
+            self.dj_hosted_request(&rest);
+            return;
+        }
         self.dj_turn(Turn::Follow);
     }
     /// Gets the next set while this one plays, to begin it without a wait.
@@ -648,7 +655,7 @@ impl Desk {
         if quiet
             && self.dj.ready.is_none()
             && self.playing_here()
-            && self.dj_hosted_list()
+            && (self.dj_hosted_list() || self.dj_needs_more())
             && self.dj.retry_at.is_none_or(|t| Instant::now() >= t)
         {
             self.dj_ask_set(true);
@@ -856,6 +863,7 @@ impl Desk {
         } else {
             self.dj.last_clip.clear();
         }
+        self.dj_rescue();
         self.dj_hosted_follow();
     }
 

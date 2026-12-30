@@ -4,6 +4,15 @@ use playback::active_line;
 use rust_glass::widgets::scroll::{scroll_to, set_scroll_offset};
 use std::rc::Rc;
 
+/// Where the lyrics are. They move the same everywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Look {
+    Big,
+    Side,
+    /// A few lines inside something else that scrolls and takes the clicks.
+    Card,
+}
+
 fn interval(l: &lyrics::Lyrics, n: usize, duration: u64) -> u64 {
     let x = &l.lines[n];
     let next = l.lines.get(n + 1).map(|p| p.start_ms).unwrap_or(duration);
@@ -68,7 +77,8 @@ fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) ->
 }
 
 impl Desk {
-    pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool, old: bool) {
+    pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, look: Look, old: bool) {
+        let (big, card) = (look == Look::Big, look == Look::Card);
         let key = Route::Lyrics(song.uri.clone());
         if !old && song.uri.starts_with("spotify:track:") {
             self.ensure(&key)
@@ -110,6 +120,7 @@ impl Desk {
             20.
         } * [0.85, 1., 1.16][self.extra.lyric_size.min(2)];
         let wrap = width * if big { 0.83 } else { 0.90 };
+        let shift = if card { 0. } else { 30. };
         let style = TextStyle::new(size)
             .weight(Weight::Bold)
             .wrap(wrap)
@@ -120,21 +131,17 @@ impl Desk {
             } else {
                 TextAlign::Left
             });
-        let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - 30.);
+        let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - shift);
         let provider = l
             .provider_display_name
             .as_deref()
             .or(l.provider.as_deref())
             .unwrap_or(tr("Lyrics"));
-        center(
-            ui,
-            rect(b.left(), b.bottom() + 4., width, 24.),
-            provider,
-            12.,
-            Weight::Medium,
-            MUTED,
-        );
-        ui.in_rect(("verse", &song.uri, big), b, |ui| {
+        if !card {
+            let a = rect(b.left(), b.bottom() + 4., width, 24.);
+            center(ui, a, provider, 12., Weight::Medium, MUTED);
+        }
+        ui.in_rect(("verse", &song.uri, look), b, |ui| {
             let id = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), l.lines.len()));
             let pad = size * 0.78;
             let heights: Rc<Vec<f32>> = ui.ctx.try_get(id).unwrap_or_else(|| {
@@ -158,23 +165,23 @@ impl Desk {
                 (b.height() - heights.last().unwrap()).max(0.) * 0.5
             };
             let manual = ui.make_id("manual");
-            if ui.ctx.input.scroll.y != 0. && ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
+            if !card && ui.ctx.input.scroll.y != 0. && ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
                 ui.ctx.set(manual, ui.ctx.time + 3.)
             }
             let resume = ui.ctx.try_get::<f64>(manual).unwrap_or(0.);
             let n = active.unwrap_or(0);
-            let last = ui.ctx.try_get::<usize>(id.with("last"));
+            let back = !old && glide::came_back(ui.ctx, id.with("seen"));
+            if back {
+                ui.ctx.set(manual, 0f64);
+            }
+            let resume = if back { 0. } else { resume };
+            let last = ui.ctx.try_get::<usize>(id.with("last")).filter(|_| !back);
             let follow = !old
                 && l.sync_type != "UNSYNCED"
                 && ui.ctx.time >= resume
                 && (last != Some(n) || resume > 0.);
             let fade = (b.height() * 0.22).min(size * 2.7);
-            ScrollArea::new()
-                .id("lines")
-                .bar_inset(if big { 4. } else { -12. })
-                .height(b.height())
-                .fade(fade, fade)
-                .show(ui, |ui| {
+            let lines = |ui: &mut Ui| {
                     ui.spacing = 0.;
                     ui.space(lead);
                     for (i, line) in l.lines.iter().enumerate() {
@@ -182,7 +189,7 @@ impl Desk {
                         if !ui.clip.intersects(&r) {
                             continue;
                         }
-                        let (pressed, h) = if old {
+                        let (pressed, h) = if old || card {
                             (false, 0.)
                         } else {
                             let (response, h) = hit(ui, i, r, &line.words);
@@ -196,6 +203,9 @@ impl Desk {
                             ui.ctx.set(manual, 0.01f64)
                         }
                         let on = active == Some(i);
+                        if back {
+                            ui.ctx.set(id.with(("focus", i)), Spring::new(f32::from(u8::from(on))));
+                        }
                         let lit = ui
                             .ctx
                             .animate_bool(id.with(("focus", i)), on, Tuning::new(0.42, 0.86))
@@ -268,7 +278,28 @@ impl Desk {
                         }
                     }
                     ui.space(tail);
-                });
+                };
+            let y = (lead + heights[..n].iter().sum::<f32>() + (heights[n] - b.height()) * 0.5).max(0.);
+            if card {
+                let y = if l.sync_type == "UNSYNCED" { 0. } else { y };
+                if back {
+                    ui.ctx.set(id.with("roll"), Spring::new(y));
+                }
+                let roll = ui.ctx.animate(id.with("roll"), y, Tuning::new(0.42, 1.));
+                let (clip, mask) = (ui.clip, ui.mask);
+                ui.clip = clip.intersect(b);
+                let feather = rust_glass::paint::Feather { top: 26., bottom: 26., ..Default::default() };
+                ui.mask = ui.painter().add_mask(b, 0., false, feather);
+                ui.in_rect("lines", rect(b.left(), b.top() - roll, b.width(), 1e5), lines);
+                (ui.clip, ui.mask) = (clip, mask);
+            } else {
+                ScrollArea::new()
+                    .id("lines")
+                    .bar_inset(if big { 4. } else { -12. })
+                    .height(b.height())
+                    .fade(fade, fade)
+                    .show(ui, lines);
+            }
             // The next line comes on time, not with the next tick of the clock.
             let next = l.lines.get(active.map_or(0, |n| n + 1));
             if let Some(next) = next.filter(|_| !old && l.sync_type != "UNSYNCED") {
@@ -277,9 +308,7 @@ impl Desk {
                         .request_repaint_after(Duration::from_millis(next.start_ms - now + 1));
                 }
             }
-            if follow {
-                let y = (lead + heights[..n].iter().sum::<f32>() + (heights[n] - b.height()) * 0.5)
-                    .max(0.);
+            if follow && !card {
                 if last.is_none() {
                     set_scroll_offset(ui, "lines", vec2(0., y));
                     ui.ctx.request_repaint()

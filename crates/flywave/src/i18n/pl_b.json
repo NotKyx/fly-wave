@@ -440,5 +440,7 @@
   "All of these songs are already in “{name}”.": "Wszystkie te utwory są już na liście „{name}”.",
   "“{name}” already has {count} of these {total} songs.": "Już na liście „{name}”: {count} z {total}.",
   "Add only the new ones": "Dodaj tylko nowe",
-  "Add all": "Dodaj wszystkie"
+  "Add all": "Dodaj wszystkie",
+  "To move songs, choose “Custom order” and clear the search.": "Aby przenosić utwory, wybierz „Własna kolejność” i wyczyść wyszukiwanie.",
+  "Tracks moved": "Przeniesiono utwory"
 }

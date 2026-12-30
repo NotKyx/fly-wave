@@ -245,7 +245,7 @@ fn the_song_that_plays_gets_its_name_first() {
     assert_eq!(found, ["A"]);
 }
 
-fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
+pub fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
     let meta = &rt.metadata;
     let pick = |keys: &[&str]| {
         keys.iter()
@@ -1551,7 +1551,7 @@ impl Desk {
         state.shuffle |= sent.is_some_and(|s| s.mixed);
         // Its own word is newer than the servers'.
         state.audio_loading =
-            remote.is_buffering && (!here || self.v.soloist.sound != soloist::Sound::Playing);
+            remote.is_buffering && (!here || !matches!(self.v.soloist.sound, soloist::Sound::Playing | soloist::Sound::Paused));
         state.playing = remote.is_active_playing() && state.now_playing.is_some();
         state.paused = remote.is_paused;
         state.position_ms = remote.position_at(now);
@@ -1999,6 +1999,7 @@ impl Desk {
         self.track_transition(ctx, &display);
         self.audio = display;
         self.guide_tick();
+        self.news_tick();
         self.dj_tick(Some(ctx));
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -2202,7 +2203,7 @@ impl Desk {
                             Ok(None) => {
                                 self.movie.meta_missing();
                                 if std::mem::take(&mut self.movie.asked) {
-                                    ctx.toast(Some(Icon::Info), tr("This song has no Canvas."))
+                                    ctx.toast(Some(Icon::Info), tr("This song has no video."))
                                 }
                             }
                             Err(()) => self.movie.meta_failed(ctx.time),
@@ -2413,7 +2414,7 @@ impl Desk {
         // "unavailable", which used to last until the next track change. With Canvas off, only
         // where its button is.
         if can_canvas
-            && (self.extra.canvas || self.v.expanded)
+            && (self.extra.canvas || self.v.expanded || self.v.pane == Pane::Details)
             && self.movie.available.is_none()
             && self.movie.meta_task.is_none()
             && self.movie.meta_due(ctx.time)
@@ -2423,10 +2424,10 @@ impl Desk {
         }
         let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
         // The download starts as the pointer reaches the button, not with the press.
-        let wanted = self.extra.canvas || self.v.expanded && self.movie.near;
+        let wanted = self.extra.canvas || self.movie.near;
         if !visible || !wanted {
-            // Let the closing animation finish and avoid decoding again on a quick reopen.
-            if !wanted || ctx.time - self.movie.last_visible > 1. {
+            let away = ctx.time - self.movie.last_visible;
+            if !video_stays(visible, wanted, !self.movie.frames.is_empty(), away) {
                 self.movie.release_video(ctx);
             }
             return;
@@ -2459,6 +2460,17 @@ impl Desk {
             chrome::native_frame(w, !self.v.fullscreen);
             w.set_fullscreen(self.v.fullscreen.then_some(Fullscreen::Borderless(None)))
         }
+    }
+}
+
+/// Whether to keep a video that is not shown. `there`: it was loaded already.
+fn video_stays(visible: bool, wanted: bool, there: bool, away: f64) -> bool {
+    if visible {
+        // Behind the cover: a press brings it back at once, for a while.
+        there && away < 30.
+    } else {
+        // The closing animation ends, and a quick reopen finds it.
+        (wanted || there) && away <= 1.
     }
 }
 
@@ -2540,6 +2552,16 @@ mod tests {
         assert_eq!(next_ours(&mixed, 2), Some(1), "after the last one, from the top");
         assert_eq!(next_ours(&list(&[file, file]), 1), None);
         assert_eq!(next_ours(&[], 0), None);
+    }
+
+    #[test]
+    fn a_video_behind_the_cover_is_ready_to_come_back() {
+        use super::video_stays;
+        assert!(video_stays(true, false, true, 20.) && !video_stays(true, false, true, 31.));
+        // Nobody waits for one that is still on its way.
+        assert!(!video_stays(true, false, false, 0.1));
+        // With nothing on screen it goes soon.
+        assert!(video_stays(false, true, true, 0.5) && !video_stays(false, true, true, 2.));
     }
 
     #[test]

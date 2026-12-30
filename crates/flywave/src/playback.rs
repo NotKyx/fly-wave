@@ -169,6 +169,10 @@ impl Movie {
         (sample(0), sample(w / 2))
     }
     pub fn draw(&mut self, ui: &mut Ui, a: Rect, playing: bool) {
+        self.draw_in(ui, a, a, even(30.), playing)
+    }
+    /// The part of the video `full` that `a` lets through.
+    pub fn draw_in(&mut self, ui: &mut Ui, a: Rect, full: Rect, corner: impl Into<Corner>, playing: bool) {
         if self.frames.is_empty() {
             return;
         }
@@ -194,8 +198,8 @@ impl Movie {
         }
         if let Frame::Shown(id, _) = *frame {
             let mut p = ui.painter();
-            let mask = p.add_mask(a, even(30.), false, Default::default());
-            p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))
+            let mask = p.add_mask(a, corner, false, Default::default());
+            p.with_mask(mask, |p| p.video_nv12(full, id, VW, VH))
         }
     }
 }
@@ -454,7 +458,11 @@ impl Desk {
                 self.cover(ui, cover, &t.art, false, Icon::Music);
             }
             if hit(ui, "full", cover, tr("Now Playing")).0.clicked() {
-                self.expand_player(ui.ctx.time)
+                if self.v.expanded {
+                    self.expand_player(ui.ctx.time)
+                } else {
+                    self.toggle_details()
+                }
             }
             let tw = edge - a.left() - if small { 95. } else { 141. };
             let title = sub(a, 92., 17., tw, 28.);
@@ -774,13 +782,7 @@ impl Desk {
         if let Some(a) = action {
             ctx.set_popup(id, false);
             match a {
-                0 => {
-                    self.v.pane = if details_on {
-                        Pane::None
-                    } else {
-                        Pane::Details
-                    }
-                }
+                0 => self.toggle_details(),
                 1 => {
                     if connect_on {
                         self.v.pane = Pane::None;
@@ -956,13 +958,26 @@ impl Desk {
             self.v.last_pane = self.v.pane
         }
         let pane = self.v.last_pane;
+        if self.v.pane_shown.0 != Some(pane) {
+            // The first one comes with the panel itself.
+            let change = self.v.pane_shown.0.is_some() && pane_t > 0.5;
+            self.v.pane_shown = (Some(pane), if change { ctx.time } else { 0. });
+        }
+        let fresh = if self.extra.reduce { 1. } else { stage::phase(ctx.time, self.v.pane_shown.1, 0.3) };
+        if fresh < 1. {
+            ctx.request_repaint();
+        }
+        let slides = self.v.slides;
         Panel::new("drawer", a)
-            .presence(pane_t)
+            .presence(if slides { 1. } else { pane_t })
             .order(Order::Window)
             .padding(17.)
             .corner(wing(28.))
             .show(ctx, |ui| {
-                ui.clip = a.scale_from_center(0.86 + 0.14 * pane_t, 0.64 + 0.36 * pane_t);
+                if !slides {
+                    ui.clip = a.scale_from_center(0.86 + 0.14 * pane_t, 0.64 + 0.36 * pane_t);
+                }
+                ui.opacity *= fresh;
                 let b = row(ui, 40.);
                 if pane == Pane::Queue {
                     let tabs = sub(b, 0., 1., b.width() - 45., 36.);
@@ -972,11 +987,22 @@ impl Desk {
                                 .width(tabs.width()),
                         )
                     });
-                } else if matches!(pane, Pane::Connect | Pane::AudioOutput | Pane::Details) {
+                } else if pane == Pane::Details {
+                    let audio = self.audio.clone();
+                    let from = Some(audio.context_label.as_str()).filter(|l| !l.is_empty());
+                    let title = sub(b, 0., 0., b.width() - 84., 40.);
+                    text(ui, title, from.unwrap_or(tr("Now Playing")), 17., Weight::Bold, WHITE);
+                    if !audio.context_uri.is_empty() && hit(ui, "from", title, tr("Open context")).0.clicked() {
+                        self.open(ui.ctx, &audio.context_uri);
+                    }
+                    let big = sub(b, b.width() - 78., 2., 36., 36.);
+                    if icon(ui, "expand", big, Icon::Expand, tr("Expand artwork"), false) {
+                        self.expand_player(ui.ctx.time);
+                    }
+                } else if matches!(pane, Pane::Connect | Pane::AudioOutput) {
                     let title = match pane {
                         Pane::Connect => tr("Connect"),
-                        Pane::AudioOutput => tr("Audio output"),
-                        _ => tr("Now Playing"),
+                        _ => tr("Audio output"),
                     };
                     text(
                         ui,
@@ -1009,7 +1035,10 @@ impl Desk {
                     tr("Close"),
                     false,
                 ) {
-                    self.v.pane = Pane::None
+                    match self.v.pane {
+                        Pane::Details => self.toggle_details(),
+                        _ => self.v.pane = Pane::None,
+                    }
                 }
                 let audio = self.audio.clone();
                 if pane == Pane::Connect {
@@ -1133,7 +1162,7 @@ impl Desk {
                     })
                 } else {
                     if let Some(song) = &audio.now_playing {
-                        self.verse(ui, ui.available(), song, audio.position_ms, false, false)
+                        self.verse(ui, ui.available(), song, audio.position_ms, verse::Look::Side, false)
                     } else {
                         empty(
                             ui,

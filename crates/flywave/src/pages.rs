@@ -66,12 +66,14 @@ impl Desk {
     /// The page of `route` in its scroll area. Search keeps its filters above
     /// the area, and every filter scrolls on its own. Returns how far the
     /// page is scrolled.
-    pub fn page_view(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>, area: Rect) -> f32 {
+    /// `seen`: how much of the width shows, which is more while a panel moves.
+    pub fn page_view(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>, area: Rect, seen: f32) -> f32 {
         let search = matches!(route, Route::Search(q) if !q.is_empty());
         let filter = if search { self.v.search_filter } else { 0 };
         let key = (route.clone(), filter);
         let mut position = 0.;
-        ui.in_rect(&key, area, |ui| {
+        let view = rect(area.left(), area.top(), seen, area.height());
+        ui.in_rect(&key, view, |ui| {
             let mut top = 26.;
             if search {
                 ui.spacing = 8.;
@@ -89,6 +91,14 @@ impl Desk {
                 // Its field is at the top of the list.
                 set_scroll_offset(ui, "page", vec2(0., 0.));
             }
+            if !self.v.rendering_old {
+                let speed = self.carried_speed(ui.ctx, route.uri(), area);
+                if speed != 0. {
+                    let now = scroll_offset(ui, "page");
+                    set_scroll_offset(ui, "page", vec2(0., (now.y + speed * ui.ctx.dt).max(0.)));
+                    ui.ctx.request_repaint();
+                }
+            }
             let view_top = ui.next_pos().y;
             ScrollArea::new()
                 .id("page")
@@ -98,10 +108,23 @@ impl Desk {
                 .fade(14., 36.)
                 .insets(top, 128.)
                 .show(ui, |ui| {
-                    ui.spacing = 10.;
-                    self.page(ui, route, p)
+                    let at = ui.next_pos();
+                    // Cards glide by themselves; the rest follows the panel.
+                    let cards = matches!(
+                        p,
+                        Some(Page::Home(_) | Page::Browse(_) | Page::Search(..) | Page::Artist(_) | Page::User(_))
+                    );
+                    let width = if cards { area.width() } else { self.glide_width(ui, area.width()) };
+                    let (_, used) = ui.in_rect_sized("column", rect(at.x, at.y, width, 1e5), |ui| {
+                        ui.spacing = 10.;
+                        self.page(ui, route, p)
+                    });
+                    ui.allocate(vec2(width, used.y));
                 });
             position = scroll_position(ui, "page").y;
+            if let Some(moved) = self.glide_scroll().filter(|_| position > 1. && !search) {
+                set_scroll_offset(ui, "page", vec2(0., (position + moved).max(0.)));
+            }
             if self.v.go_to_song && !self.v.rendering_old {
                 self.v.go_to_song = false;
                 if let Some(top) = self.v.song_top.take() {
@@ -162,6 +185,9 @@ impl Desk {
                     let w = (a.width() + 12.) / cols as f32 - 12.;
                     for (i, c) in chunk.iter().enumerate() {
                         let b = sub(a, i as f32 * (w + 12.), 0., w, 104.);
+                        let place = ui.make_id(("browse-place", &c.uri, &c.title));
+                        let (b, _) = self.glide(ui, place, b);
+                        let w = b.width();
                         let (r, h) = hit(ui, (&c.uri, &c.title), b, &c.title);
                         let col = Color::hex(c.color);
                         ui.painter().gradient(
@@ -1238,10 +1264,12 @@ impl Desk {
             }
             let on =
                 active == *id || (active.is_empty() && (*label == all_label || *label == "All"));
+            let place = ui.make_id(("chip-place", *id));
+            let (chip, _) = self.glide(ui, place, rect(right - w, b.center().y - 17., w, 34.));
             if pill(
                 ui,
                 ("chip", *id),
-                rect(right - w, b.center().y - 17., w, 34.),
+                chip,
                 label,
                 None,
                 on,
@@ -1696,12 +1724,15 @@ impl Desk {
     }
 
     pub fn quick(&mut self, ui: &mut Ui, a: Rect, c: &Card) {
+        let id = ui.make_id(("quick-place", &c.uri));
+        let (a, shown) = self.glide(ui, id, a);
         let menu = self.card_target(c);
         self.v.right_targets.push((a, menu));
         let (r, _) = hit(ui, ("quick", &c.uri), a, item_title(&c.uri, &c.title));
         let h = card_hover(ui, &r);
         let d = press(ui, &r);
         let opacity = ui.opacity;
+        ui.opacity *= shown;
         let reveal = self.reveal(ui, a);
         let b = a.translate(vec2(0., d - 2. * h + 8. * (1. - reveal)));
         surface(ui, b, 17., h);
@@ -1764,10 +1795,16 @@ impl Desk {
         let header = row(ui, 41.);
         let (count, gap, w) = card_columns(header.width());
         let a = row(ui, w + 59.);
-        if !header.union(a).intersects(&ui.clip) {
+        // One that was on screen is seen until it left.
+        let more = self.glide_more(ui, count);
+        let near = if self.v.glide.moves(ui.ctx.time) { 400. } else { 0. };
+        if !header.union(a).intersects(&ui.clip.expand2(vec2(0., near))) {
             return;
         }
         let id = ui.make_id(("shelf", number));
+        let (header, shown) = self.glide(ui, id.with("header"), header);
+        let full = ui.opacity;
+        ui.opacity = full * shown;
         text(
             ui,
             sub(header, 0., 0., header.width() - 96., 41.),
@@ -1802,26 +1839,36 @@ impl Desk {
                 }
             }
         }
+        ui.opacity = full;
         let scroll = ui
             .ctx
             .animate(id.with("swipe"), *index as f32, Tuning::new(0.42, 0.96))
             .clamp(0., max as f32);
         let clip = ui.clip;
-        ui.clip = clip.intersect(a.expand2(vec2(34., 30.)));
+        let moves = self.v.glide.moves(ui.ctx.time);
+        if !moves {
+            ui.clip = clip.intersect(a.expand2(vec2(34., 30.)));
+        }
         for (i, c) in cards
             .iter()
             .enumerate()
             .skip(scroll.floor() as usize)
-            .take(count + 1)
+            .take(count + 1 + more)
         {
             let c: &Card = c.borrow();
             let b = sub(a, (i as f32 - scroll) * (w + gap), 0., w, a.height());
-            if !b.intersects(&a.shrink(1.)) {
+            if !b.intersects(&a.shrink(1.)) && more == 0 {
                 continue;
             }
-            self.tile(ui, id.with(("card", i)), b, w, c)
+            let id = id.with(("card", i));
+            let (b, shown) = self.glide(ui, id, b);
+            let leaves = more > 0 && i as f32 >= scroll + count as f32;
+            ui.opacity = full * if leaves { shown * self.glide_out(ui) } else { shown };
+            if ui.opacity > 0.004 {
+                self.tile(ui, id, b, w, c)
+            }
         }
-        ui.clip = clip
+        (ui.clip, ui.opacity) = (clip, full)
     }
     /// Cards in rows that fill the width. Only the visible rows are drawn, so
     /// the length of the list does not matter.
@@ -1848,7 +1895,11 @@ impl Desk {
             for (i, c) in cards.iter().enumerate().skip(n * count).take(count) {
                 let x = (i - n * count) as f32 * (w + gap);
                 let b = sub(area, x, n as f32 * stride, w, w + 59.);
-                self.tile(ui, id.with(i), b, w, c)
+                let (b, shown) = self.glide(ui, id.with(i), b);
+                let full = ui.opacity;
+                ui.opacity = full * shown;
+                self.tile(ui, id.with(i), b, w, c);
+                ui.opacity = full;
             }
         }
     }
@@ -1905,7 +1956,10 @@ impl Desk {
         self.jobs
             .search_more(route.clone(), q.clone(), group, offset)
     }
+    /// `w` is how wide it ends up: while it glides its words are not laid out
+    /// again for every size on the way.
     fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
+        let z = b.width();
         let menu = self.card_target(c);
         self.v.right_targets.push((b, menu));
         let (r, _) = hit(ui, id, b, item_title(&c.uri, &c.title));
@@ -1913,7 +1967,7 @@ impl Desk {
         let d = press(ui, &r);
         let opacity = ui.opacity;
         let reveal = self.reveal(ui, b);
-        let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.044);
+        let cover = sub(b, 0., -4. * h, z, z).shrink(d * 2. + (1. - reveal) * z * 0.044);
         let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
             Icon::Heart
         } else {
@@ -1922,7 +1976,7 @@ impl Desk {
         self.cover(ui, cover, &c.art, c.round, fallback);
         text(
             ui,
-            sub(b, 1., w + 9., w - 3., 23.),
+            sub(b, 1., z + 9., w - 3., 23.),
             item_title(&c.uri, &c.title),
             15.5,
             Weight::Semibold,
@@ -1935,13 +1989,13 @@ impl Desk {
         };
         text(
             ui,
-            sub(b, 1., w + 32., w - 3., 20.),
+            sub(b, 1., z + 32., w - 3., 20.),
             &subtitle,
             13.5,
             Weight::Medium,
             MUTED,
         );
-        if self.card_play(ui, r.id, sub(b, w - 55., w - 57., 42., 42.), c, h) {
+        if self.card_play(ui, r.id, sub(b, z - 55., z - 57., 42., 42.), c, h) {
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;

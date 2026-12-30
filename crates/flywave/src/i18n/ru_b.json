@@ -440,5 +440,7 @@
   "All of these songs are already in “{name}”.": "Все эти треки уже есть в «{name}».",
   "“{name}” already has {count} of these {total} songs.": "Уже есть в «{name}»: {count} из {total}.",
   "Add only the new ones": "Добавить только новые",
-  "Add all": "Добавить все"
+  "Add all": "Добавить все",
+  "To move songs, choose “Custom order” and clear the search.": "Чтобы перемещать треки, выберите «Свой порядок» и очистите поиск.",
+  "Tracks moved": "Треки перемещены"
 }

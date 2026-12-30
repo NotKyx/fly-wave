@@ -375,7 +375,7 @@ impl Desk {
                             self.pages.get(&Route::item(u)).map(AsRef::as_ref)
                         {
                             if let Some(i) = p.uids.iter().position(|v| v == id) {
-                                let mv = |pos| Do::Change(Change::Move(u.clone(), id.clone(), pos));
+                                let mv = |pos| Do::Change(Change::Move(u.clone(), vec![id.clone()], pos));
                                 let mut added = false;
                                 let mut add = |entry: Entry| {
                                     if !added {

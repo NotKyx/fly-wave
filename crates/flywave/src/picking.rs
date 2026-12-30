@@ -1,14 +1,62 @@
 //! Choosing several songs of a list, and dragging one or all of them to a
-//! playlist in the sidebar.
+//! playlist in the sidebar, or to another place in their own.
 use super::*;
 use std::collections::BTreeMap;
 
 /// How far the pointer moves before a press is a drag.
 const SLOP: f32 = 6.;
 
-/// The songs under the pointer, looked at in every frame.
+/// The songs under the pointer, looked at in every frame, and where they are
+/// from if that is a playlist of the listener.
 #[derive(Clone)]
-pub struct Songs(pub Arc<Vec<Track>>);
+pub struct Songs(pub Arc<Vec<Track>>, pub Option<Arc<Rows>>);
+
+/// Rows of a playlist, by the names Spotify gives them.
+pub struct Rows {
+    list: String,
+    uids: Vec<String>,
+    /// It shows its own order, and all of it.
+    movable: bool,
+}
+
+/// A playlist of the listener as it is on screen.
+#[derive(Clone, Copy)]
+pub struct Own<'a> {
+    pub page: &'a PlaylistPage,
+    pub order: Option<&'a [usize]>,
+    pub movable: bool,
+}
+
+impl Own<'_> {
+    fn uid(&self, row: usize) -> Option<&String> {
+        let place = self.order.map_or(Some(row), |o| o.get(row).copied())?;
+        self.page.uids.get(place).filter(|uid| !uid.is_empty())
+    }
+}
+
+/// The gap between rows that is nearest to `y`, counted from the first row.
+fn gap_at(y: f32, step: f32, rows: usize) -> usize {
+    ((y / step + 0.5).floor().max(0.) as usize).min(rows)
+}
+
+/// Where rows go when they are let go in a gap. `None` leaves them there.
+fn landing(uids: &[String], moved: &[String], gap: usize) -> Option<actions::PlaylistPosition> {
+    use actions::PlaylistPosition as Position;
+    let stays = |uid: &&String| !moved.contains(uid);
+    let next = uids[gap.min(uids.len())..].iter().find(stays);
+    // Put together before that song, would anything change?
+    let (before, after) = uids.split_at(next.map_or(uids.len(), |n| uids.iter().position(|u| u == n).unwrap_or(0)));
+    let order = before.iter().filter(stays).chain(uids.iter().filter(|u| moved.contains(u)));
+    if order.chain(after.iter().filter(stays)).eq(uids.iter()) {
+        return None;
+    }
+    match next {
+        // A song that was just added has no name yet.
+        Some(uid) if uid.is_empty() => None,
+        Some(uid) => Some(Position::BeforeUid(uid.clone())),
+        None => Some(Position::Bottom),
+    }
+}
 
 #[derive(Default)]
 pub struct Picked {
@@ -89,7 +137,15 @@ impl Desk {
         true
     }
     /// Lifts this row, with the others that are chosen, once the pointer pulls.
-    pub fn carry<'a>(&mut self, ui: &mut Ui, list: Id, row: usize, b: Rect, song: impl Fn(usize) -> Option<&'a Track>) {
+    pub fn carry<'a>(
+        &mut self,
+        ui: &mut Ui,
+        list: Id,
+        row: usize,
+        b: Rect,
+        song: impl Fn(usize) -> Option<&'a Track>,
+        own: Option<Own>,
+    ) {
         if self.v.rendering_old {
             return;
         }
@@ -106,19 +162,71 @@ impl Desk {
         let chosen = self.v.picked.has(list, row, &one.uri);
         let rows: Vec<usize> = if chosen { self.v.picked.rows.keys().copied().collect() } else { vec![row] };
         let picked = &self.v.picked;
-        let songs: Vec<Track> = rows
-            .into_iter()
-            .filter_map(|r| song(r).filter(|t| !chosen || picked.has(list, r, &t.uri)))
-            .filter(|t| hosted::ours(&t.uri))
-            .cloned()
-            .collect();
+        let rows = rows.into_iter().filter(|&r| song(r).is_some_and(|t| !chosen || picked.has(list, r, &t.uri)));
+        // A file has a place in its own list, but no other list takes it.
+        let rows = rows.filter(|&r| song(r).is_some_and(|t| own.is_some() || hosted::ours(&t.uri)));
+        let rows: Vec<usize> = rows.collect();
+        let songs: Vec<Track> = rows.iter().filter_map(|&r| song(r)).cloned().collect();
+        let from = own.map(|own| {
+            let uids: Vec<String> = rows.iter().filter_map(|&r| own.uid(r)).cloned().collect();
+            let movable = own.movable && uids.len() == rows.len();
+            Arc::new(Rows { list: own.page.uri.clone(), uids, movable })
+        });
         if !chosen {
             self.v.picked.clear();
         }
         if !songs.is_empty() {
             let id = list.with(("carried", row));
-            ui.ctx.start_drag(id, Box::new(Songs(Arc::new(songs))), Vec2::ZERO, b.size());
+            ui.ctx.start_drag(id, Box::new(Songs(Arc::new(songs), from)), Vec2::ZERO, b.size());
         }
+    }
+    /// Shows where the songs that are held would go in their own playlist, and
+    /// puts them there. `area` has its rows, one every `step`.
+    pub fn reorder(&mut self, ui: &mut Ui, page: &PlaylistPage, area: Rect, step: f32) {
+        let Some(Songs(_, Some(from))) = ui.ctx.dragged::<Songs>() else {
+            return;
+        };
+        let view = area.expand2(vec2(0., 30.)).intersect(ui.clip);
+        let Some(at) = ui.ctx.input.pointer.filter(|_| from.list == page.uri && ui.pointer_over(view)) else {
+            return;
+        };
+        if !from.movable {
+            let far = (at.y - ui.ctx.input.press_origin.y).abs() > step;
+            if ui.ctx.take_drop::<Songs>(view).is_some() && far {
+                let why = tr("To move songs, choose “Custom order” and clear the search.");
+                ui.ctx.toast(Some(Icon::Info), why);
+            }
+            return;
+        }
+        for (i, uid) in page.uids.iter().enumerate() {
+            let b = sub(area, 0., step * i as f32, area.width(), 58.);
+            if b.intersects(&ui.clip) && from.uids.contains(uid) {
+                ui.painter().fill(b, wing(13.), petrol().fade(0.55));
+            }
+        }
+        let gap = gap_at(at.y - area.top(), step, page.uids.len());
+        let to = landing(&page.uids, &from.uids, gap);
+        if to.is_some() {
+            let y = area.top() + step * gap as f32 - (step - 58.) * 0.5;
+            ui.painter().fill(rect(area.left() + 6., y - 1.5, area.width() - 12., 3.), 1.5, accent_color());
+        }
+        if ui.ctx.take_drop::<Songs>(view).is_some() {
+            if let Some(to) = to {
+                self.v.picked.clear();
+                self.change(ui.ctx, changes::Change::Move(page.uri.clone(), from.uids.clone(), to));
+            }
+        }
+    }
+    /// How fast the page goes on while songs are held near its end, to reach
+    /// a place further away in their playlist.
+    pub fn carried_speed(&self, ctx: &Context, uri: &str, page: Rect) -> f32 {
+        let Some(Songs(_, Some(from))) = ctx.dragged::<Songs>() else {
+            return 0.;
+        };
+        // The player covers the bottom.
+        let seen = rect(page.left(), page.top(), page.width(), page.height() - 110.);
+        let at = ctx.input.pointer.filter(|p| p.x >= page.left() && p.x <= page.right());
+        at.filter(|_| from.movable && from.list == uri).map_or(0., |p| edge_speed(seen, p.y))
     }
     /// How a playlist in the sidebar shows that songs are over it, or that it
     /// does not take them. Returns what was let go on it.
@@ -137,7 +245,7 @@ impl Desk {
     }
     /// The songs beside the pointer, above everything.
     pub fn draw_carried(&mut self, ctx: &mut Context) {
-        let (Some(Songs(songs)), Some(at)) = (ctx.dragged::<Songs>(), ctx.input.pointer) else {
+        let (Some(Songs(songs, _)), Some(at)) = (ctx.dragged::<Songs>(), ctx.input.pointer) else {
             return;
         };
         ctx.cursor = rust_glass::context::Cursor::Grab;
@@ -208,6 +316,30 @@ mod tests {
         p.toggle(Id::new("other"), 1, "b");
         assert!(!p.has(list, 7, "h") && p.rows.len() == 1);
         assert!(!p.has(Id::new("other"), 1, "z"));
+    }
+
+    #[test]
+    fn songs_land_in_the_nearest_gap() {
+        assert_eq!([-40., 0., 29., 31., 89., 900.].map(|y| gap_at(y, 60., 4)), [0, 0, 0, 1, 1, 4]);
+        let uids = ["a", "b", "c", "d"].map(String::from);
+        let to = |moved: &[&str], gap| {
+            let moved: Vec<String> = moved.iter().map(|m| m.to_string()).collect();
+            landing(&uids, &moved, gap).map(|p| match p {
+                actions::PlaylistPosition::BeforeUid(uid) => uid,
+                actions::PlaylistPosition::Bottom => "end".into(),
+                _ => panic!("another way to say it"),
+            })
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!((to(&["a"], 3), to(&["a"], 4), to(&["d"], 0)), (some("d"), some("end"), some("a")));
+        // Above or below itself is where it was.
+        assert_eq!((to(&["b"], 1), to(&["b"], 2), to(&["d"], 4)), (None, None, None));
+        // Several come together, also between themselves.
+        assert_eq!((to(&["a", "c"], 1), to(&["a", "c"], 3)), (some("b"), some("d")));
+        assert_eq!((to(&["b", "c"], 2), to(&["a", "b", "c", "d"], 2)), (None, None));
+        // Next to a song whose name did not come yet.
+        let new = ["a".to_owned(), "b".into(), String::new()];
+        assert!(landing(&new, &["a".into()], 2).is_none());
     }
 
     #[test]

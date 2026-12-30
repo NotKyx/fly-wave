@@ -22,6 +22,16 @@ fn pane_width(window: f32, chosen: f32) -> f32 {
         (window * 0.28).clamp(314., 460.)
     }
 }
+/// The same beside the page, which starts at `left` and never gets narrower
+/// than in the smallest window. `None` without room for both.
+fn docked_width(window: f32, left: f32, wanted: f32) -> Option<f32> {
+    let most = window - left - 26. - 14. - 480.;
+    (most >= 300.).then_some(wanted.min(most))
+}
+/// How much of the page shows with the panel this far from its place.
+fn seen_width(wide: f32, beside: f32, away: f32) -> f32 {
+    (beside + away).clamp(beside.min(wide), wide)
+}
 /// The edge of a panel, to drag. Returns where it is dragged to, and whether
 /// it was let go.
 fn edge(ctx: &mut Context, name: &'static str, x: f32, side: Rect, order: Order) -> (Option<f32>, bool) {
@@ -43,6 +53,36 @@ fn edge(ctx: &mut Context, name: &'static str, x: f32, side: Rect, order: Order)
 }
 
 impl Desk {
+    /// Opens or closes what plays on the right. With room for it, it stays.
+    pub fn toggle_details(&mut self) {
+        let open = self.v.pane != Pane::Details;
+        if self.v.docks {
+            self.extra.now_panel = open;
+            self.save();
+        }
+        self.v.pane = if open { Pane::Details } else { Pane::None };
+        if open {
+            (self.v.expanded, self.v.fullscreen) = (false, false);
+        }
+    }
+    /// Whatever closes in the place of what plays gives it back.
+    fn keep_panel(&mut self, docks: bool) {
+        self.v.docks = docks;
+        let full = self.v.expanded || self.v.fullscreen;
+        // Any panel takes that place, and none covers the page. Under the
+        // full view the page keeps its shape, to be there as it was.
+        let wanted = self.extra.now_panel || self.v.pane != Pane::None;
+        let was = std::mem::replace(&mut self.v.docked, wanted && docks);
+        let lost = was && !self.v.docked;
+        if self.v.pane == Pane::Details && (full || lost) {
+            self.v.pane = Pane::None;
+        } else if self.v.docked && !full && self.v.pane == Pane::None {
+            self.v.pane = Pane::Details;
+        }
+        if self.v.pane != Pane::None {
+            self.v.slides = self.v.docked && !full;
+        }
+    }
     /// Folds or opens the sidebar, in this window or in any narrow one.
     fn fold_side(&mut self, window: f32, fold: bool) {
         if window < ROOMY {
@@ -139,7 +179,7 @@ impl Desk {
                 }
             } else if self.v.fullscreen {
                 self.v.fullscreen = false
-            } else if self.v.pane != Pane::None {
+            } else if self.v.pane != Pane::None && !(self.v.docked && self.v.pane == Pane::Details) {
                 self.v.pane = Pane::None
             } else {
                 self.v.expanded = false;
@@ -288,13 +328,34 @@ impl Desk {
         let narrow = fold > 0.5;
         let bw = (w - 32.).min(1610.);
         let bar = rect((w - bw) * 0.5, h - 108., bw, 94.);
+        let settled = SIDE_LEFT + if compact_target { 68. } else { wide_sw } + 24.;
+        let was = self.v.docked;
+        self.keep_panel(docked_width(w, settled, 0.).is_some());
         let pane = ctx
-            .animate_bool(Id::new("drawer"), self.v.pane != Pane::None, Tuning::SMOOTH)
+            .animate_bool(
+                Id::new("drawer"),
+                self.v.pane != Pane::None,
+                if self.v.slides { Tuning::new(0.36, 1.) } else { Tuning::SMOOTH },
+            )
             .clamp(0., 1.);
         let pw = pane_width(w, self.extra.pane_w);
         let side = rect(SIDE_LEFT, top, sw, bar.top() - top - 14.);
         let left = side.right() + 24.;
-        let main = rect(left, top + 59., w - left - 26., h - top - 59.);
+        let pw = docked_width(w, left, pw).filter(|_| self.v.slides).unwrap_or(pw);
+        let wide = w - left - 26.;
+        let beside = wide - pw - 14.;
+        let main = rect(left, top + 59., if self.v.docked { beside } else { wide }, h - top - 59.);
+        self.v.glide.frame();
+        if was != self.v.docked {
+            self.v.glide.start(ctx.time, if was { beside } else { wide });
+        }
+        // The page ends where the panel is on its way, so nothing of it shows
+        // through the glass.
+        let away = if self.v.slides { pw + 30. } else { 44. };
+        let seen = match self.v.slides {
+            true => seen_width(wide, beside, (1. - pane) * away),
+            false => main.width(),
+        };
         let body = rect(left, main.top(), main.width(), main.height());
         if let Some(m) = self.v.cover_morph.clone() {
             let ready = p.is_some();
@@ -422,7 +483,7 @@ impl Desk {
         let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
         if chrome > 0.001 {
             region(ctx, "content", body, |ui| {
-                let clip = body.expand(42.);
+                let clip = rect(body.left(), body.top(), seen, body.height()).expand(42.);
                 ui.clip = clip;
                 if let Some((_, _, inn, _)) = slide {
                     if old_a > 0.001 {
@@ -438,6 +499,7 @@ impl Desk {
                                         &old_route,
                                         old_page.as_deref(),
                                         body.translate(vec2(old_dx, old_dy)),
+                                        body.width(),
                                     );
                                     self.v.rendering_old = false;
                                 });
@@ -452,7 +514,7 @@ impl Desk {
                 ui.opacity = (1. - t) * chrome * slide_a * page_in * lang_alpha;
                 let route = self.route.clone();
                 let area = body.translate(vec2(new_dx, new_dy + lang_slide));
-                let page_scroll = self.page_view(ui, &route, p.as_deref(), area);
+                let page_scroll = self.page_view(ui, &route, p.as_deref(), area, seen);
                 ui.opacity = 1.;
                 self.draw_cover_morph(ui, body, p.is_some(), page_scroll);
             });
@@ -499,15 +561,18 @@ impl Desk {
             if chrome > 0.9 {
                 self.drag_side(ctx, side);
             }
-            self.toolbar(ctx, rect(left, top, main.width(), 52.), chrome);
+            self.toolbar(ctx, rect(left, top, wide, 52.), chrome);
         }
         if expand > 0.001 {
             let full = rect(16., top, w - 32., side.height());
             self.full(ctx, full, expand);
         }
         if pane > 0.001 {
-            let y = if expand > 0.5 { top } else { main.top() };
-            let area = rect(w - 16. - pw + (1. - pane) * 44., y, pw, side.bottom() - y);
+            // What plays is never over the full view, so it has only one height.
+            let shown = if self.v.pane == Pane::None { self.v.last_pane } else { self.v.pane };
+            let up = if shown == Pane::Details { 0. } else { expand };
+            let y = main.top() + (top - main.top()) * up;
+            let area = rect(w - 16. - pw + (1. - pane) * away, y, pw, side.bottom() - y);
             self.cover_targets(area);
             self.drawer(ctx, area, pane);
             if pane > 0.99 && self.v.pane != Pane::None {
@@ -559,7 +624,7 @@ impl Desk {
         let mut allowed = self.v.search_history_open
             && !self.v.expanded
             && !self.v.fullscreen
-            && self.v.pane == Pane::None
+            && (self.v.pane == Pane::None || self.v.docked)
             && self.v.search_rect.width() > 1.;
         if self.v.search_history_open && !allowed {
             self.v.search_history_open = false;
@@ -1116,7 +1181,10 @@ impl Desk {
                 });
                 if let Some((uri, name, songs)) = dropped {
                     self.v.picked.clear();
-                    self.add_to_list(ui.ctx, uri, name, songs.0.to_vec());
+                    let songs: Vec<_> = songs.0.iter().filter(|t| hosted::ours(&t.uri)).cloned().collect();
+                    if !songs.is_empty() {
+                        self.add_to_list(ui.ctx, uri, name, songs);
+                    }
                 }
             }
         }
@@ -1180,4 +1248,17 @@ fn panels_take_the_width_they_are_given() {
     assert!(760. - 66. - side_width(760., 400.) >= 480.);
     assert_eq!(side_width(1280., 400.), 400.);
     assert_eq!((pane_width(760., 900.), pane_width(760., 1.)), (380., 300.));
+    // Beside the panel the page is never narrower than in the smallest window.
+    let page = |w: f32, side: f32, pane: f32| {
+        let left = SIDE_LEFT + side_width(w, side) + 24.;
+        docked_width(w, left, pane_width(w, pane)).map(|pane| w - left - 26. - pane - 14.)
+    };
+    // While the panel moves the page never goes under it.
+    assert_eq!((seen_width(1300., 900., 0.), seen_width(1300., 900., 430.)), (900., 1300.));
+    assert_eq!(seen_width(1300., 900., 150.), 1050.);
+    assert!(page(900., 0., 0.).is_none() && page(1120., 900., 0.).is_none(), "no room");
+    for w in [1200., 1440., 1920.] {
+        assert!(page(w, 0., 0.).is_some_and(|p| p >= 480.));
+        assert!(page(w, 0., 900.).is_some_and(|p| p >= 480.));
+    }
 }

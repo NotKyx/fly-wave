@@ -282,8 +282,8 @@
   "Use a one-time code to link this device to Spotify.": "Usa un código de un solo uso para vincular este dispositivo a Spotify.",
   "User-Agent": "User-Agent",
   "Uses the Fly Wave Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile.": "Usa la aplicación de Discord de Fly Wave. El botón de GitHub es visible para otros usuarios; Discord lo oculta en tu propio perfil.",
-  "Video": "Vídeo",
-  "Video stream unavailable": "Flujo de vídeo no disponible",
+  "Video": "Video",
+  "Video stream unavailable": "Flujo de video no disponible",
   "View credits": "Ver créditos",
   "Licenses": "Licencias",
   "Vocal Booster": "Refuerzo vocal",
@@ -292,7 +292,7 @@
   "Volume is controlled on the device": "El volumen se controla en el dispositivo",
   "Waiting for the Discord desktop app.": "Esperando a la aplicación de Discord para escritorio.",
   "Welcome to Fly Wave": "Esto es Fly Wave",
-  "Widevine video isn’t supported. Choose Audio to listen.": "El vídeo con Widevine no es compatible. Elige Audio para escuchar.",
+  "Widevine video isn’t supported. Choose Audio to listen.": "El video con Widevine no es compatible. Elige Audio para escuchar.",
   "Win32": "Win32",
   "Windows": "Windows",
   "Windows:": "Windows:",
@@ -440,5 +440,7 @@
   "All of these songs are already in “{name}”.": "Todas estas canciones ya están en «{name}».",
   "“{name}” already has {count} of these {total} songs.": "En «{name}» ya hay {count} de estas {total} canciones.",
   "Add only the new ones": "Añadir solo las nuevas",
-  "Add all": "Añadir todas"
+  "Add all": "Añadir todas",
+  "To move songs, choose “Custom order” and clear the search.": "Para mover canciones, elige «Orden personalizado» y quita la búsqueda.",
+  "Tracks moved": "Pistas movidas"
 }

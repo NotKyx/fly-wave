@@ -288,7 +288,14 @@ impl Desk {
             }
             return;
         }
-        let w = ui.available_width();
+        let w = match self.route {
+            // Beside cards, which glide while the page has its new width.
+            Route::Search(_) => self.glide_width(ui, ui.available_width()),
+            _ if matches!(self.pages.get(&self.route).map(AsRef::as_ref), Some(Page::Artist(_))) => {
+                self.glide_width(ui, ui.available_width())
+            }
+            _ => ui.available_width(),
+        };
         let mix = self.v.mixes.get(u).cloned();
         // Speed and key take the place of the plays, before that of the album.
         let album = w > if mix.is_some() { 900. } else { 680. }
@@ -402,6 +409,13 @@ impl Desk {
         }
         let list = ui.make_id(("track-list", limit, u));
         let song = |i: usize| ts.get(order.map_or(Some(i), |o| o.get(i).copied())?);
+        // While more songs are on their way there is no page to change yet.
+        let own = editable
+            .filter(|l| l.uids.len() == ts.len() && self.pages.contains_key(&Route::item(&l.uri)))
+            .map(|page| {
+                let custom = self.playlist_sort_for(u, false) == PlaylistSortSetting::default();
+                picking::Own { page, order, movable: custom && found.is_none() && limit.is_none() }
+            });
         for at in first..last {
             // Its place in the whole list, which is what plays.
             let i = found.as_ref().map_or(at, |found| found[at]);
@@ -443,7 +457,7 @@ impl Desk {
                 wing(13.),
                 Color::white(0.075 * hover).lerp(selection(0.115), active),
             );
-            self.carry(ui, list, i, b, song);
+            self.carry(ui, list, i, b, song, own);
             let chosen = self.v.picked.has(list, i, &t.uri);
             let index = sub(b, 0., 0., 39., 58.);
             let vis = hover.max(active).clamp(0., 1.);
@@ -630,6 +644,9 @@ impl Desk {
                 }
             }
         }
+        if let Some(own) = own.filter(|_| !self.v.rendering_old) {
+            self.reorder(ui, own.page, area, step);
+        }
     }
     pub fn settings(&mut self, ui: &mut Ui) {
         title(ui, tr("Settings"));
@@ -809,7 +826,7 @@ impl Desk {
             self.toggle_shuffle_active()
         }
         ui.enabled = enabled;
-        if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
+        if self.setting_switch(ui, tr("Video in Now Playing"), self.extra.canvas) {
             self.extra.canvas ^= true
         }
         if discord::configured_client_id().is_some() {

@@ -19,6 +19,11 @@ const LIST_BEFORE: usize = 50;
 const LIST_AFTER: usize = 100;
 /// Soloist takes about this long to start something else.
 const REQUEST_END_MS: u64 = 350;
+/// Without a next song it can also stay loading a little before the end.
+const STUCK_END_MS: u64 = 5_000;
+const STUCK_FOR: Duration = Duration::from_millis(1500);
+/// A song that comes from another device usually plays before this.
+const LOST_FOR: Duration = Duration::from_secs(2);
 
 /// What was last sent to Soloist, to show its state under the name it has here.
 #[derive(Clone, Debug, Default)]
@@ -80,8 +85,76 @@ struct Spot {
     /// Songs the listener queued still wait.
     queued: bool,
     playing: bool,
+    /// It loads, with no more than its last seconds left.
+    stuck: bool,
     position_ms: u64,
     duration_ms: u64,
+}
+
+/// Where the player is in what the DJ chose. `tail`: it was at its end before.
+fn spot_in(player: &connect::RemotePlayerView, sent: &Sent, a: &PlayerState, tail: bool) -> Option<Spot> {
+    let own = sent.uri == dj::URI && sent.context != dj::URI && player.context_uri == sent.context;
+    // A song that came along from the DJ on another device, and nothing after
+    // it. With more songs Soloist goes on by itself.
+    let alone = player.context_uri == dj::URI
+        && a.upcoming.is_empty()
+        && a.now_playing.as_ref().is_some_and(|t| t.narration.is_none());
+    if !own && !alone {
+        return None;
+    }
+    let songs = &sent.songs;
+    let uid = &player.track.uid;
+    Some(Spot {
+        last: alone || songs.last() == Some(uid) || player.track.provider == "queue" && tail,
+        // Of two songs, the first one is also the previous one.
+        first: songs.len() > 2 && songs.first() == Some(uid),
+        inside: songs.contains(uid),
+        queued: a
+            .upcoming
+            .iter()
+            .any(|u| matches!(u.source, flywave_player::UpcomingSource::UserQueue(_))),
+        playing: a.playing && !a.paused,
+        stuck: a.audio_loading && a.duration_ms > 0 && a.position_ms + STUCK_END_MS >= a.duration_ms,
+        position_ms: a.position_ms,
+        duration_ms: a.duration_ms,
+    })
+}
+
+/// What the DJ was about to play on another device.
+#[derive(Clone, Debug, Default)]
+pub struct Programme {
+    now: String,
+    next: Vec<connect::RemoteTrackView>,
+}
+
+impl Programme {
+    fn of(player: &connect::RemotePlayerView) -> Self {
+        Self { now: player.track.uri.clone(), next: player.next.clone() }
+    }
+    fn is_of(&self, player: &connect::RemotePlayerView) -> bool {
+        let same = |(a, b): (&connect::RemoteTrackView, &connect::RemoteTrackView)| a.uri == b.uri;
+        self.now == player.track.uri
+            && self.next.len() == player.next.len()
+            && self.next.iter().zip(&player.next).all(same)
+    }
+    /// The songs after `uri`, up to where the DJ speaks again.
+    fn after(&self, uri: &str) -> &[connect::RemoteTrackView] {
+        let place = self.next.iter().position(|t| t.uri == uri).map(|i| i + 1);
+        let from = if self.now == uri { Some(0) } else { place };
+        let rest = from.map_or(&[][..], |i| &self.next[i..]);
+        let words = rest.iter().position(|t| narration(&t.metadata, &t.uri));
+        &rest[..words.unwrap_or(rest.len())]
+    }
+}
+
+/// Whether Soloist does not get on with the DJ that came from another device.
+fn dj_lost(player: &connect::RemotePlayerView, sent: &Sent, a: &PlayerState, sound: soloist::Sound) -> bool {
+    player.context_uri == dj::URI
+        // The programme that the app asked for itself takes its time.
+        && sent.context != dj::URI
+        && a.audio_loading
+        && a.now_playing.is_some()
+        && !matches!(sound, soloist::Sound::Playing | soloist::Sound::Paused)
 }
 
 /// Whether the request is over. `before` is the previous spot, if that was at
@@ -1135,31 +1208,95 @@ impl Desk {
         self.v.sent.uri == dj::URI && self.v.sent.context != dj::URI
     }
 
+    /// Keeps what the DJ is about to play on another device: Soloist gets only
+    /// the song when the listener goes on here.
+    fn note_programme(&mut self) {
+        let here = &self.v.soloist.device_id;
+        let Some(cluster) = self.v.connect.cluster.as_ref() else {
+            return;
+        };
+        let there = !cluster.active_device_id.is_empty() && cluster.active_device_id != *here;
+        if there && cluster.player.context_uri == dj::URI && !self.v.dj_there.is_of(&cluster.player) {
+            self.v.dj_there = Programme::of(&cluster.player);
+        }
+    }
+    /// The rest of the set that came from another device, after what plays.
+    pub fn dj_rest(&self) -> Vec<Track> {
+        let player = self.v.connect.cluster.as_ref().map(|c| &c.player);
+        let Some(player) = player.filter(|p| p.context_uri == dj::URI) else {
+            return Vec::new();
+        };
+        let rest = self.v.dj_there.after(&player.track.uri).iter().filter(|t| ours(&t.uri));
+        rest.map(|t| {
+            let known = self.v.remote_tracks.get(&t.uri).cloned();
+            known.unwrap_or_else(|| session::remote_track_fallback(t, 0))
+        })
+        .collect()
+    }
+    /// Sends the DJ's song itself, with the rest of its set, when Soloist stays
+    /// loading what another device handed over.
+    pub fn dj_rescue(&mut self) {
+        let busy = self.dj.waiting() || self.dj.introducing() || self.v.starting.is_some() || self.v.parked.is_some();
+        let sound = self.v.soloist.sound;
+        let lost = !busy
+            && self.v.connect.connected
+            && self.playing_here()
+            && (self.v.started || !self.v.guide.pairing())
+            && self.v.connect.cluster.as_ref()
+                .is_some_and(|c| dj_lost(&c.player, &self.v.sent, &self.audio, sound));
+        if !lost {
+            self.v.dj_lost = None;
+            return;
+        }
+        // The servers may count on, although nothing sounds.
+        let here = (Instant::now(), self.audio.position_ms);
+        let (since, position_ms) = *self.v.dj_lost.get_or_insert(here);
+        if since.elapsed() < LOST_FOR {
+            return;
+        }
+        self.v.dj_lost = None;
+        let song = self.audio.now_playing.clone().filter(|t| t.narration.is_none());
+        let position_ms = if song.is_some() { position_ms } else { 0 };
+        let tracks: Vec<Track> = song.into_iter().chain(self.dj_rest()).collect();
+        if tracks.is_empty() {
+            if self.dj_access != Some(false) {
+                self.dj_follow(false);
+            }
+            return;
+        }
+        self.dj_heard(&tracks);
+        self.v.started = true;
+        let s = Selection { label: tr("Spotify DJ"), uri: dj::URI, tracks: &tracks, index: 0, position_ms };
+        if self.audio.paused {
+            // It came paused, and waits here for the listener.
+            let mut shown = PlayerState::clone(&self.audio);
+            let next = tracks.iter().enumerate().skip(1).map(|(i, t)| flywave_player::UpcomingItem {
+                source: flywave_player::UpcomingSource::Context(i),
+                track: t.clone(),
+            });
+            (shown.now_playing, shown.position_ms) = (Some(tracks[0].clone()), position_ms);
+            shown.upcoming = Arc::new(next.collect());
+            if let Some((track, command)) = self.selection_command(&s) {
+                self.park(track, command, &shown);
+            }
+        } else if self.play_hosted(s) {
+            if let Some(start) = self.v.starting.as_mut() {
+                start.again = true;
+            }
+        }
+    }
+    /// Whether the DJ's songs play here, and the app has to bring the next ones.
+    pub fn dj_needs_more(&self) -> bool {
+        self.request_spot().is_some()
+    }
     fn request_spot(&self) -> Option<Spot> {
-        if !self.dj_hosted_list() || self.v.starting.is_some() || !self.playing_here() {
+        // Without the DJ there is nobody to go on.
+        let refused = self.dj_access == Some(false);
+        if refused || self.v.starting.is_some() || !self.playing_here() {
             return None;
         }
         let player = &self.v.connect.cluster.as_ref()?.player;
-        if player.context_uri != self.v.sent.context {
-            return None;
-        }
-        let songs = &self.v.sent.songs;
-        let uid = &player.track.uid;
-        let a = &self.audio;
-        Some(Spot {
-            last: songs.last() == Some(uid)
-                || player.track.provider == "queue" && self.v.request_tail.is_some(),
-            // Of two songs, the first one is also the previous one.
-            first: songs.len() > 2 && songs.first() == Some(uid),
-            inside: songs.contains(uid),
-            queued: a
-                .upcoming
-                .iter()
-                .any(|u| matches!(u.source, flywave_player::UpcomingSource::UserQueue(_))),
-            playing: a.playing && !a.paused,
-            position_ms: a.position_ms,
-            duration_ms: a.duration_ms,
-        })
+        spot_in(player, &self.v.sent, &self.audio, self.v.request_tail.is_some())
     }
     /// After the last song of a request or a set, the DJ goes on with the next
     /// set: other music, and its voice. Does not need the window, which can be
@@ -1169,11 +1306,16 @@ impl Desk {
             return; // Something else is about to play.
         }
         let Some(spot) = self.request_spot() else {
-            self.v.request_tail = None;
+            (self.v.request_tail, self.v.request_stuck) = (None, None);
             return;
         };
-        if request_over(self.v.request_tail, spot) {
-            self.v.request_tail = None;
+        // A pause there is the listener's.
+        let paused = self.v.soloist.sound == soloist::Sound::Paused;
+        let stuck = spot.last && spot.stuck && !spot.queued && !paused;
+        self.v.request_stuck = stuck.then(|| self.v.request_stuck.unwrap_or_else(Instant::now));
+        let given_up = self.v.request_stuck.is_some_and(|t| t.elapsed() >= STUCK_FOR);
+        if given_up || request_over(self.v.request_tail, spot) {
+            (self.v.request_tail, self.v.request_stuck) = (None, None);
             self.dj_follow(false);
         } else {
             self.v.request_tail = spot.last.then_some((spot.playing, spot.position_ms));
@@ -1292,6 +1434,7 @@ impl Desk {
             self.leave_volume();
             self.player.set_volume(volume);
         }
+        self.note_programme();
         self.keep_quality();
         self.keep_last(false);
         self.order_waiting();
@@ -1619,6 +1762,82 @@ mod tests {
         assert!(!request_over(None, Spot { first: true, ..other }));
         // What the listener queued plays first.
         assert!(!request_over(tail, Spot { queued: true, position_ms: 179_900, ..last }));
+    }
+
+    #[test]
+    fn the_phones_dj_goes_on_here() {
+        // Its song came along from the phone, and nothing after it.
+        let mut player = connect::RemotePlayerView { context_uri: dj::URI.into(), ..Default::default() };
+        player.track.uri = "spotify:track:a".into();
+        let mut shown = PlayerState { now_playing: Some(song("spotify:track:a")), playing: true, ..Default::default() };
+        (shown.position_ms, shown.duration_ms) = (60_000, 179_600);
+        let spot = |p: &_, a: &_| spot_in(p, &Sent::default(), a, false);
+        let half = spot(&player, &shown).expect("nobody goes on with it");
+        assert!(half.last && !request_over(None, half));
+        shown.position_ms = 179_400;
+        assert!(request_over(Some((true, 60_000)), spot(&player, &shown).unwrap()));
+        // Or it stays loading just before, and not when it was paused there.
+        (shown.position_ms, shown.audio_loading) = (178_400, true);
+        assert!(spot(&player, &shown).unwrap().stuck);
+        assert!(!spot(&player, &PlayerState { audio_loading: false, ..shown.clone() }).unwrap().stuck);
+        assert!(!spot(&player, &PlayerState { position_ms: 60_000, ..shown.clone() }).unwrap().stuck);
+        // Chosen here before, it is a list with a single song.
+        let sent = Sent { context: format!("{LIST}1"), uri: dj::URI.into(), songs: vec!["fw0".into()], ..Default::default() };
+        let mut listed = connect::RemotePlayerView { context_uri: sent.context.clone(), ..Default::default() };
+        listed.track.uid = "fw0".into();
+        let spot_there = spot_in(&listed, &sent, &shown, false).unwrap();
+        assert!(spot_there.last && spot_there.stuck);
+        // With more songs Soloist goes on by itself.
+        let more = flywave_player::UpcomingItem {
+            source: flywave_player::UpcomingSource::Context(0),
+            track: song("spotify:track:b"),
+        };
+        let longer = PlayerState { upcoming: Arc::new(vec![more]), ..shown.clone() };
+        assert!(spot(&player, &longer).is_none());
+        // Not its voice, nor the end of any other list.
+        let clip = dj::Clip::from_mp3(Vec::new(), String::new());
+        let voice = Track { narration: Some(clip), ..song("spotify:media:a") };
+        assert!(spot(&player, &PlayerState { now_playing: Some(voice), ..shown.clone() }).is_none());
+        player.context_uri = "spotify:album:a".into();
+        assert!(spot(&player, &shown).is_none());
+    }
+
+    #[test]
+    fn the_phones_dj_keeps_its_queue() {
+        use soloist::Sound::*;
+        let there = |uri: &str| connect::RemoteTrackView { uri: uri.into(), ..Default::default() };
+        let uris = |p: &Programme, uri: &str| p.after(uri).iter().map(|t| t.uri.clone()).collect::<Vec<_>>();
+        let (a, b, c, d) = ("spotify:track:a", "spotify:track:b", "spotify:track:c", "spotify:track:d");
+        let mut player = connect::RemotePlayerView {
+            context_uri: dj::URI.into(),
+            track: there(a),
+            next: [b, c, "spotify:media:words", d].map(there).to_vec(),
+            ..Default::default()
+        };
+        let kept = Programme::of(&player);
+        assert!(kept.is_of(&player));
+        assert_eq!(uris(&kept, a), [b, c], "until the DJ speaks");
+        assert_eq!(uris(&kept, b), [c], "it went on meanwhile");
+        assert_eq!(uris(&kept, "spotify:media:words"), [d]);
+        assert!(uris(&kept, "spotify:track:other").is_empty());
+        player.next.clear();
+        assert!(!kept.is_of(&player));
+        // Here it stays loading, in the middle of the song.
+        let shown = PlayerState {
+            now_playing: Some(song(a)),
+            audio_loading: true,
+            position_ms: 130_000,
+            duration_ms: 169_000,
+            ..Default::default()
+        };
+        let none = Sent::default();
+        assert!(dj_lost(&player, &none, &shown, Loading) && dj_lost(&player, &none, &shown, Idle));
+        assert!(!dj_lost(&player, &none, &shown, Playing) && !dj_lost(&player, &none, &shown, Paused));
+        assert!(!dj_lost(&player, &none, &PlayerState { audio_loading: false, ..shown.clone() }, Idle));
+        let own = Sent { context: dj::URI.into(), ..Default::default() };
+        assert!(!dj_lost(&player, &own, &shown, Loading), "the app asked for it");
+        player.context_uri = "spotify:album:a".into();
+        assert!(!dj_lost(&player, &none, &shown, Loading));
     }
 
     #[test]

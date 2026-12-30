@@ -155,7 +155,7 @@ No descargues archivos `.dll` sueltos de otras páginas: pueden traer virus.
 <details>
 <summary><b>Falta <code>mfplat.dll</code> o no se ven los vídeos cortos de las canciones</b></summary>
 
-Primero mira que **Canvas** esté activado en Ajustes. Si lo está, puede que tu Windows sea una edición «N», que viene sin las piezas de vídeo. Lo ves en **Configuración → Sistema → Información**, en «Edición». Para añadirlas:
+Primero mira que **Video en Reproduciendo ahora** esté activado en Ajustes. Si lo está, puede que tu Windows sea una edición «N», que viene sin las piezas de vídeo. Lo ves en **Configuración → Sistema → Información**, en «Edición». Para añadirlas:
 
 1. Abre **Configuración → Aplicaciones → Características opcionales**. En Windows 11 puede estar en **Sistema**.
 2. Elige **Agregar una característica** o **Ver características**.
