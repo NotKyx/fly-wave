@@ -442,5 +442,11 @@
   "Add only the new ones": "Dodaj tylko nowe",
   "Add all": "Dodaj wszystkie",
   "To move songs, choose “Custom order” and clear the search.": "Aby przenosić utwory, wybierz „Własna kolejność” i wyczyść wyszukiwanie.",
-  "Tracks moved": "Przeniesiono utwory"
+  "Tracks moved": "Przeniesiono utwory",
+  "Friend activity": "Aktywność znajomych",
+  "Listening now": "Słuchają teraz",
+  "Earlier": "Wcześniej",
+  "Nothing to see yet": "Na razie nic tu nie ma",
+  "Couldn’t load friend activity": "Nie udało się wczytać aktywności",
+  "Here you see what the people you follow play, if they share it on Spotify.": "Tu widać, czego słuchają obserwowane osoby, jeśli udostępniają to w Spotify."
 }

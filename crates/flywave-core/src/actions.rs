@@ -834,6 +834,95 @@ mod tests {
         assert_eq!(json["addAfterItem"]["attributes"], json!({}));
     }
 
+    /// Keeps the order of one playlist as Spotify does, and refuses to move what
+    /// it does not have.
+    fn list_keeper(rows: &[&str]) -> ApiClient {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let mut rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let (mut line, mut size) = (String::new(), 0);
+                while stream.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; size];
+                stream.read_exact(&mut body).unwrap();
+                let asked: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let v = &asked["variables"];
+                let answer = if asked["operationName"] == "moveItemsInPlaylist" {
+                    assert_eq!(v["playlistUri"], "spotify:playlist:p");
+                    let uids: Vec<String> = serde_json::from_value(v["uids"].clone()).unwrap();
+                    let mut rest = rows.clone();
+                    rest.retain(|r| !uids.contains(r));
+                    let to = &v["newPosition"];
+                    let near = || rest.iter().position(|r| to["fromUid"] == r.as_str());
+                    let place = match to["moveType"].as_str().unwrap() {
+                        "TOP_OF_PLAYLIST" => Some(0),
+                        "BOTTOM_OF_PLAYLIST" => Some(rest.len()),
+                        "BEFORE_UID" => near(),
+                        "AFTER_UID" => near().map(|i| i + 1),
+                        other => panic!("{other}"),
+                    };
+                    match place.filter(|_| rest.len() + uids.len() == rows.len()) {
+                        Some(place) => {
+                            rest.splice(place..place, uids);
+                            rows = rest;
+                            json!({ "data": {} })
+                        }
+                        None => json!({ "errors": [{ "message": "not there" }] }),
+                    }
+                } else {
+                    let items: Vec<_> = rows
+                        .iter()
+                        .map(|r| json!({ "uid": r, "itemV2": { "data": {
+                            "__typename": "Track", "uri": format!("spotify:track:{r}"), "name": r,
+                        }}}))
+                        .collect();
+                    json!({ "data": { "playlistV2": { "__typename": "Playlist", "name": "Mine",
+                        "content": { "totalCount": items.len(), "items": items } } } })
+                }
+                .to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                let _ = stream.get_mut().write_all((head + &answer).as_bytes());
+            }
+        });
+        ApiClient::for_host(host)
+    }
+
+    #[tokio::test]
+    async fn a_new_order_is_there_when_the_list_is_opened_again() {
+        use PlaylistPosition::*;
+        let (api, list) = (list_keeper(&["a", "b", "c", "d", "e"]), "spotify:playlist:p");
+        let load = || async {
+            let sp = crate::SpClient::new(api.clone());
+            let page = crate::catalog::load_playlist_for(&sp, &api, list, None).await.unwrap();
+            assert!(page.tracks.iter().zip(&page.uids).all(|(t, uid)| t.title == *uid), "a song lost its row");
+            page.uids.concat()
+        };
+        assert_eq!(load().await, "abcde");
+        for (uids, to, order) in [
+            (vec!["d"], BeforeUid("b".into()), "adbce"),
+            (vec!["a", "c"], BeforeUid("e".into()), "dbace"),
+            (vec!["d", "a"], Bottom, "bceda"),
+            (vec!["e"], Top, "ebcda"),
+            (vec!["b"], AfterUid("d".into()), "ecdba"),
+        ] {
+            let uids: Vec<String> = uids.into_iter().map(String::from).collect();
+            move_playlist_items(&api, list, &uids, to).await.unwrap();
+            assert_eq!(load().await, order);
+        }
+        // A refusal is told, although the answer itself is fine, and nothing moves.
+        assert!(move_playlist_items(&api, list, &["x".into()], Top).await.is_err());
+        assert!(move_playlist_items(&api, list, &["a".into()], BeforeUid("x".into())).await.is_err());
+        assert_eq!(load().await, "ecdba");
+    }
+
     #[test]
     fn playlist_position_enum_values() {
         assert_eq!(

@@ -442,5 +442,11 @@
   "Add only the new ones": "Добавить только новые",
   "Add all": "Добавить все",
   "To move songs, choose “Custom order” and clear the search.": "Чтобы перемещать треки, выберите «Свой порядок» и очистите поиск.",
-  "Tracks moved": "Треки перемещены"
+  "Tracks moved": "Треки перемещены",
+  "Friend activity": "Что слушают друзья",
+  "Listening now": "Слушают сейчас",
+  "Earlier": "Ранее",
+  "Nothing to see yet": "Пока ничего нет",
+  "Couldn’t load friend activity": "Не удалось загрузить активность",
+  "Here you see what the people you follow play, if they share it on Spotify.": "Здесь видно, что слушают те, на кого вы подписаны, если они делятся этим в Spotify."
 }

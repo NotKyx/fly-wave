@@ -397,6 +397,7 @@ impl Desk {
             user: account.clone(),
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
+            friends: Default::default(),
         };
         let player = Player::spawn();
         let audio = player.snapshot();
@@ -813,6 +814,7 @@ impl Desk {
         self.v.menu = None;
         self.v.search_history_open = false;
         self.v.news_open = false;
+        self.v.friends_open = false;
         self.v.picked.clear();
         self.v.editing = false;
         self.v.expanded = false;
@@ -2000,6 +2002,7 @@ impl Desk {
         self.audio = display;
         self.guide_tick();
         self.news_tick();
+        self.friends_tick();
         self.dj_tick(Some(ctx));
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -2492,10 +2495,11 @@ fn next_ours(tracks: &[Track], from: usize) -> Option<usize> {
 /// Whether a page loaded this long ago is worth asking for again. Only the
 /// listener's own lists change on other devices, and there may be new music.
 fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
-    let list = matches!(r, Route::Library(_) | Route::News)
+    let list = matches!(r, Route::Library(_) | Route::News | Route::Friends)
         || r.uri() == LIKED
         || r.uri().starts_with("spotify:playlist:");
-    list && age.is_none_or(|t| t >= Duration::from_secs(5 * 60))
+    let minutes = if *r == Route::Friends { 1 } else { 5 };
+    list && age.is_none_or(|t| t >= Duration::from_secs(minutes * 60))
 }
 
 #[cfg(test)]
@@ -2571,6 +2575,8 @@ mod tests {
         for r in [Route::library(), Route::item(LIKED), Route::News, list] {
             assert!(may_be_old(&r, old) && !may_be_old(&r, new));
         }
+        // What friends play changes sooner.
+        assert!(may_be_old(&Route::Friends, new) && !may_be_old(&Route::Friends, Some(Duration::from_secs(50))));
         for r in [Route::home(), Route::Settings, Route::item("spotify:album:a")] {
             assert!(!may_be_old(&r, old));
         }

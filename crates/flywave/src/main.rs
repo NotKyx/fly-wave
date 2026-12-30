@@ -27,6 +27,7 @@ mod liked_by;
 mod menus;
 mod native;
 mod pages;
+mod friends;
 mod glide;
 mod picking;
 mod playback;

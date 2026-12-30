@@ -66,7 +66,7 @@ fn lines(ui: &mut Ui, left: f32, s: &str, style: TextStyle, color: Color) -> Rec
 }
 
 /// Something to say instead of the list.
-fn notice(ui: &mut Ui, i: Icon, title: &str, detail: &str) {
+pub fn notice(ui: &mut Ui, i: Icon, title: &str, detail: &str) {
     let a = row(ui, 84.);
     ui.painter().icon(vec2(a.center().x, a.top() + 40.), 30., i, accent_color());
     let middle = |size| TextStyle::new(size).align(TextAlign::Center);
@@ -143,7 +143,7 @@ impl Desk {
     pub fn news_menu(&mut self, ctx: &mut Context, bottom: f32) {
         let bell = self.v.bell;
         let width = WIDTH.min(ctx.screen.width() - 32.);
-        let right = (bell.right() + 50.).min(ctx.screen.width() - 16.);
+        let right = (bell.right() + 92.).min(ctx.screen.width() - 16.);
         let top = bell.bottom() + 10.;
         let area = rect(right - width, top, width, (bottom - 12. - top).clamp(180., 560.));
         if self.v.news_open {

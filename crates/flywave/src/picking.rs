@@ -343,6 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn songs_land_where_the_line_was_for_every_choice_and_gap() {
+        let uids = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        let mut moves = 0;
+        for chosen in 1u32..32 {
+            let moved: Vec<String> =
+                (0..5).filter(|i| chosen & (1 << i) != 0).map(|i| uids[i].clone()).collect();
+            for gap in 0..=5 {
+                // What is above the line, what was held, and what is below.
+                let stays = |u: &&String| !moved.contains(u);
+                let seen: Vec<String> = uids[..gap].iter().filter(stays).chain(&moved)
+                    .chain(uids[gap..].iter().filter(stays)).cloned().collect();
+                let mut page = Page::List(PlaylistPage {
+                    tracks: uids.iter().map(|u| Track { uri: u.clone(), ..Default::default() }).collect(),
+                    uids: uids.clone(),
+                    ..Default::default()
+                });
+                match landing(&uids, &moved, gap) {
+                    Some(to) => changes::Change::Move("p".into(), moved.clone(), to).preview(&mut page, false),
+                    None => assert_eq!(seen, uids, "{moved:?} at {gap} was not moved"),
+                }
+                let Page::List(l) = page else { panic!() };
+                assert_eq!(l.uids, seen, "{moved:?} at {gap}");
+                assert!(l.tracks.iter().map(|t| &t.uri).eq(&l.uids));
+                moves += 1;
+            }
+        }
+        assert_eq!(moves, 186);
+    }
+
+    #[test]
     fn only_own_playlists_take_songs() {
         let item = |kind, owner: &str| LibraryItem { kind, subtitle: owner.into(), ..Default::default() };
         assert!(takes_songs(&item(LibraryKind::Playlist, "You")));

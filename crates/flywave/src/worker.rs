@@ -47,6 +47,8 @@ pub struct Jobs {
     pub user: String,
     pub tx: mpsc::Sender<Event>,
     pub limit: Arc<tokio::sync::Semaphore>,
+    /// Names of friends and of what they play, for the next time.
+    pub friends: Arc<tokio::sync::Mutex<flywave_core::friends::Known>>,
 }
 /// The artists the listener likes most: those with more liked songs, and with
 /// more of the last ones played. `profile` adds who is not among the likes yet.
@@ -283,6 +285,7 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::News => Page::News(load_releases(&pf).await?),
+            Route::Friends => Page::Friends(flywave_core::friends::load_friends(api, &self.friends).await?),
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),

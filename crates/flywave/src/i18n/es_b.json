@@ -442,5 +442,11 @@
   "Add only the new ones": "Añadir solo las nuevas",
   "Add all": "Añadir todas",
   "To move songs, choose “Custom order” and clear the search.": "Para mover canciones, elige «Orden personalizado» y quita la búsqueda.",
-  "Tracks moved": "Pistas movidas"
+  "Tracks moved": "Pistas movidas",
+  "Friend activity": "Actividad de amigos",
+  "Listening now": "Escuchando ahora",
+  "Earlier": "Antes",
+  "Nothing to see yet": "Todavía no hay nada",
+  "Couldn’t load friend activity": "No se pudo cargar la actividad",
+  "Here you see what the people you follow play, if they share it on Spotify.": "Aquí verás lo que escuchan las personas que sigues, si lo comparten en Spotify."
 }

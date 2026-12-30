@@ -146,7 +146,7 @@ impl Change {
             _ => vec![Route::library()],
         }
     }
-    fn preview(&self, p: &mut Page, root: bool) {
+    pub fn preview(&self, p: &mut Page, root: bool) {
         match p {
             Page::User(p) => {
                 if let Follow(_, value) = self {

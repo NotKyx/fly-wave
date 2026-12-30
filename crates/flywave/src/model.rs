@@ -16,6 +16,8 @@ pub enum Route {
     User(String),
     /// What the bell shows. Never a page of its own.
     News,
+    /// Neither is this one: it is in a menu beside that.
+    Friends,
 }
 impl Route {
     pub fn home() -> Self {
@@ -104,6 +106,7 @@ pub enum Page {
     Lyrics(lyrics::Lyrics),
     User(UserProfileView),
     News(Vec<Release>),
+    Friends(Vec<flywave_core::friends::Friend>),
 }
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
@@ -740,6 +743,9 @@ pub struct View {
     pub bell: Rect,
     pub news_open: bool,
     pub news_tab: usize,
+    /// The same of what friends play.
+    pub friends: Rect,
+    pub friends_open: bool,
     pub liked_by: liked_by::Seen,
     pub picked: picking::Picked,
     pub search_rect: Rect,
@@ -1116,10 +1122,11 @@ pub fn format_added_at(iso: &str) -> String {
     let Some(ts) = parse_iso_seconds(iso) else {
         return String::new();
     };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    format_moment(ts, now)
+}
+/// How long ago `ts` was, or its day when that is long. Both in Unix seconds.
+pub fn format_moment(ts: i64, now: i64) -> String {
     let diff = (now - ts).max(0);
     if diff < 60 {
         return tr("Just now").into();

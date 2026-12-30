@@ -163,8 +163,8 @@ impl Desk {
                 ctx.set_popup(Id::new("player-more"), false)
             } else if self.dj.open {
                 self.dj_escape(ctx);
-            } else if self.v.news_open {
-                self.v.news_open = false
+            } else if self.v.news_open || self.v.friends_open {
+                (self.v.news_open, self.v.friends_open) = (false, false)
             } else if !self.v.picked.is_empty() {
                 self.v.picked.clear()
             } else if self.v.search_history_open {
@@ -268,6 +268,7 @@ impl Desk {
                     && !self.v.editing
                     && !self.dj.open
                     && !self.v.news_open
+                    && !self.v.friends_open
                     && self.v.menu.is_none()
                     && !self.updater.visible()
                     && !ctx.any_active())
@@ -581,6 +582,7 @@ impl Desk {
         }
         self.search_history(ctx, bar.top());
         self.news_menu(ctx, bar.top());
+        self.friends_menu(ctx, bar.top());
         self.cover_targets(bar);
         Panel::new("player", bar)
             .padding(0.)
@@ -617,7 +619,7 @@ impl Desk {
         self.updater.tick(now, idle, !self.extra.manual_updates)
     }
     /// What was drawn so far does not get right clicks on this panel.
-    fn cover_targets(&mut self, panel: Rect) {
+    pub fn cover_targets(&mut self, panel: Rect) {
         self.v.right_covers.push((self.v.right_targets.len(), panel));
     }
     fn search_history(&mut self, ctx: &mut Context, bottom: f32) {
@@ -849,7 +851,8 @@ impl Desk {
                     }
                 }
             });
-        let width = (a.width() - 230.).clamp(220., 500.);
+        // The buttons on the right need as much room on both sides.
+        let width = (a.width() - 290.).clamp(190., 500.);
         let search = rect(a.center().x - width * 0.5, y - 21., width, 42.);
         self.v.search_rect = search;
         Panel::new("search", search)
@@ -942,7 +945,8 @@ impl Desk {
                 }
                 self.go(Route::Settings)
             }
-            self.bell(ui, rect(b.left() - 48., b.top() + 2., 38., 38.));
+            self.friends_button(ui, rect(b.left() - 48., b.top() + 2., 38., 38.));
+            self.bell(ui, rect(b.left() - 90., b.top() + 2., 38., 38.));
         });
     }
     fn side(&mut self, ui: &mut Ui, narrow: bool) {
