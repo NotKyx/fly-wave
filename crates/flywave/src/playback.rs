@@ -58,8 +58,15 @@ pub struct Movie {
     pub video_retry_at: f64,
     pub video_failures: u32,
     last: usize,
+    /// When a picture was last drawn that another one follows.
+    moved_at: Option<f64>,
 }
 impl Movie {
+    /// Whether the video is on screen and moves.
+    pub fn moves(&self, now: f64) -> bool {
+        self.moved_at.is_some_and(|at| (0. ..0.25).contains(&(now - at)))
+    }
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.meta_task.is_some() || self.task.is_some()
     }
@@ -177,6 +184,7 @@ impl Movie {
             return;
         }
         if playing {
+            self.moved_at = Some(ui.ctx.time);
             let dt = (ui.ctx.time - self.start) * FPS;
             ui.ctx.request_repaint_after(Duration::from_secs_f64(
                 ((1. - dt.fract()) / FPS).max(0.005),

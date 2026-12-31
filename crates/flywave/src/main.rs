@@ -527,6 +527,8 @@ impl App for FlyWave {
         tray::init(w.clone());
         let screen = w.clone();
         soloist::on_change(move || screen.request_redraw());
+        let screen = w.clone();
+        worker::on_answer(move || screen.request_redraw());
         tray::set_visible(true);
         self.window = Some(w)
     }

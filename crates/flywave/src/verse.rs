@@ -31,6 +31,18 @@ fn sweep_step(line: &lyrics::LyricLine, length: u64, height: f32) -> u64 {
     }
     ((length.min(6000) as f32 * 0.9 / height.max(1.)) as u64).clamp(16, 40)
 }
+/// The same for the few small lines beside other things. They move less than a
+/// pixel between two of these, and with a video its pictures bring them along.
+/// `None` when nothing has to be asked for.
+fn small_step(line: &lyrics::LyricLine, length: u64, height: f32, film: bool) -> Option<u64> {
+    if !line.syllables.is_empty() {
+        return Some(33);
+    }
+    let step = ((length.min(6000) as f32 * 0.9 / height.max(1.)) as u64).clamp(16, 66);
+    (!film || step < FILM_STEP).then_some(step)
+}
+/// How long a picture of the video stays.
+const FILM_STEP: u64 = (1000. / worker::FPS) as u64;
 /// The transfer between colors always runs downwards. Without granular
 /// timestamps every glyph of the phrase shares the same advancing edge.
 fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) -> (f32, f32) {
@@ -267,10 +279,15 @@ impl Desk {
                                 && now.saturating_sub(line.start_ms) < length
                             {
                                 let height = layout.size.y * scale * ui.ctx.pixels_per_point;
-                                let step = sweep_step(line, length, height);
-                                ui.ctx.request_repaint_after(Duration::from_millis(
-                                    if self.extra.eco { step.max(33) } else { step },
-                                ))
+                                let step = match card {
+                                    true => small_step(line, length, height, self.movie.moves(ui.ctx.time)),
+                                    false => Some(sweep_step(line, length, height)),
+                                };
+                                if let Some(step) = step {
+                                    ui.ctx.request_repaint_after(Duration::from_millis(
+                                        if self.extra.eco { step.max(33) } else { step },
+                                    ))
+                                }
                             }
                         } else {
                             let color = shade.lerp(WHITE, lit.max(h * 0.50));
@@ -320,6 +337,18 @@ impl Desk {
             }
         });
     }
+}
+#[test]
+fn small_lines_are_drawn_as_often_as_they_move() {
+    let whole = lyrics::LyricLine::default();
+    // Slow lines wait longer, and quick ones still move a pixel at a time.
+    assert_eq!(small_step(&whole, 5400, 26., false), Some(66));
+    assert_eq!(small_step(&whole, 900, 26., false), Some(31));
+    // The video brings along what is slower than itself.
+    assert_eq!(small_step(&whole, 5400, 26., true), None);
+    assert_eq!(small_step(&whole, 900, 26., true), Some(31));
+    let words = lyrics::LyricLine { syllables: vec![lyrics::Syllable { start: 0, start_ms: 0, end_ms: None }], ..Default::default() };
+    assert_eq!(small_step(&words, 5400, 26., true), Some(33));
 }
 #[test]
 fn interval_uses_server_end_and_bounds() {

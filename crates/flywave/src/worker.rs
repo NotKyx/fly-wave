@@ -121,9 +121,19 @@ fn folder_size(dir: &std::path::Path) -> u64 {
         .sum()
 }
 
+static SCREEN: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+/// How to show at once what an answer changed.
+pub fn on_answer(show: impl Fn() + Send + Sync + 'static) {
+    let _ = SCREEN.set(Box::new(show));
+}
+
 impl Jobs {
+    /// The window wakes up for it, so that it does not have to look.
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
+        if let Some(show) = SCREEN.get() {
+            show()
+        }
     }
     /// Answers once Spotify can be reached.
     pub fn await_online(&self) {

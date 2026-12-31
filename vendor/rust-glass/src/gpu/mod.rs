@@ -425,6 +425,8 @@ struct Damage {
     dirty: Vec<bool>,
     looks: Vec<u64>,
     moved: Vec<Px>,
+    /// What changed in the last frame, in words, while a trace is written.
+    note: Option<String>,
 }
 
 /// The result of [`Damage::find`].
@@ -568,6 +570,21 @@ impl Damage {
             }
         }
         self.dirty = dirty;
+        if let Some(note) = &mut self.note {
+            use std::fmt::Write;
+            let whole = |r: &Px| [r.x0, r.y0, r.x1, r.y1].map(|v| v as i32);
+            let mut tiles = Px::NONE;
+            for (i, _) in self.tiles.iter().zip(&self.prev).enumerate().filter(|(_, (a, b))| a != b) {
+                let (x, y) = ((i % w) as f32 * DAMAGE_TILE, (i / w) as f32 * DAMAGE_TILE);
+                tiles = tiles.union(&Px { x0: x, y0: y, x1: x + DAMAGE_TILE, y1: y + DAMAGE_TILE });
+            }
+            note.clear();
+            let _ = write!(note, "changed {:?}", whole(&tiles));
+            let all = plan.passes.iter().flat_map(|p| &p.glass);
+            for (u, _) in all.zip(&self.dirty).filter(|(_, again)| **again) {
+                let _ = write!(note, ", glass {:?} reads {:?}", whole(&u.drawn), whole(&u.reads));
+            }
+        }
         if area.empty() {
             return None;
         }
@@ -814,6 +831,9 @@ pub struct Renderer {
     infos: wgpu::Buffer,
     readbacks: Vec<Readback>,
     timing: Option<Timing>,
+    /// Whether somebody reads how long the GPU takes. The automatic quality
+    /// always does.
+    timed: bool,
     grid: Grid,
     damage: Damage,
     full_redraw: bool,
@@ -1120,6 +1140,7 @@ impl Renderer {
             infos,
             readbacks,
             timing,
+            timed: true,
             grid: Grid::default(),
             damage: Damage::default(),
             full_redraw: std::env::var_os("RUST_GLASS_FULL_REDRAW").is_some_and(|v| v != "0"),
@@ -1604,6 +1625,18 @@ impl Renderer {
         &self.stats_out
     }
 
+    /// Leaves out the timing of each frame, which has its own trip to the GPU
+    /// and back. The automatic quality goes on with it.
+    pub fn set_timed(&mut self, on: bool) {
+        self.timed = on;
+        self.damage.note = on.then(String::new);
+    }
+
+    /// What the last frame drew again and why, while frames are timed.
+    pub fn damage_note(&self) -> &str {
+        self.damage.note.as_deref().unwrap_or_default()
+    }
+
     /// Draws every frame in full when `on`, as `RUST_GLASS_FULL_REDRAW=1`
     /// does, so frame timings measure the whole window.
     pub fn set_full_redraw(&mut self, on: bool) {
@@ -1856,7 +1889,8 @@ impl Renderer {
         }
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
+        let wanted = self.timed || self.quality == Quality::Auto;
+        let time_this = self.timing.as_ref().filter(|t| wanted && t.state.load(Ordering::Acquire) == 0);
         let mut fs = FrameStats {
             passes: passes.len() as u32,
             shapes: if nothing { 0 } else { plan.shapes.len() as u32 },

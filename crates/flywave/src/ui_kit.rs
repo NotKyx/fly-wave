@@ -971,6 +971,7 @@ impl Art {
         None
     }
 
+    #[cfg(test)]
     pub fn idle(&self) -> bool {
         self.pending.is_empty()
     }

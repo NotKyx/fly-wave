@@ -454,7 +454,10 @@ impl<A: App> Host<A> {
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.desired_maximum_frame_latency = 1;
         if !cpu { surface.configure(&gpu.device, &config); }
-        let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
+        let mut renderer = (!cpu).then(|| Renderer::new(&gpu, format));
+        if let Some(renderer) = &mut renderer {
+            renderer.set_timed(self.trace.is_some());
+        }
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
@@ -603,6 +606,9 @@ impl<A: App> Host<A> {
             );
             if let Some((at, what)) = t.input.take() {
                 let _ = write!(t.out, ", {what} to present {:.1} ms", at.elapsed().as_secs_f32() * 1000.0);
+            }
+            if let Some(r) = &live.renderer {
+                let _ = write!(t.out, ", {}", r.damage_note());
             }
             let _ = writeln!(t.out);
             let _ = t.out.flush();

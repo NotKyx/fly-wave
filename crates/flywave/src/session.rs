@@ -2394,20 +2394,19 @@ impl Desk {
                 self.save();
             }
         }
-        let busy = self.movie.busy()
-            || self.dj.busy()
-            || !self.loading.is_empty()
-            || !self.v.search_loading.is_empty()
-            || self.pending.is_some()
-            || !self.art.idle()
+        // The answers of the network wake the window by themselves. These also
+        // depend on how long they take.
+        let busy = self.dj.busy()
             || self.v.pending_play.is_some()
-            || self.v.history_loading
             || self.v.starting.is_some()
             || self.audio.audio_loading;
         let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
             20
         } else if busy {
             35
+        } else if self.audio.is_playing() && self.movie.moves(ctx.time) {
+            // Each picture of the video brings the rest up to date.
+            420
         } else if self.audio.is_playing() {
             playing_delay(
                 self.audio.position_ms,

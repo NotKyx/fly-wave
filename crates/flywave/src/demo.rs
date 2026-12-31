@@ -411,6 +411,10 @@ async fn list_window_pictures() {
         }
         image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(dir.join(format!("lista-{name}.png"))).unwrap();
     };
+    // Without a network every change fails sooner or later. Nobody listens to
+    // that here, so that it does not depend on how fast the computer is.
+    let (_quiet, answers) = mpsc::channel();
+    app.0.rx = answers;
     // To keep a playlist of somebody else: three faces of one button.
     let theirs = Arc::new(Page::List(PlaylistPage { owner: "Ana".into(), ..list.clone() }));
     let mine = app.0.pages.insert(route.clone(), theirs).unwrap();
@@ -542,6 +546,7 @@ async fn what_each_page_costs() {
         let mut watch = |seconds: f64| {
             let (start, from) = (host.ctx.time, std::time::Instant::now());
             let (mut frames, mut ui, mut encode) = (0, 0f64, 0f64);
+            let mut areas = Vec::new();
             while host.ctx.time - start < seconds {
                 let now = host.ctx.time;
                 let wait = if host.ctx.wants_repaint() {
@@ -554,7 +559,10 @@ async fn what_each_page_costs() {
                 frames += 1;
                 ui += host.info.last.ui_ms as f64;
                 encode += host.info.last.encode_ms as f64;
+                areas.push(host.info.gpu.redrawn_px / 1000);
             }
+            areas.sort_unstable();
+            eprint!("{:4} kpx  ", areas[areas.len() / 2]);
             (frames, ui, encode, from.elapsed().as_secs_f64())
         };
         watch(3.);
@@ -572,7 +580,28 @@ async fn what_each_page_costs() {
         a.0.v.pane = Pane::Queue;
     });
     run("home and lyrics", &mut |a, _| a.0.v.pane = Pane::Lyrics);
+    run("home and panel, cover", &mut |a, _| a.0.v.pane = Pane::Details);
+    run("home and panel, video", &mut |a, t| {
+        // Six seconds in which every picture is another one.
+        let size = (worker::VW * worker::VH) as usize;
+        let film = (0..120usize).map(|n| {
+            let mut data: Vec<u8> = (0..size).map(|i| ((i % 288 + i / 288 + n * 5) % 220) as u8 + 16).collect();
+            data.resize(size * 3 / 2, 128);
+            Arc::new(data)
+        });
+        a.0.extra.canvas = true;
+        a.0.movie.uri = song(0).uri;
+        a.0.movie.video_loaded(t, film.collect());
+    });
+    run("list and panel, video", &mut |a, _| a.0.go(list.clone()));
+    run("full screen, video", &mut |a, _| {
+        a.0.v.pane = Pane::None;
+        a.0.v.expanded = true;
+    });
+    run("full, video, no light", &mut |a, _| a.0.extra.plain = true);
     run("settings", &mut |a, _| {
+        (a.0.extra.plain, a.0.v.expanded) = (false, false);
+        a.0.extra.canvas = false;
         a.0.v.pane = Pane::None;
         a.0.go(Route::Settings);
     });
