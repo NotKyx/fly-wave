@@ -91,8 +91,12 @@ En tu PC las cifras pueden cambiar.
 - **Ordenar tu biblioteca** y buscar dentro de cada lista.
 - **Ordenar la cola** arrastrando canciones, quitar las que no quieras o vaciarla.
 - **Armar tus listas más rápido:** elige varias canciones y arrástralas a la que quieras, o cámbialas de lugar.
-- **Estar al día:** una campana reúne la música nueva de los artistas que sigues, y la página de cada uno te dice qué canciones suyas te gustan.
+- **Editar tus listas** en una sola ventana, con foto propia, y agregar una lista entera a otra.
+- **Hacer una Fusión:** invita a un amigo con un enlace y Spotify les arma una lista con los gustos de los dos.
+- **Ver tu perfil,** con tus artistas y canciones del mes, y cambiar tu nombre o tu foto.
+- **Estar al día:** una campana reúne tus avisos de Spotify y la música nueva de los artistas que sigues, y la página de cada uno te dice qué canciones suyas te gustan.
 - **Ver qué escuchan tus amigos** y poner esa misma canción.
+- **Abrir los enlaces de Spotify** que te manden, directo en Fly Wave.
 - **Descubrir canciones con Smart Shuffle**, que suma recomendaciones de Spotify a tus listas y a Canciones que te gustan.
 - **Controlar otros dispositivos** con Spotify Connect.
 - **Ajustar el sonido** con el ecualizador y el Crossfade.
@@ -196,8 +200,9 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 - **Your Spotify:** playlists, synced lyrics, the DJ and Spotify Connect, without the official app installed.
 - **Your queue:** drag songs to reorder them, remove them or clear it all. Smart Shuffle adds Spotify's recommendations to your playlists and Liked Songs.
 - **What's playing:** click the cover to open a panel beside the page with the lyrics, the artist, the credits and what comes next.
-- **Your friends:** see what the people you follow are listening to, and play the same song.
-- **Your playlists and artists:** choose several songs and drag them to a playlist, or to another place in it. A bell gathers new music by the artists you follow, and each artist's page shows which of their songs you like.
+- **Your friends:** see what the people you follow are listening to, and play the same song. Start a Blend with a link, and Spotify makes a playlist from both of your tastes.
+- **Your profile:** your top artists and songs of the month, and your name and photo to change.
+- **Your playlists and artists:** choose several songs and drag them to a playlist, or to another place in it. Edit a playlist in one window, with a photo of your own. A bell gathers your Spotify notifications and new music by the artists you follow, and each artist's page shows which of their songs you like.
 - **Your look:** the Fly theme or a minimalist one with straight corners, in the original or dark colors.
 - **Your sound:** equalizer, Crossfade and a sleep timer that lowers the volume before stopping.
 - **In your language:** English, Spanish, German, Polish and Russian.
