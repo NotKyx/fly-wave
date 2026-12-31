@@ -324,6 +324,7 @@ fn remove_installed() -> Result<()> {
         return Err(e.into());
     }
     let _ = crate::autostart::set(false);
+    crate::links::unregister();
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
     }

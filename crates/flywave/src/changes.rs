@@ -359,7 +359,12 @@ impl Change {
 const LIMIT: Duration = Duration::from_secs(30);
 /// Many songs go in several parts, one after the other.
 fn limit(c: &Change) -> Duration {
-    let parts = if let Add(_, songs, _) = c { songs.len() / 100 } else { 0 };
+    let parts = match c {
+        Add(_, songs, _) => songs.len() / 100,
+        // A photo goes up in steps, and then it is looked for.
+        Details(_, Details { photo: Some(_), .. }) => 10,
+        _ => 0,
+    };
     LIMIT + Duration::from_secs(3) * parts as u32
 }
 
@@ -466,6 +471,9 @@ impl Desk {
             if *on { self.v.no_taste.remove(u) } else { self.v.no_taste.insert(u.clone()) };
         }
         self.v.revision += 1;
+        if let Save(i, on) = &c {
+            if *on { self.v.taken_out.remove(&i.uri) } else { self.v.taken_out.insert(i.uri.clone()) };
+        }
         let membership = if let Save(i, value) = &c {
             Some((
                 i.uri.clone(),
@@ -517,6 +525,7 @@ impl Desk {
                     self.cover_stays(k.uri());
                 }
                 if let Some((u, value)) = undo.membership {
+                    self.v.taken_out.remove(&u);
                     self.v.membership.insert(u, value);
                 }
                 self.pages.extend(undo.pages);

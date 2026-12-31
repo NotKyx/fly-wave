@@ -1039,7 +1039,9 @@ impl Desk {
     pub fn saved(&self, u: &str) -> bool {
         let known = self.v.membership.get(u).copied();
         // What the library shows is there, whatever Spotify said before.
-        if known == Some(true) || known.is_some() && !u.starts_with("spotify:playlist:") {
+        // Not what was just taken out here: the library can be a little behind.
+        let settled = !u.starts_with("spotify:playlist:") || self.v.taken_out.contains(u);
+        if known == Some(true) || known.is_some() && settled {
             return known == Some(true);
         }
         if u.starts_with("spotify:track:") {

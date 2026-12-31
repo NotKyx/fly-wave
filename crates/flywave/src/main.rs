@@ -25,6 +25,7 @@ mod blend;
 mod changes;
 mod details;
 mod library;
+mod links;
 mod liked_by;
 mod me;
 mod menus;
@@ -558,6 +559,9 @@ impl App for FlyWave {
         self.pump_auth();
         css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
+            if let Some(page) = links::next() {
+                d.go(page)
+            }
             d.tick(ctx);
             d.shell(ctx, self.glow.unwrap());
             d.windows(self.window.as_deref());
@@ -640,15 +644,24 @@ fn run_app() -> Result<(), String> {
     if let Some(result) = setup::startup() {
         return result;
     }
-    let handoff = std::env::args_os()
-        .skip(1)
-        .any(|arg| arg.to_str() == Some("--replace-instance"));
+    // What comes after a link was not written by us either.
+    let link = links::given();
+    let handoff = link.is_none()
+        && std::env::args_os()
+            .skip(1)
+            .any(|arg| arg.to_str() == Some("--replace-instance"));
     // Opened by Windows at sign-in: ready in the tray, out of the way.
-    let quiet = tray::can_hide()
+    let quiet = link.is_none()
+        && tray::can_hide()
         && !signed_out().exists()
         && std::env::args_os().any(|arg| arg.to_str() == Some(autostart::QUIET));
-    let instance = match instance::acquire(handoff) {
-        instance::Start::First(guard) => guard,
+    let instance = match instance::acquire(handoff, link.as_deref()) {
+        instance::Start::First(guard) => {
+            if let Some(link) = link {
+                links::arrived(link)
+            }
+            guard
+        }
         instance::Start::Existing => return Ok(()),
     };
     let rt = tokio::runtime::Builder::new_multi_thread()

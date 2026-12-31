@@ -773,6 +773,8 @@ pub struct View {
     /// The playlists on the listener's profile, once Spotify said which.
     pub public_lists: Option<HashSet<String>>,
     pub pour: Option<details::Pour>,
+    /// Playlists that the listener took out of the library here.
+    pub taken_out: HashSet<String>,
     /// The playlists that are out of the listener's taste.
     pub no_taste: HashSet<String>,
     /// The last invitation, and whether Spotify is being asked for something.

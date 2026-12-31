@@ -47,7 +47,11 @@ pub fn startup() -> Option<Result<(), String>> {
             .and_then(|mut f| install::is_setup(&mut f))
             .unwrap_or(false)
     {
-        let _ = INSTALLED.set(install::sync_version(&exe));
+        let ours = install::sync_version(&exe);
+        if ours {
+            crate::links::register(&exe);
+        }
+        let _ = INSTALLED.set(ours);
         return None;
     }
     crate::i18n::set(crate::i18n::Language::detect());

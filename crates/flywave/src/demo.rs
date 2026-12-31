@@ -523,6 +523,10 @@ async fn blend_pictures() {
         assert!(!d.saved("spotify:playlist:b"));
         d.pages.insert(Route::library(), Arc::new(now));
         assert!(d.saved("spotify:playlist:b"));
+        // Taken out here, it stays out while the library is behind.
+        d.v.taken_out.insert("spotify:playlist:b".into());
+        assert!(!d.saved("spotify:playlist:b"));
+        d.v.taken_out.clear();
     });
     for (id, state, n) in [("a", State::Ready, 1), ("b", State::Ready, 4), ("c", State::Full, 1), ("d", State::Joined, 2)] {
         shot(&mut app, id, &mut |d, _| {

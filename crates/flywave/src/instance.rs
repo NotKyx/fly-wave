@@ -13,7 +13,8 @@ pub enum Start {
     Existing,
 }
 
-pub fn acquire(handoff: bool) -> Start {
+/// `link` goes to the copy that is open, if there is one.
+pub fn acquire(handoff: bool, mut link: Option<&str>) -> Start {
     let deadline = Instant::now() + Duration::from_secs(if handoff { 15 } else { 4 });
     let mut last_focus = None;
     loop {
@@ -24,7 +25,7 @@ pub fn acquire(handoff: bool) -> Start {
             && last_focus.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(250))
         {
             last_focus = Some(Instant::now());
-            if imp::focus_existing() {
+            if imp::focus_existing(&mut link) {
                 return Start::Existing;
             }
         }
@@ -178,8 +179,13 @@ mod imp {
         pid
     }
 
-    pub fn focus_existing() -> bool {
-        player_windows(false).into_iter().any(bring_to_front)
+    pub fn focus_existing(link: &mut Option<&str>) -> bool {
+        let windows = player_windows(false);
+        // Once: it may take a few tries to bring the window forward.
+        if link.is_some_and(|link| windows.iter().any(|w| crate::links::give(*w, link))) {
+            *link = None;
+        }
+        windows.into_iter().any(bring_to_front)
     }
 
     fn bring_to_front(hwnd: HWND) -> bool {
@@ -357,7 +363,7 @@ mod imp {
         }
     }
 
-    pub fn focus_existing() -> bool {
+    pub fn focus_existing(_link: &mut Option<&str>) -> bool {
         #[cfg(target_os = "macos")]
         {
             return Command::new("osascript")
@@ -404,7 +410,7 @@ mod imp {
         Some(Guard)
     }
 
-    pub fn focus_existing() -> bool {
+    pub fn focus_existing(_link: &mut Option<&str>) -> bool {
         false
     }
 }

@@ -17,7 +17,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateIcon, DestroyIcon, PostMessageW, RegisterWindowMessageW, HICON, SM_CXSMICON,
-                WM_COMMAND, WM_NCDESTROY, WM_NULL, WM_SETTINGCHANGE,
+                WM_COMMAND, WM_COPYDATA, WM_NCDESTROY, WM_NULL, WM_SETTINGCHANGE,
             },
         },
     },
@@ -197,8 +197,19 @@ pub fn init(window: Arc<Window>) {
     WINDOW.set(Some(window));
 }
 
+/// What was sent, not posted, does not wake the loop by itself.
+fn look_now(window: HWND) {
+    // SAFETY: a message without anything in it.
+    let _ = unsafe { PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0)) };
+    WINDOW.with_borrow(|w| {
+        if let Some(w) = w {
+            w.request_redraw()
+        }
+    });
+}
+
 /// Only notes what happened: the taskbar is never called from in here.
-unsafe extern "system" fn procedure(
+pub unsafe extern "system" fn procedure(
     window: HWND,
     msg: u32,
     wp: WPARAM,
@@ -209,18 +220,16 @@ unsafe extern "system" fn procedure(
     if msg == WM_COMMAND {
         if let Some(command) = clicked(wp.0) {
             tray::press(command);
-            // The click was sent, not posted: this makes the loop look now.
-            let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
-            WINDOW.with_borrow(|w| {
-                if let Some(w) = w {
-                    w.request_redraw()
-                }
-            });
+            look_now(window);
             return LRESULT(0);
         }
     }
     if msg != 0 && msg == CREATED.load(Relaxed) {
         MISSING.store(true, Relaxed);
+    }
+    if msg == WM_COPYDATA && crate::links::receive(lp) {
+        look_now(window);
+        return LRESULT(1);
     }
     if msg == WM_SETTINGCHANGE {
         RECOLOR.store(true, Relaxed);
