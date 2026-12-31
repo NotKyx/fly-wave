@@ -195,6 +195,26 @@ impl ApiClient {
         decode_bytes(resp).await
     }
 
+    /// Authenticated PUT without a body.
+    pub async fn put_empty(&self, url: &str) -> Result<Value, SpotifyError> {
+        #[cfg(test)]
+        let url = &self.local(url);
+        let resp = self
+            .send_auth(|token| {
+                self.http
+                    .request(Method::PUT, url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(ACCEPT, "application/json")
+                    .header(USER_AGENT, SPOTIFY_UA)
+                    .header(ACCEPT_LANGUAGE, language())
+                    // Spotify asks for it, and it is not sent by itself.
+                    .header(reqwest::header::CONTENT_LENGTH, 0)
+                    .body(Vec::new())
+            })
+            .await?;
+        decode_json(resp).await
+    }
+
     /// Unauthenticated GET with caller-provided headers (e.g. CDN audio).
     pub async fn get_public_bytes(
         &self,

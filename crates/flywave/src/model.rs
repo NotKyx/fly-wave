@@ -18,6 +18,12 @@ pub enum Route {
     News,
     /// Neither is this one: it is in a menu beside that.
     Friends,
+    /// What the listener played most lately, part of their own page.
+    Month,
+    /// What Spotify tells the listener, in the bell.
+    Notices,
+    /// To invite to a Blend, or an invitation from somebody.
+    Blend(String),
 }
 impl Route {
     pub fn home() -> Self {
@@ -37,6 +43,9 @@ impl Route {
     }
     pub fn link(raw: &str) -> Option<Self> {
         let raw = raw.trim();
+        if let Some(id) = flywave_core::blend::invitation_in(raw) {
+            return Some(Self::Blend(id));
+        }
         let uri = if let Some(link) = raw.strip_prefix("https://open.spotify.com/") {
             let mut parts = link
                 .split(['?', '#'])
@@ -107,6 +116,9 @@ pub enum Page {
     User(UserProfileView),
     News(Vec<Release>),
     Friends(Vec<flywave_core::friends::Friend>),
+    Month(flywave_core::month::Month),
+    Blend(flywave_core::blend::Invitation),
+    Notices(flywave_core::notices::Notices),
 }
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
@@ -746,6 +758,28 @@ pub struct View {
     /// The same of what friends play.
     pub friends: Rect,
     pub friends_open: bool,
+    /// The listener's photo and its menu.
+    pub me: Rect,
+    pub me_open: bool,
+    /// Whether all the songs of the month are listed, not only the first.
+    pub month_all: bool,
+    /// The button that was just pressed to keep something.
+    pub just_kept: Option<Id>,
+    /// The playlist whose details are being changed.
+    pub editing_list: Option<details::Editing>,
+    pub new_covers: HashMap<String, details::NewCover>,
+    /// The listener's name before and after it was changed here.
+    pub new_name: Option<(String, String)>,
+    /// The playlists on the listener's profile, once Spotify said which.
+    pub public_lists: Option<HashSet<String>>,
+    pub pour: Option<details::Pour>,
+    /// The playlists that are out of the listener's taste.
+    pub no_taste: HashSet<String>,
+    /// The last invitation, and whether Spotify is being asked for something.
+    pub blend_link: Option<String>,
+    pub blend_busy: bool,
+    /// A playlist whose songs go to one that was just made.
+    pub new_list: Option<(String, String)>,
     pub liked_by: liked_by::Seen,
     pub picked: picking::Picked,
     pub search_rect: Rect,
@@ -836,6 +870,12 @@ pub struct View {
     /// There is new music that the bell did not show yet, and the page that
     /// says so.
     pub news_dot: bool,
+    /// The same of Spotify's notices, and those that were seen here.
+    pub notices_page: Option<Arc<Page>>,
+    pub notices_dot: bool,
+    /// When to ask for them again, sooner than usual.
+    pub notices_due: Vec<f64>,
+    pub notices_seen: HashSet<String>,
     pub news_page: Option<Arc<Page>>,
     /// The last song of a request to the DJ plays: playing or not, and where.
     pub request_tail: Option<(bool, u64)>,

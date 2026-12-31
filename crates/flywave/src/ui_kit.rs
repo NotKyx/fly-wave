@@ -815,6 +815,71 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     center(ui, label, s, 14., Weight::Semibold, c);
     r.clicked()
 }
+const LEAVE: Color = Color::hex(0xd8274a);
+
+/// What a button to keep something says: before, once it is kept, and with the
+/// pointer over it then.
+fn keep_words(follow: bool) -> [&'static str; 3] {
+    match follow {
+        true => [tr("Follow"), tr("Following"), tr("Unfollow")],
+        false => [tr("Save"), tr("Saved"), tr("Remove")],
+    }
+}
+/// Room for all that it says, so that nothing beside it moves.
+pub fn keep_width(ctx: &mut Context, follow: bool) -> f32 {
+    keep_words(follow).into_iter().map(|s| pill_width(ctx, s)).fold(112., f32::max)
+}
+/// Which of its words it says. Just pressed, the pointer is still there: it
+/// turns red the next time that the pointer comes.
+fn keep_state(on: bool, hovered: bool, just: bool) -> usize {
+    match (on, hovered && !just) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+    }
+}
+impl Desk {
+    /// Save, or Saved, or a red Remove. `true` when it is pressed.
+    pub fn keep_button(&mut self, ui: &mut Ui, key: impl Hash, a: Rect, follow: bool, on: bool) -> bool {
+        let id = ui.make_id(key);
+        let (r, h) = hit(ui, id, a, keep_words(follow)[if on { 2 } else { 0 }]);
+        if self.v.just_kept == Some(r.id) && !r.hovered {
+            self.v.just_kept = None;
+        }
+        let state = keep_state(on, r.hovered, self.v.just_kept == Some(r.id));
+        let kept = ui.ctx.animate_bool(r.id.with("kept"), state == 1, Tuning::SNAP).clamp(0., 1.);
+        let leave = ui.ctx.animate_bool(r.id.with("leave"), state == 2, Tuning::SNAP).clamp(0., 1.);
+        let b = a.shrink(1.7 * press(ui, &r) - 0.7 * h);
+        // To save calls for a press; kept is quiet, and only its mark has color.
+        let new = (1. - kept - leave).clamp(0., 1.);
+        let fill = sky().fade(0.11).lerp(sky(), new).lerp(LEAVE, leave);
+        let edge = sky().fade(0.2).lerp(accent_color().fade(0.55), kept).lerp(LEAVE, leave);
+        ui.painter().fill(b, blade(b), fill);
+        ui.painter().stroke(b, blade(b), 1., edge);
+        let label = keep_words(follow)[state];
+        let mark = [Icon::Plus, Icon::Check, Icon::Close][state];
+        let words = [ink_color(), text_color(), Color::WHITE][state];
+        let width = ui.ctx.measure(label, 14., Weight::Semibold).x.min(b.width() - 43.);
+        let at = vec2(b.center().x - width * 0.5 - 5., b.center().y);
+        ui.painter().icon(at, 17., mark, if state == 1 { accent_color() } else { words });
+        let mut line = b.shrink2(vec2(8., 0.));
+        line.min.x += 23.;
+        center(ui, line, label, 14., Weight::Semibold, words);
+        if r.clicked() {
+            self.v.just_kept = Some(r.id);
+        }
+        r.clicked()
+    }
+}
+
+#[test]
+fn a_kept_thing_is_not_red_right_away() {
+    assert_eq!(keep_state(false, true, false), 0);
+    assert_eq!(keep_state(true, true, true), 1, "the pointer is still there");
+    assert_eq!(keep_state(true, false, false), 1);
+    assert_eq!(keep_state(true, true, false), 2);
+}
+
 /// How wide a `pill` with an icon has to be for its whole label.
 pub fn pill_width(ctx: &mut Context, label: &str) -> f32 {
     ctx.measure(label, 14., Weight::Semibold).x + 51.

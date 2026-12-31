@@ -82,14 +82,16 @@ impl Desk {
             if self.v.news_open {
                 self.v.news_open = false;
             } else {
-                if self.v.news_dot {
+                if self.v.notices_dot {
+                    self.v.news_tab = notices::NOTICES;
+                } else if self.v.news_dot {
                     self.v.news_tab = 0;
                 }
                 self.open_news(ui.ctx);
             }
         }
         let id = ui.make_id("bell-dot");
-        let t = ui.ctx.animate_bool(id, self.v.news_dot, Tuning::SMOOTH).clamp(0., 1.);
+        let t = ui.ctx.animate_bool(id, self.v.news_dot || self.v.notices_dot, Tuning::SMOOTH).clamp(0., 1.);
         if t > 0.01 {
             let dot = Rect::from_center_size(b.center() + vec2(7., -8.), Vec2::splat(9. * t));
             ui.painter().fill(dot, dot.width() * 0.5, accent_color());
@@ -136,9 +138,13 @@ impl Desk {
         }
         ctx.set_focus(None);
         self.v.news_open = true;
+        // What is there now, not a minute ago.
+        self.v.notices_due.push(ctx.time);
         // One that failed gets another chance.
-        self.errors.remove(&Route::News);
-        self.refresh_old(&Route::News);
+        for r in [Route::News, Route::Notices] {
+            self.errors.remove(&r);
+            self.refresh_old(&r);
+        }
     }
     pub fn news_menu(&mut self, ctx: &mut Context, bottom: f32) {
         let bell = self.v.bell;
@@ -164,8 +170,9 @@ impl Desk {
         }
         if open {
             self.ensure(&Route::News);
+            self.ensure(&Route::Notices);
         }
-        let mut chosen = None;
+        let (mut chosen, mut told) = (None, None);
         Panel::new("news-menu", area)
             .presence(t)
             .order(Order::Popover)
@@ -174,22 +181,29 @@ impl Desk {
             .show(ctx, |ui| {
                 ui.opacity *= t.clamp(0., 1.);
                 ui.spacing = 10.;
-                let tabs = [tr("Your artists"), "Fly Wave"];
+                let tabs = [tr("Your artists"), tr("Notifications"), "Fly Wave"];
                 ui.add(segments(&mut self.v.news_tab, &tabs).width(width - 2. * PAD));
-                let own = self.v.news_tab == 1;
+                let own = self.v.news_tab == 2;
+                let notices = self.v.news_tab == notices::NOTICES;
                 ScrollArea::new()
-                    .id(if own { "news-own" } else { "news-artists" })
+                    .id(["news-artists", "news-notices", "news-own"][self.v.news_tab.min(2)])
                     .bar_inset(-9.)
                     .height(ui.available_height())
                     .fade(4., 14.)
                     .show(ui, |ui| {
                         if own {
                             own_news(ui)
+                        } else if notices {
+                            told = self.notices(ui).filter(|_| open);
                         } else {
                             chosen = self.releases(ui).filter(|_| open);
                         }
                     });
             });
+        if let Some(uri) = told {
+            self.v.news_open = false;
+            self.open(ctx, &uri);
+        }
         if let Some((card, from)) = chosen {
             self.v.news_open = false;
             if let Some(route) = Route::link(&card.uri) {

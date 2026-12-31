@@ -724,7 +724,7 @@ impl Desk {
         }
     }
     /// Whether it could be asked for, or did not have to be.
-    fn refresh(&mut self, r: &Route) -> bool {
+    pub fn refresh(&mut self, r: &Route) -> bool {
         if !self.pages.contains_key(r) {
             return true;
         }
@@ -815,6 +815,9 @@ impl Desk {
         self.v.search_history_open = false;
         self.v.news_open = false;
         self.v.friends_open = false;
+        self.v.me_open = false;
+        self.v.month_all = false;
+        (self.v.blend_link, self.v.blend_busy) = (None, false);
         self.v.picked.clear();
         self.v.editing = false;
         self.v.expanded = false;
@@ -1034,8 +1037,10 @@ impl Desk {
         }
     }
     pub fn saved(&self, u: &str) -> bool {
-        if let Some(value) = self.v.membership.get(u) {
-            return *value;
+        let known = self.v.membership.get(u).copied();
+        // What the library shows is there, whatever Spotify said before.
+        if known == Some(true) || known.is_some() && !u.starts_with("spotify:playlist:") {
+            return known == Some(true);
         }
         if u.starts_with("spotify:track:") {
             self.likes.contains(u)
@@ -2002,7 +2007,10 @@ impl Desk {
         self.audio = display;
         self.guide_tick();
         self.news_tick();
+        self.notices_tick(ctx);
         self.friends_tick();
+        self.me_tick();
+        self.pour_tick(ctx);
         self.dj_tick(Some(ctx));
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -2081,7 +2089,14 @@ impl Desk {
                         continue;
                     }
                     match result {
-                        Ok(p) => {
+                        Ok(mut p) => {
+                            self.keep_covers(&mut p);
+                            if r == Route::library() {
+                                self.blend_ready(ctx, &p);
+                            }
+                            if r == Route::library() && !self.jobs.user.is_empty() {
+                                self.jobs.public_lists();
+                            }
                             self.v.net_retried.remove(&r);
                             if r == self.route
                                 && self.pages.contains_key(&r)
@@ -2132,15 +2147,7 @@ impl Desk {
                             {
                                 if let Page::List(l) = p.as_ref() {
                                     if l.owner == "You" {
-                                        self.popup(
-                                            ctx,
-                                            menus::Menu::Edit {
-                                                uri: l.uri.clone(),
-                                                name: l.title.clone(),
-                                                desc: l.description.clone(),
-                                                folder: false,
-                                            },
-                                        );
+                                        self.edit_list(ctx, l);
                                     }
                                 }
                                 self.v.edit_when_ready = None;
@@ -2231,6 +2238,20 @@ impl Desk {
                     self.v.history_loading = false;
                     self.v.history_at = ctx.time;
                 }
+                Event::Photo(playlist, photo) => self.photo_came(ctx, &playlist, photo),
+                Event::BlendLink(link) => self.blend_link_came(ctx, link),
+                Event::BlendJoined(id, list) => self.blend_joined(ctx, &id, list),
+                Event::NoTaste(all) => {
+                    if self.pending.is_none() {
+                        self.v.no_taste = all;
+                    }
+                }
+                Event::PublicLists(known) => {
+                    // A change on its way is newer than this.
+                    if known.is_some() && self.pending.is_none() {
+                        self.v.public_lists = known;
+                    }
+                }
                 Event::Changed(result) => {
                     if let Some((icon, text)) = self.finish_change(result) {
                         ctx.toast(Some(icon), text)
@@ -2319,6 +2340,11 @@ impl Desk {
                 Event::Elsewhere(r, at) => {
                     // A page asked for since then has the change already.
                     if self.v.asked_at.get(&r).is_none_or(|asked| *asked < at) {
+                        if r == Route::library() {
+                            // Somebody may have joined a Blend. The notice of
+                            // it can come a little later.
+                            self.v.notices_due = vec![ctx.time + 2., ctx.time + 15.];
+                        }
                         self.v.outdated.insert(r);
                     }
                 }
@@ -2495,10 +2521,14 @@ fn next_ours(tracks: &[Track], from: usize) -> Option<usize> {
 /// Whether a page loaded this long ago is worth asking for again. Only the
 /// listener's own lists change on other devices, and there may be new music.
 fn may_be_old(r: &Route, age: Option<Duration>) -> bool {
-    let list = matches!(r, Route::Library(_) | Route::News | Route::Friends)
+    let list = matches!(r, Route::Library(_) | Route::News | Route::Friends | Route::Month | Route::Notices)
         || r.uri() == LIKED
         || r.uri().starts_with("spotify:playlist:");
-    let minutes = if *r == Route::Friends { 1 } else { 5 };
+    let minutes = match r {
+        Route::Friends => 1,
+        Route::Month => 60,
+        _ => 5,
+    };
     list && age.is_none_or(|t| t >= Duration::from_secs(minutes * 60))
 }
 

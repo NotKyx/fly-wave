@@ -163,8 +163,8 @@ impl Desk {
                 ctx.set_popup(Id::new("player-more"), false)
             } else if self.dj.open {
                 self.dj_escape(ctx);
-            } else if self.v.news_open || self.v.friends_open {
-                (self.v.news_open, self.v.friends_open) = (false, false)
+            } else if self.v.news_open || self.v.friends_open || self.v.me_open {
+                (self.v.news_open, self.v.friends_open, self.v.me_open) = (false, false, false)
             } else if !self.v.picked.is_empty() {
                 self.v.picked.clear()
             } else if self.v.search_history_open {
@@ -269,6 +269,7 @@ impl Desk {
                     && !self.dj.open
                     && !self.v.news_open
                     && !self.v.friends_open
+                    && !self.v.me_open
                     && self.v.menu.is_none()
                     && !self.updater.visible()
                     && !ctx.any_active())
@@ -583,6 +584,7 @@ impl Desk {
         self.search_history(ctx, bar.top());
         self.news_menu(ctx, bar.top());
         self.friends_menu(ctx, bar.top());
+        self.me_menu(ctx, bar.top());
         self.cover_targets(bar);
         Panel::new("player", bar)
             .padding(0.)
@@ -925,26 +927,7 @@ impl Desk {
         let b = rect(a.right() - 42., y - 21., 42., 42.);
         region(ctx, "tools", a, |ui| {
             ui.opacity = chrome;
-            let (r, t) = hit(ui, "me", b, tr("Profile and settings"));
-            ui.painter().stroke(
-                b.expand(2.),
-                Corner::Capsule,
-                1.,
-                Color::white(0.3 + t * 0.6),
-            );
-            if let Some(p) = self.pages.get(&Route::Profile).cloned() {
-                if let Page::Profile(user) = p.as_ref() {
-                    self.cover(ui, b, &user.avatar, true, Icon::User)
-                }
-            } else {
-                ui.painter().icon(b.center(), 23., Icon::User, WHITE)
-            }
-            if r.clicked() {
-                if self.route != Route::Settings {
-                    self.v.next_transition = Some(Transition::SlideX(1.0));
-                }
-                self.go(Route::Settings)
-            }
+            self.me_button(ui, b);
             self.friends_button(ui, rect(b.left() - 48., b.top() + 2., 38., 38.));
             self.bell(ui, rect(b.left() - 90., b.top() + 2., 38., 38.));
         });
@@ -1086,15 +1069,18 @@ impl Desk {
                 faint_color(),
             )
         }
+        let creating = matches!(self.v.menu, Some(Menu::Create)) && self.v.menu_exit.is_none();
         if icon(
             ui,
             "create",
             rect(a.right() - 38., y + 10., 36., 36.),
-            Icon::Plus,
+            if creating { Icon::Close } else { Icon::Plus },
             tr("Create"),
-            false,
+            creating,
         ) {
-            self.popup(ui.ctx, Menu::Create)
+            self.popup(ui.ctx, Menu::Create);
+            // From the button, wherever in it the pointer was.
+            self.v.menu_pos = vec2(a.right() - 38., y + 54.);
         }
         if b.top() - y < 88. {
             return;

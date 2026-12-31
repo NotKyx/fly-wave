@@ -258,24 +258,6 @@ impl Desk {
     fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
         match m {
-            Create => {
-                for folder in [false, true] {
-                    list.push(Entry::new(
-                        if folder { Icon::Folder } else { Icon::Music },
-                        if folder {
-                            tr("New folder")
-                        } else {
-                            tr("New playlist")
-                        },
-                        Do::Next(Edit {
-                            uri: String::new(),
-                            name: String::new(),
-                            desc: String::new(),
-                            folder,
-                        }),
-                    ))
-                }
-            }
             Song(t, src) => {
                 let track = (**t).clone();
                 let local = is_local_uri(&track.uri);
@@ -572,22 +554,38 @@ impl Desk {
                         ))
                     }
                 }
+                if u.starts_with("spotify:playlist:") && !name.is_empty() {
+                    let all = details::whole(&u, name);
+                    list.push(Entry::submenu(Icon::Plus, tr("Add to another playlist"), SubKind::Pick(Box::new(all))));
+                    let out = self.v.no_taste.contains(&u);
+                    list.push(Entry::new(
+                        Icon::Sparkles,
+                        if out { tr("Include in your taste") } else { tr("Exclude from your taste") },
+                        Do::Change(Change::Taste(u.clone(), out)),
+                    ));
+                }
                 if own {
                     list.push(Entry::new(
                         Icon::Pencil,
                         tr("Edit details"),
                         Do::Edit(u.clone()),
                     ));
-                    list.push(Entry::new(
-                        Icon::Eye,
-                        tr("Make public"),
-                        Do::Change(Change::Public(u.clone(), true)),
-                    ));
-                    list.push(Entry::new(
-                        Icon::User,
-                        tr("Make private"),
-                        Do::Change(Change::Public(u.clone(), false)),
-                    ));
+                    // Both, until Spotify says how it is.
+                    let shown = self.v.public_lists.as_ref().map(|all| all.contains(&u));
+                    if shown != Some(true) {
+                        list.push(Entry::new(
+                            Icon::Eye,
+                            tr("Make public"),
+                            Do::Change(Change::Public(u.clone(), true)),
+                        ));
+                    }
+                    if shown != Some(false) {
+                        list.push(Entry::new(
+                            Icon::User,
+                            tr("Make private"),
+                            Do::Change(Change::Public(u.clone(), false)),
+                        ));
+                    }
                     list.push(
                         Entry::new(
                             Icon::Trash,
@@ -651,13 +649,17 @@ impl Desk {
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
         let dialog = matches!(m, Edit { .. } | Delete(..) | Repeated(..) | Clear);
-        let w = if dialog {
+        let list = matches!(m, Edit { uri, folder, .. } if !uri.is_empty() && !*folder);
+        let w = if list {
+            details::SIZE.x.min(ctx.screen.width() - 32.)
+        } else if dialog {
             428.
         } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
             286.
         } else {
             278.
         };
+        let w = if matches!(m, Create) { CREATE_W.min(ctx.screen.width() - 24.) } else { w };
         let pad = if dialog { 22. } else { MENU_PAD };
         let content: f32 = entries
             .iter()
@@ -665,7 +667,8 @@ impl Desk {
             .map(|(i, e)| ROW_H + if i > 0 && e.divider { DIVIDER_H } else { 0. })
             .sum();
         let h = match m {
-            Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
+            _ if list => details::SIZE.y,
+            Create => 3. * CREATE_ROW + CREATE_REST + pad * 2. + 2.,
             Edit { .. } => 200.,
             Delete(..) | Repeated(..) | Clear => 206.,
             _ => (content + pad * 2. + 2.).clamp(62., ctx.screen.height() - 24.),
@@ -692,6 +695,8 @@ impl Desk {
         source
             .into_iter()
             .filter(|i| q.is_empty() || plain(&i.name).contains(&q))
+            // A playlist goes neither to itself nor to the likes.
+            .filter(|i| !details::is_whole(&pick.track) || i.uri != pick.track.uri && i.kind != LibraryKind::LikedSongs)
             .collect()
     }
 
@@ -910,29 +915,26 @@ impl Desk {
                         name,
                         desc,
                         folder,
-                    } => {
+                    } if !uri.is_empty() && !*folder => {
+                        let _ = uri;
+                        if let Some(c) = self.details_window(ui, name, desc, &mut close) {
+                            selected = Some(Do::Change(c));
+                        }
+                    }
+                    Edit { uri, name, folder, .. } => {
                         let create = uri.is_empty();
                         heading(
                             ui,
                             match (create, *folder) {
                                 (true, true) => tr("Create folder"),
                                 (true, false) => tr("Create playlist"),
-                                (false, true) => tr("Rename folder"),
-                                _ => tr("Edit playlist"),
+                                _ => tr("Rename folder"),
                             },
                         );
                         let r = ui.add(TextEdit::new(name).width(a.width()).hint(tr("Name")));
                         if self.v.menu_focus {
                             ui.ctx.set_focus(Some(r.id));
                             self.v.menu_focus = false;
-                        }
-                        if !*folder && !create {
-                            ui.add(
-                                TextEdit::new(desc)
-                                    .width(a.width())
-                                    .rows(3)
-                                    .hint(tr("Description")),
-                            );
                         }
                         let valid = !name.trim().is_empty();
                         if buttons(ui, a, if create { tr("Create") } else { tr("Save") }, tr("Cancel"), &mut close)
@@ -944,7 +946,7 @@ impl Desk {
                                 Change::Edit(
                                     uri.clone(),
                                     name.trim().into(),
-                                    desc.trim().into(),
+                                    String::new(),
                                 )
                             }))
                         }
@@ -1018,6 +1020,7 @@ impl Desk {
                             close = true
                         }
                     }
+                    Create => selected = create_rows(ui),
                     _ => {
                         if entries.is_empty() {
                             para(ui, tr("No editable playlists. Create one in Your Library."));
@@ -1224,7 +1227,9 @@ impl Desk {
                 PickAction::Add(item, track) => {
                     self.v.submenu = None;
                     ctx.set_focus(None);
-                    if item.kind == LibraryKind::LikedSongs {
+                    if details::is_whole(&track) {
+                        self.pour(ctx, &track.uri, item.uri, item.name, false);
+                    } else if item.kind == LibraryKind::LikedSongs {
                         if !self.saved(&track.uri) {
                             self.change(ctx, Change::Like(track, true));
                         } else {
@@ -1265,15 +1270,8 @@ impl Desk {
                 Do::Edit(u) => {
                     if let Some(Page::List(p)) = self.pages.get(&Route::item(&u)).map(AsRef::as_ref)
                     {
-                        self.popup(
-                            ctx,
-                            Edit {
-                                uri: u,
-                                name: p.title.clone(),
-                                desc: p.description.clone(),
-                                folder: false,
-                            },
-                        )
+                        let list = p.clone();
+                        self.edit_list(ctx, &list)
                     } else {
                         self.go(Route::item(&u));
                         self.v.edit_when_ready = Some(u)
@@ -1574,6 +1572,59 @@ impl Desk {
     }
 }
 
+const CREATE_W: f32 = 356.;
+const CREATE_ROW: f32 = 70.;
+const CREATE_REST: f32 = 13.;
+
+/// What can be made: each with its picture and a few words about it.
+fn create_rows(ui: &mut Ui) -> Option<Do> {
+    ui.spacing = 0.;
+    let new = |folder| {
+        Do::Next(Edit { uri: String::new(), name: String::new(), desc: String::new(), folder })
+    };
+    let mut chosen = None;
+    if create_row(ui, tr("Playlist"), tr("With the songs and episodes you choose"), Some(Icon::Music)) {
+        chosen = Some(new(false));
+    }
+    if create_row(ui, tr("Blend"), tr("Your taste and a friend’s in one playlist"), None) {
+        chosen = Some(Do::Open(Route::Blend(String::new())));
+    }
+    let rest = row(ui, CREATE_REST);
+    ui.painter().fill(rect(rest.left() + 10., rest.center().y, rest.width() - 20., 1.), 0., Color::white(0.09));
+    if create_row(ui, tr("Folder"), tr("Keeps your playlists in order"), Some(Icon::Folder)) {
+        chosen = Some(new(true));
+    }
+    chosen
+}
+/// Without an icon it has the two circles of a Blend.
+fn create_row(ui: &mut Ui, name: &str, about: &str, i: Option<Icon>) -> bool {
+    let b = row(ui, CREATE_ROW);
+    let (r, h) = hit(ui, ("create-row", name), b, name);
+    let a = b.shrink(press(ui, &r) * 1.5);
+    ui.painter().fill(a, wing(16.), Color::white(0.095 * h));
+    ui.painter().stroke(a, wing(16.), 1., Color::white(0.07 * h));
+    let tile = sub(a, 10., 11., 48., 48.);
+    let mark = accent_color();
+    ui.painter().fill(tile, wing(15.), mark.fade(0.13 + 0.12 * h));
+    ui.painter().stroke(tile, wing(15.), 1., mark.fade(0.28 + 0.4 * h));
+    let mid = tile.center();
+    match i {
+        Some(i) => ui.painter().icon(mid, 23., i, mark.lerp(WHITE, 0.25 + 0.5 * h)),
+        None => {
+            // They come a little closer when the pointer is there.
+            let apart = 6.5 - 2. * h;
+            for (x, color) in [(-apart, mark), (apart, PINK)] {
+                let circle = Rect::from_center_size(mid + vec2(x, 0.), Vec2::splat(20.));
+                ui.painter().fill(circle, Corner::Capsule, color.fade(0.72));
+            }
+        }
+    }
+    let w = a.width() - 72. - 12.;
+    text(ui, sub(a, 72., 14., w, 22.), name, 15.5, Weight::Semibold, text_color());
+    text(ui, sub(a, 72., 36., w, 19.), about, 13., Weight::Regular, muted_color().lerp(WHITE, 0.4 * h));
+    r.clicked()
+}
+
 enum SubAction {
     Do(Do),
     Pick(PickAction),
@@ -1741,7 +1792,7 @@ fn fresh(songs: &[Track], there: &[String]) -> Vec<Track> {
 }
 
 /// `other`: what the button beside it says, and sets `aside`.
-fn buttons(ui: &mut Ui, a: Rect, ok: &str, other: &str, aside: &mut bool) -> bool {
+pub fn buttons(ui: &mut Ui, a: Rect, ok: &str, other: &str, aside: &mut bool) -> bool {
     let mut wide = |s: &str| (ui.ctx.measure(s, 14., Weight::Semibold).x + 34.).max(114.);
     let (w, beside) = (wide(ok), wide(other));
     let b = rect(a.right() - w, a.bottom() - 39., w, 39.);

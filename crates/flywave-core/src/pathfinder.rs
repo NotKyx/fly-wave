@@ -179,6 +179,24 @@ impl Pathfinder {
         .await
     }
 
+    /// What the listener played most in the last weeks, artists and songs.
+    pub async fn top_content(&self, limit: u64) -> Result<Value, SpotifyError> {
+        let page = json!({ "offset": 0, "limit": limit, "sortBy": "AFFINITY", "timeRange": "SHORT_TERM" });
+        let v = self
+            .persisted(
+                "userTopContent",
+                json!({
+                    "includeTopArtists": true,
+                    "topArtistsInput": page,
+                    "includeTopTracks": true,
+                    "topTracksInput": page
+                }),
+            )
+            .await?;
+        ensure_no_errors(&v)?;
+        Ok(v)
+    }
+
     /// `[verified]` queryArtistOverview query.
     pub async fn artist_overview(&self, uri: &str) -> Result<Value, SpotifyError> {
         self.persisted(

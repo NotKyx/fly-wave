@@ -119,6 +119,44 @@ pub fn pick_folder() -> Option<String> {
     .flatten()
 }
 
+/// Lets the listener choose a photo. Waits for it.
+#[cfg(windows)]
+pub fn pick_photo() -> Option<String> {
+    use windows::{core::w, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+    // A fresh STA avoids inheriting a media worker's MTA. The filter's texts are
+    // constants, and what the dialog gives is freed once it is copied.
+    std::thread::spawn(|| unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let _apt = Apartment;
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let photos = COMDLG_FILTERSPEC { pszName: w!("JPG, PNG, WebP"), pszSpec: w!("*.jpg;*.jpeg;*.png;*.webp") };
+        dialog.SetFileTypes(&[photos]).ok()?;
+        dialog.SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
+        dialog.Show(None).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+#[cfg(not(windows))]
+pub fn pick_photo() -> Option<String> {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let ways = [("osascript", vec!["-e", "POSIX path of (choose file of type {\"public.image\"})"])];
+    #[cfg(not(target_os = "macos"))]
+    let ways = [("zenity", vec!["--file-selection"]), ("kdialog", vec!["--getopenfilename", "."])];
+    ways.into_iter().find_map(|(bin, args)| {
+        let out = Command::new(bin).args(args).output().ok().filter(|o| o.status.success())?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!path.is_empty()).then_some(path)
+    })
+}
+
 /// Whether this Windows has Media Foundation. The app links to it so that it
 /// loads on first use, and calling it without the files would end the app.
 #[cfg(windows)]

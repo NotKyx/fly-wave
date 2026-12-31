@@ -10,7 +10,10 @@ pub enum Change {
     Pin(String, bool),
     Create(String, bool),
     Edit(String, String, String),
+    Details(String, Details),
     Public(String, bool),
+    /// Whether a playlist says something about the listener's taste.
+    Taste(String, bool),
     Delete(String),
     /// With the name of the playlist, songs that it has already are not added
     /// again without asking.
@@ -20,12 +23,27 @@ pub enum Change {
     Move(String, Vec<String>, Position),
     Place(String, Root),
 }
+/// Only what is different from before.
+#[derive(Clone)]
+pub struct Details {
+    /// The name and the description.
+    pub words: Option<(String, String)>,
+    pub public: Option<bool>,
+    /// The photo as a JPEG, and as it is shown here.
+    pub photo: Option<(Arc<Vec<u8>>, ImageSet)>,
+}
 use Change::*;
 /// How a change that did not fail went.
 #[derive(Debug)]
 pub enum Done {
     Saved,
     Created(String),
+    /// All but the photo of this playlist, with the step and number of the error.
+    NoPhoto(String, u8, u16),
+    /// It was sent, but Spotify does not show the new name or photo.
+    NotShown,
+    /// Spotify did not take the name of the account.
+    NoName(u16),
     /// Not done: the playlist has these of them already.
     Repeated(Vec<String>),
 }
@@ -55,7 +73,10 @@ impl Change {
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
             Create(_, false) => tr("Playlist created"),
-            Edit(..) => tr("Changes saved"),
+            Details(u, _) if u.starts_with("spotify:user:") => tr("Saved. Spotify’s own app can take a while to show it."),
+            Edit(..) | Details(..) => tr("Changes saved"),
+            Taste(_, true) => tr("It counts for your taste again"),
+            Taste(_, false) => tr("It no longer changes your recommendations"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
@@ -109,6 +130,54 @@ impl Change {
                 )
                 .await?
             }
+            Details(u, d) if u.starts_with("spotify:user:") => {
+                let number = |e| if let SpotifyError::Status { status, .. } = e { status } else { 0 };
+                let sp = SpClient::new(a.clone());
+                // What others see and what the account says are kept apart.
+                let look = || async {
+                    let (seen, own) = tokio::join!(load_user_profile(&sp, &u), actions::load_profile(a));
+                    seen.ok().zip(own.ok()).map(|(p, own)| (p.display_name, p.image, own.display_name))
+                };
+                let before = if d.photo.is_some() { look().await.map(|p| p.1) } else { None };
+                let (name, photo) = (d.words.as_ref().map(|w| w.0.clone()), d.photo.is_some());
+                if let Some((name, _)) = d.words {
+                    if let Err(e) = actions::set_profile_name(a, user, &name).await {
+                        return Ok(Done::NoName(number(e)));
+                    }
+                }
+                if let Some((jpeg, _)) = d.photo {
+                    if let Err((step, e)) = actions::set_profile_photo(a, user, jpeg.to_vec()).await {
+                        return Ok(Done::NoPhoto(u, step, number(e)));
+                    }
+                }
+                // It says yes also to what it leaves as it was.
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if let Some((n, p, own)) = look().await {
+                        let same = |b: &ImageSet| b.sources.iter().map(|s| &s.url).eq(p.sources.iter().map(|s| &s.url));
+                        let named = name.as_ref().is_none_or(|name| *name == n && *name == own);
+                        if named && !(photo && before.as_ref().is_some_and(same)) {
+                            return Ok(Done::Saved);
+                        }
+                    }
+                }
+                return Ok(Done::NotShown);
+            }
+            Details(u, d) => {
+                if let Some((n, d)) = d.words {
+                    Box::pin(Edit(u.clone(), n, d).apply(j)).await?;
+                }
+                if let Some(on) = d.public {
+                    actions::set_playlist_public(a, user, &u, on).await?
+                }
+                if let Some((jpeg, _)) = d.photo {
+                    if let Err((step, e)) = actions::set_playlist_cover(a, &u, jpeg.to_vec()).await {
+                        let number = if let SpotifyError::Status { status, .. } = e { status } else { 0 };
+                        return Ok(Done::NoPhoto(u, step, number));
+                    }
+                }
+            }
+            Taste(u, on) => actions::set_taste(a, user, &u, on).await?,
             Public(u, on) => actions::set_playlist_public(a, user, &u, on).await?,
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
@@ -137,8 +206,9 @@ impl Change {
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
+            Details(u, _) if u.starts_with("spotify:user:") => vec![Route::User(u.clone()), Route::Profile],
             Like(..) => vec![Route::item(LIKED), Route::library()],
-            Add(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
+            Add(u, ..) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Details(u, _) | Public(u, _)
                 if !u.contains(":folder:") =>
             {
                 vec![Route::item(u), Route::library()]
@@ -151,6 +221,24 @@ impl Change {
             Page::User(p) => {
                 if let Follow(_, value) = self {
                     p.is_following = *value
+                }
+                if let Details(_, d) = self {
+                    if let Some((name, _)) = &d.words {
+                        p.display_name = name.clone()
+                    }
+                    if let Some((_, art)) = &d.photo {
+                        p.image = art.clone()
+                    }
+                }
+            }
+            Page::Profile(p) => {
+                if let Details(_, d) = self {
+                    if let Some((name, _)) = &d.words {
+                        p.display_name = name.clone()
+                    }
+                    if let Some((_, art)) = &d.photo {
+                        p.avatar = art.clone()
+                    }
                 }
             }
             Page::Library(lib) => {
@@ -175,6 +263,16 @@ impl Change {
                     Edit(u, n, _) => {
                         if let Some(i) = items.iter_mut().find(|x| x.uri == *u) {
                             i.name = n.clone()
+                        }
+                    }
+                    Details(u, d) => {
+                        if let Some(i) = items.iter_mut().find(|x| x.uri == *u) {
+                            if let Some((n, _)) = &d.words {
+                                i.name = n.clone()
+                            }
+                            if let Some((_, art)) = &d.photo {
+                                i.art = art.clone()
+                            }
                         }
                     }
                     Pin(u, val) => {
@@ -214,6 +312,15 @@ impl Change {
                         l.title = n.clone();
                         l.description = d.clone()
                     }
+                    Details(_, d) => {
+                        if let Some((n, d)) = &d.words {
+                            l.title = n.clone();
+                            l.description = d.clone()
+                        }
+                        if let Some((_, art)) = &d.photo {
+                            l.art = art.clone()
+                        }
+                    }
                     Add(_, songs, _) => {
                         l.tracks.extend(songs.iter().cloned());
                         l.uids.extend(songs.iter().map(|_| String::new()))
@@ -250,6 +357,11 @@ impl Change {
 }
 /// Another change has to wait for this one, so it can't wait forever.
 const LIMIT: Duration = Duration::from_secs(30);
+/// Many songs go in several parts, one after the other.
+fn limit(c: &Change) -> Duration {
+    let parts = if let Add(_, songs, _) = c { songs.len() / 100 } else { 0 };
+    LIMIT + Duration::from_secs(3) * parts as u32
+}
 
 /// What came of it, unless it failed or took too long.
 async fn in_time<T, E>(limit: Duration, work: impl std::future::Future<Output = Result<T, E>>) -> Option<T> {
@@ -262,6 +374,30 @@ async fn a_change_without_an_answer_ends() {
     assert_eq!(in_time(limit, std::future::pending::<Result<u8, ()>>()).await, None);
     assert_eq!(in_time(limit, async { Err::<u8, _>(()) }).await, None);
     assert_eq!(in_time(limit, async { Ok::<_, ()>(7) }).await, Some(7));
+}
+
+/// The cover of a playlist on a page.
+pub fn art_in(p: &Page, uri: &str) -> Option<ImageSet> {
+    match p {
+        Page::List(l) if l.uri == uri => Some(l.art.clone()),
+        Page::Library(l) => l.items.iter().find(|i| i.uri == uri).map(|i| i.art.clone()),
+        Page::User(p) if p.uri == uri => Some(p.image.clone()),
+        Page::Profile(p) if p.uri == uri => Some(p.avatar.clone()),
+        _ => None,
+    }
+}
+fn set_art(p: &mut Page, uri: &str, art: ImageSet) {
+    match p {
+        Page::List(l) if l.uri == uri => l.art = art,
+        Page::User(p) if p.uri == uri => p.image = art,
+        Page::Profile(p) if p.uri == uri => p.avatar = art,
+        Page::Library(l) => {
+            if let Some(i) = l.items.iter_mut().find(|i| i.uri == uri) {
+                i.art = art
+            }
+        }
+        _ => (),
+    }
 }
 
 impl Desk {
@@ -321,6 +457,14 @@ impl Desk {
                 self.likes.remove(&t.uri);
             }
         }
+        if let Public(u, on) | Details(u, Details { public: Some(on), .. }) = &c {
+            if let Some(all) = self.v.public_lists.as_mut() {
+                if *on { all.insert(u.clone()) } else { all.remove(u) };
+            }
+        }
+        if let Taste(u, on) = &c {
+            if *on { self.v.no_taste.remove(u) } else { self.v.no_taste.insert(u.clone()) };
+        }
         self.v.revision += 1;
         let membership = if let Save(i, value) = &c {
             Some((
@@ -348,7 +492,7 @@ impl Desk {
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
-            let result = in_time(LIMIT, c.apply(&j))
+            let result = in_time(limit(&c), c.apply(&j))
                 .await
                 .ok_or_else(|| tr("Couldn’t save changes. Refreshing from Spotify."));
             j.send(Event::Changed(result));
@@ -359,12 +503,19 @@ impl Desk {
     pub fn finish_change(
         &mut self,
         res: Result<Done, &'static str>,
-    ) -> Option<(Icon, &'static str)> {
+    ) -> Option<(Icon, String)> {
         let mut undo = self.pending.take()?;
         let mut add_after: Option<(String, Track)> = None;
         let said = match res {
             Err(msg) => {
                 self.v.create_add_track = None;
+                self.v.new_name = None;
+                if let Some(me) = self.my_uri().filter(|_| undo.keys.contains(&Route::Profile)) {
+                    self.cover_stays(&me);
+                }
+                for k in &undo.keys {
+                    self.cover_stays(k.uri());
+                }
                 if let Some((u, value)) = undo.membership {
                     self.v.membership.insert(u, value);
                 }
@@ -373,7 +524,34 @@ impl Desk {
                 {
                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                 }
-                Some((Icon::Warning, msg))
+                Some((Icon::Warning, msg.to_owned()))
+            }
+            Ok(Done::NotShown) => {
+                self.pages.extend(undo.pages);
+                self.v.new_name = None;
+                if let Some(me) = self.my_uri() {
+                    self.cover_stays(&me);
+                }
+                Some((Icon::Clock, tr("Sent, but Spotify doesn’t show it yet. Look again in a while.").to_owned()))
+            }
+            Ok(Done::NoName(number)) => {
+                self.pages.extend(undo.pages);
+                self.v.new_name = None;
+                if let Some(me) = self.my_uri() {
+                    self.cover_stays(&me);
+                }
+                Some((Icon::Warning, tf("Spotify didn’t take the name ({number}).", &[("number", &number.to_string())])))
+            }
+            Ok(Done::NoPhoto(u, step, number)) => {
+                self.cover_stays(&u);
+                let old = undo.pages.iter().filter_map(|(r, p)| Some((r, art_in(p, &u)?)));
+                for (r, art) in old {
+                    if let Some(p) = self.pages.get_mut(r) {
+                        set_art(Arc::make_mut(p), &u, art);
+                    }
+                }
+                let number = format!("{step}-{number}");
+                Some((Icon::Warning, tf("Spotify didn’t take the photo ({number}). The rest is saved.", &[("number", &number)])))
             }
             Ok(Done::Repeated(there)) => {
                 self.pages.extend(undo.pages);
@@ -393,12 +571,17 @@ impl Desk {
                 }
                 if let Done::Created(u) = done {
                     if let Some(track) = self.v.create_add_track.take() {
-                        add_after = Some((u, track));
+                        if details::is_whole(&track) {
+                            self.v.new_list = Some((track.uri, u.clone()));
+                            self.go(Route::item(&u));
+                        } else {
+                            add_after = Some((u, track));
+                        }
                     } else {
                         self.go(Route::item(&u))
                     }
                 }
-                Some((Icon::Check, undo.message))
+                Some((Icon::Check, undo.message.to_owned()))
             }
         };
         for k in undo.keys {

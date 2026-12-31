@@ -291,7 +291,7 @@ impl Desk {
         let w = match self.route {
             // Beside cards, which glide while the page has its new width.
             Route::Search(_) => self.glide_width(ui, ui.available_width()),
-            _ if matches!(self.pages.get(&self.route).map(AsRef::as_ref), Some(Page::Artist(_))) => {
+            _ if matches!(self.pages.get(&self.route).map(AsRef::as_ref), Some(Page::Artist(_) | Page::User(_))) => {
                 self.glide_width(ui, ui.available_width())
             }
             _ => ui.available_width(),

@@ -624,7 +624,8 @@ impl Desk {
                 self.cover(ui, img, art, false, Icon::User);
                 ui.space(8.);
                 let b = row(ui, 40.);
-                let name_a = sub(b, 0., 0., (b.width() - 112.).max(80.), 40.);
+                let keep = keep_width(ui.ctx, true);
+                let name_a = sub(b, 0., 0., (b.width() - keep - 8.).max(80.), 40.);
                 let name_w = ui
                     .ctx
                     .measure(&p.name, 22., Weight::Bold)
@@ -639,14 +640,7 @@ impl Desk {
                     );
                 }
                 let on = self.saved(&p.uri);
-                if pill(
-                    ui,
-                    ("about-follow", &p.uri),
-                    sub(b, b.width() - 104., 2., 104., 36.),
-                    if on { tr("Following") } else { tr("Follow") },
-                    None,
-                    on,
-                ) {
+                if self.keep_button(ui, ("about-follow", &p.uri), sub(b, b.width() - keep, 2., keep, 36.), true, on) {
                     self.change(
                         ui.ctx,
                         Change::Save(
@@ -749,7 +743,8 @@ impl Desk {
             }
             for (n, ar) in song.artists.iter().enumerate() {
                 let b = row(ui, 50.);
-                let tw = (b.width() - 106.).max(80.);
+                let keep = keep_width(ui.ctx, true);
+                let tw = (b.width() - keep - 6.).max(80.);
                 let name_a = sub(b, 0., 4., tw, 22.);
                 let role = if n == 0 {
                     tr("Main artist")
@@ -794,14 +789,7 @@ impl Desk {
                 );
                 if !ar.uri.is_empty() {
                     let on = self.saved(&ar.uri);
-                    if pill(
-                        ui,
-                        ("credit-follow", n),
-                        sub(b, b.width() - 100., 7., 100., 34.),
-                        if on { tr("Following") } else { tr("Follow") },
-                        None,
-                        on,
-                    ) {
+                    if self.keep_button(ui, ("credit-follow", n), sub(b, b.width() - keep, 7., keep, 34.), true, on) {
                         self.change(
                             ui.ctx,
                             Change::Save(

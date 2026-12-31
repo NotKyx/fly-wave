@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod auth;
+pub mod blend;
 pub mod canvas;
 pub mod catalog;
 pub mod client;
@@ -14,6 +15,8 @@ pub mod login;
 pub mod friends;
 pub mod lyrics;
 pub mod mix;
+pub mod month;
+pub mod notices;
 pub mod old_audio;
 pub mod pairing;
 pub mod pathfinder;

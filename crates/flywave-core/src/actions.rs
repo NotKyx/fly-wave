@@ -12,8 +12,10 @@ use crate::catalog::{image_set_from_sources, ImageSet};
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use crate::pathfinder::Pathfinder;
+use crate::proto::{field_bytes, field_string, field_varint, first_bytes, parse_fields};
 use crate::spclient::SpClient;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> u64 {
@@ -773,9 +775,208 @@ pub async fn set_playlist_public(
     Ok(())
 }
 
+/// Changes the photo of a playlist to a JPEG, in the three steps of Spotify's
+/// own app: the public API limits this one. An error comes with its step.
+pub async fn set_playlist_cover(api: &ApiClient, playlist_uri: &str, jpeg: Vec<u8>) -> Result<(), (u8, SpotifyError)> {
+    let id = playlist_uri
+        .strip_prefix("spotify:playlist:")
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .ok_or_else(|| (0, SpotifyError::Status { status: 0, body: "not a playlist".into() }))?;
+    let token = upload_photo(api, "playlist", jpeg).await.map_err(|e| (1, e))?;
+    let url = format!("https://spclient.wg.spotify.com/playlist/v2/playlist/{id}/register-image");
+    let picture = api
+        .post_json(&url, &json!({ "uploadToken": token }))
+        .await
+        .and_then(|v| text_in(&v, "picture"))
+        .map_err(|e| (2, e))?;
+    // Its name goes back as it came, in Base64.
+    let ops = vec![json!({
+        "kind": "UPDATE_LIST_ATTRIBUTES",
+        "updateListAttributes": { "newAttributes": { "values": { "picture": picture } } }
+    })];
+    let changed = SpClient::new(api.clone()).playlist_changes_json(playlist_uri, &list_changes(ops)).await;
+    changed.map(|_| ()).map_err(|e| (3, e))
+}
+
+/// The playlists of the account's library that its profile shows. `None` when
+/// the answer does not say it of any.
+pub async fn public_playlists(api: &ApiClient, username: &str) -> Result<Option<HashSet<String>>, SpotifyError> {
+    Ok(shown_on_profile(&SpClient::new(api.clone()).rootlist_v2_json(username).await?))
+}
+
+const IDENTITY: &str = "https://spclient.wg.spotify.com/identity/v3";
+
+/// Changes the name that others see of the account.
+pub async fn set_profile_name(api: &ApiClient, username: &str, name: &str) -> Result<(), SpotifyError> {
+    let url = format!("{IDENTITY}/user/username/{}", crate::spclient::encode_segment(username));
+    api.post_bytes_with_headers(&url, name_request(name), &[("Content-Type", "application/x-protobuf")]).await?;
+    Ok(())
+}
+
+/// Only the name, and says so: the rest of the profile stays.
+fn name_request(name: &str) -> Vec<u8> {
+    let (mut mask, mut value, mut profile, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    field_string(&mut mask, 1, "name");
+    field_string(&mut value, 1, name);
+    field_bytes(&mut profile, 2, &value);
+    field_bytes(&mut out, 1, &mask);
+    field_bytes(&mut out, 2, &profile);
+    out
+}
+
+/// Changes the photo of the account to a JPEG. An error comes with its step.
+pub async fn set_profile_photo(api: &ApiClient, username: &str, jpeg: Vec<u8>) -> Result<(), (u8, SpotifyError)> {
+    let token = upload_photo(api, "user-profile", jpeg).await.map_err(|e| (1, e))?;
+    let segment = crate::spclient::encode_segment;
+    // Its own app leaves the name of the upload as it came.
+    let plain = token.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~=:+,@".contains(&b));
+    let token = if plain { token } else { segment(&token) };
+    let url = format!("{IDENTITY}/profile-image/{}/{token}", segment(username));
+    // Without the length of an empty body Spotify answers 411.
+    let sent = api.post_bytes_with_headers(&url, Vec::new(), &[("Content-Length", "0")]).await;
+    sent.map(|_| ()).map_err(|e| (2, e))
+}
+
+/// Uploads a JPEG and gives the name to use it by, once.
+async fn upload_photo(api: &ApiClient, kind: &str, jpeg: Vec<u8>) -> Result<String, SpotifyError> {
+    let url = format!("https://image-upload.spotify.com/v4/{kind}");
+    let headers = [("Content-Type", "image/jpeg"), ("Accept", "application/json")];
+    let reply = api.post_bytes_with_headers(&url, jpeg, &headers).await?;
+    text_in(&serde_json::from_slice(&reply)?, "uploadToken")
+}
+
+fn text_in(v: &Value, key: &str) -> Result<String, SpotifyError> {
+    v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| SpotifyError::Status {
+        status: 200,
+        body: format!("no {key} in the reply"),
+    })
+}
+
+/// Lists that Spotify leaves out when it learns what the listener likes.
+const NO_TASTE: &str = "ignoreinrecs";
+const COLLECTION: &str = "application/vnd.collection-v2.spotify.proto";
+
+/// Takes a playlist out of the listener's taste, or puts it back.
+pub async fn set_taste(api: &ApiClient, username: &str, uri: &str, counts: bool) -> Result<(), SpotifyError> {
+    let url = "https://spclient.wg.spotify.com/collection/v2/write";
+    let headers = [("Content-Type", COLLECTION), ("Accept", COLLECTION)];
+    api.post_bytes_with_headers(url, taste_request(username, uri, counts, now_ms() / 1000), &headers).await?;
+    Ok(())
+}
+
+fn taste_request(username: &str, uri: &str, counts: bool, now: u64) -> Vec<u8> {
+    let (mut item, mut out) = (Vec::new(), Vec::new());
+    field_string(&mut item, 1, uri);
+    field_varint(&mut item, 2, now);
+    if counts {
+        field_varint(&mut item, 3, 1);
+    }
+    field_string(&mut out, 1, username);
+    field_string(&mut out, 2, NO_TASTE);
+    field_bytes(&mut out, 3, &item);
+    out
+}
+
+/// What the listener took out of their taste.
+pub async fn without_taste(api: &ApiClient, username: &str) -> Result<HashSet<String>, SpotifyError> {
+    let url = "https://spclient.wg.spotify.com/collection/v2/paging";
+    let headers = [("Content-Type", COLLECTION), ("Accept", COLLECTION)];
+    let (mut all, mut next) = (HashSet::new(), String::new());
+    // Hardly anybody has more than one page.
+    for _ in 0..10 {
+        let mut body = Vec::new();
+        field_string(&mut body, 1, username);
+        field_string(&mut body, 2, NO_TASTE);
+        if !next.is_empty() {
+            field_string(&mut body, 3, &next);
+        }
+        field_varint(&mut body, 4, 300);
+        let (uris, token) = taste_page(&api.post_bytes_with_headers(url, body, &headers).await?)?;
+        all.extend(uris);
+        if token.is_empty() || token == next {
+            break;
+        }
+        next = token;
+    }
+    Ok(all)
+}
+
+fn taste_page(reply: &[u8]) -> Result<(Vec<String>, String), SpotifyError> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let (mut uris, mut next) = (Vec::new(), String::new());
+    for f in parse_fields(reply)? {
+        match (f.num, f.wire) {
+            (1, 2) => {
+                let item = parse_fields(f.bytes)?;
+                let gone = item.iter().any(|f| f.num == 3 && f.varint != 0);
+                uris.extend(first_bytes(&item, 1).filter(|_| !gone).map(text));
+            }
+            (2, 2) => next = text(f.bytes),
+            _ => (),
+        }
+    }
+    Ok((uris, next))
+}
+
+fn shown_on_profile(root: &Value) -> Option<HashSet<String>> {
+    let items = root.pointer("/contents/items")?.as_array()?;
+    items.iter().any(|i| i["attributes"].is_object()).then(|| {
+        let shown = items.iter().filter(|i| i["attributes"]["public"] == true);
+        shown.filter_map(|i| i["uri"].as_str().map(str::to_owned)).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_profile_changes_its_name_and_photo() {
+        let (api, asked) = answers(vec![(200, ""), (200, r#"{"uploadToken":"a/b"}"#), (204, "")]);
+        set_profile_name(&api, "ana 1", "Añá").await.unwrap();
+        set_profile_photo(&api, "ana 1", vec![0xff, 0xd8]).await.unwrap();
+        let asked = asked.join().unwrap();
+        let paths: Vec<_> = asked.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["/identity/v3/user/username/ana%201", "/v4/user-profile", "/identity/v3/profile-image/ana%201/a%2Fb"]);
+        assert_eq!((&asked[1].1[..], asked[2].1.len()), (&[0xff, 0xd8][..], 0));
+        let field = |b: &[u8], n| first_bytes(&parse_fields(b).unwrap(), n).unwrap().to_vec();
+        let sent = &asked[0].1;
+        assert_eq!(field(&field(sent, 1), 1), b"name");
+        assert_eq!(field(&field(&field(sent, 2), 2), 1), "Añá".as_bytes());
+        let (api, asked) = answers(vec![(200, r#"{"uploadToken":"t="}"#), (403, "")]);
+        assert_eq!(set_profile_photo(&api, "ana", vec![1]).await.unwrap_err().0, 2);
+        assert_eq!(asked.join().unwrap()[1].0, "/identity/v3/profile-image/ana/t=");
+    }
+
+    #[test]
+    fn a_list_leaves_the_taste_and_comes_back() {
+        // The items of a request are written as those of a page.
+        let item = |counts| {
+            let sent = taste_request("me", "spotify:playlist:a", counts, 1_700_000_000);
+            let fields = parse_fields(&sent).unwrap();
+            assert_eq!((fields[0].bytes, fields[1].bytes), (&b"me"[..], &b"ignoreinrecs"[..]));
+            let mut page = Vec::new();
+            field_bytes(&mut page, 1, fields[2].bytes);
+            field_string(&mut page, 2, "more");
+            taste_page(&page).unwrap()
+        };
+        assert_eq!(item(false), (vec!["spotify:playlist:a".to_owned()], "more".to_owned()));
+        assert_eq!(item(true).0, Vec::<String>::new());
+        assert_eq!(taste_page(&[]).unwrap(), (Vec::new(), String::new()));
+    }
+
+    #[test]
+    fn the_library_says_what_the_profile_shows() {
+        let root = |items: Value| json!({ "contents": { "items": items } });
+        let all = root(json!([
+            { "uri": "spotify:playlist:a", "attributes": { "public": true } },
+            { "uri": "spotify:playlist:b", "attributes": { "timestamp": "1" } },
+            { "uri": "spotify:playlist:c", "attributes": { "public": false } }
+        ]));
+        assert_eq!(shown_on_profile(&all), Some(HashSet::from(["spotify:playlist:a".to_owned()])));
+        assert_eq!(shown_on_profile(&root(json!([{ "uri": "spotify:playlist:a" }]))), None);
+        assert_eq!(shown_on_profile(&json!({})), None);
+    }
 
     #[test]
     fn a_playlist_says_whether_it_has_a_song() {
@@ -832,6 +1033,57 @@ mod tests {
         assert_eq!(obj["addAfterItem"]["uri"], "spotify:start-group:abcd");
         let json = Value::Object(obj);
         assert_eq!(json["addAfterItem"]["attributes"], json!({}));
+    }
+
+    /// The path of a request and its body.
+    type Asked = (String, Vec<u8>);
+    /// Answers one request after the other, and gives the path and body of each.
+    fn answers(replies: Vec<(u16, &'static str)>) -> (ApiClient, std::thread::JoinHandle<Vec<Asked>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = ApiClient::for_host(format!("http://{}", listener.local_addr().unwrap()));
+        let asked = std::thread::spawn(move || {
+            let one = |(status, reply): (u16, &str)| {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let (mut first, mut line, mut size) = (String::new(), String::new(), 0);
+                stream.read_line(&mut first).unwrap();
+                while stream.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        size = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; size];
+                stream.read_exact(&mut body).unwrap();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+                stream.get_mut().write_all((head + reply).as_bytes()).unwrap();
+                (first.split(' ').nth(1).unwrap().to_owned(), body)
+            };
+            replies.into_iter().map(one).collect()
+        });
+        (api, asked)
+    }
+
+    #[tokio::test]
+    async fn a_photo_goes_up_in_three_steps() {
+        let list = "spotify:playlist:p1";
+        let up = (200, r#"{"uploadToken":"t"}"#);
+        let (api, asked) = answers(vec![up, (200, r#"{"picture":"q2c="}"#), (200, "{}")]);
+        set_playlist_cover(&api, list, vec![0xff, 0xd8, 1]).await.unwrap();
+        let asked = asked.join().unwrap();
+        let paths: Vec<_> = asked.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths[..2], ["/v4/playlist", "/playlist/v2/playlist/p1/register-image"]);
+        assert!(paths[2].starts_with("/playlist/v2/playlist/p1/changes"), "{}", paths[2]);
+        assert_eq!(asked[0].1, [0xff, 0xd8, 1]);
+        let json = |i: usize| serde_json::from_slice::<Value>(&asked[i].1).unwrap();
+        assert_eq!(json(1), json!({ "uploadToken": "t" }));
+        let op = &json(2)["deltas"][0]["ops"][0];
+        assert_eq!(op["updateListAttributes"]["newAttributes"], json!({ "values": { "picture": "q2c=" } }));
+        // It says where it stopped, also when the reply has nothing.
+        for (replies, step) in [(vec![(403, "")], 1), (vec![(200, "{}")], 1), (vec![up, (429, "")], 2)] {
+            let (api, _asked) = answers(replies);
+            assert_eq!(set_playlist_cover(&api, list, vec![1]).await.unwrap_err().0, step);
+        }
     }
 
     /// Keeps the order of one playlist as Spotify does, and refuses to move what

@@ -17,6 +17,16 @@ pub enum Event {
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<changes::Done, &'static str>),
+    /// A photo for this playlist: none was chosen, or it can't be used.
+    Photo(String, Result<Option<details::Picture>, ()>),
+    /// The playlists that the listener's profile shows, if Spotify says so.
+    PublicLists(Option<HashSet<String>>),
+    /// The lists that are out of the listener's taste.
+    NoTaste(HashSet<String>),
+    /// A link to invite to a Blend, or the number of the error.
+    BlendLink(Result<String, u16>),
+    /// The invitation, and the playlist or the number of the error.
+    BlendJoined(String, Result<String, u16>),
     Cache(u64),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
@@ -40,6 +50,10 @@ pub enum Event {
     Mix(String, Option<Arc<Mix>>),
     /// The songs of Smart Shuffle for a playlist. `None` without an answer.
     Smart(String, Option<Vec<String>>),
+}
+/// All that is said of an error: its text can have more in it.
+fn number(e: SpotifyError) -> u16 {
+    if let SpotifyError::Status { status, .. } = e { status } else { 0 }
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -199,6 +213,53 @@ impl Jobs {
             j.send(Event::Page(r, id, data));
         });
     }
+    /// Reads the photo in this file, or in one that the listener chooses now.
+    pub fn photo(&self, playlist: String, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let photo = match path.or_else(|| native::pick_photo().map(PathBuf::from)) {
+                Some(path) => details::read(&path).map(Some).ok_or(()),
+                None => Ok(None),
+            };
+            j.send(Event::Photo(playlist, photo));
+        });
+    }
+    pub fn public_lists(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let known = actions::public_playlists(&j.api, &j.user).await.ok().flatten();
+            j.send(Event::PublicLists(known));
+        });
+        let j = self.clone();
+        tokio::spawn(async move {
+            if let Ok(all) = actions::without_taste(&j.api, &j.user).await {
+                j.send(Event::NoTaste(all));
+            }
+        });
+    }
+    pub fn notices_seen(&self, cursor: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            // If it does not get there they stay new in Spotify, and no more.
+            let _ = flywave_core::notices::seen(&j.api, &cursor).await;
+        });
+    }
+    pub fn blend_link(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let asked = tokio::time::timeout(Duration::from_secs(20), flywave_core::blend::new_link(&j.api));
+            let link = asked.await.map_err(|_| 0).and_then(|r| r.map_err(number));
+            j.send(Event::BlendLink(link));
+        });
+    }
+    pub fn blend_join(&self, id: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let asked = tokio::time::timeout(Duration::from_secs(20), flywave_core::blend::join(&j.api, &id));
+            let list = asked.await.map_err(|_| 0).and_then(|r| r.map_err(number));
+            j.send(Event::BlendJoined(id, list));
+        });
+    }
     pub fn mix(&self, playlist: String) {
         let j = self.clone();
         tokio::spawn(async move {
@@ -286,6 +347,10 @@ impl Jobs {
             }
             Route::News => Page::News(load_releases(&pf).await?),
             Route::Friends => Page::Friends(flywave_core::friends::load_friends(api, &self.friends).await?),
+            Route::Blend(id) if id.is_empty() => Page::Blend(Default::default()),
+            Route::Blend(id) => Page::Blend(flywave_core::blend::load_invitation(api, id).await?),
+            Route::Notices => Page::Notices(flywave_core::notices::load_notices(api).await?),
+            Route::Month => Page::Month(flywave_core::month::load_month(&pf).await?),
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
             Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),

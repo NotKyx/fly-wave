@@ -328,6 +328,206 @@ async fn theme_pictures() {
     then(&mut app, &[E::PointerMoved(vec2(700., 450.)), E::Scroll(vec2(0., -9000.))], "final");
 }
 
+/// The menu of the photo and the listener's own page, also while they load,
+/// when Spotify does not answer and in a small window.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn my_page_pictures() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    for (size, w, h) in [("grande", 1440, 860), ("chica", 900, 640)] {
+        let (mut host, mut app, _) = stage(w, h, 1., &covers).await;
+        let me = Route::User("spotify:user:demo".into());
+        let person = |name: &str| Card {
+            uri: format!("spotify:user:{name}"), subtitle: "Profile".into(), art: ImageSet::default(),
+            ..card(EntityKind::Artist, "p", name, "", 0)
+        };
+        app.0.pages.insert(me.clone(), Arc::new(Page::User(UserProfileView {
+            uri: "spotify:user:demo".into(), username: "demo".into(), display_name: "Fly Labs".into(),
+            image: art(99), followers: 26, following: 113, is_current_user: true,
+            public_playlists: vec![card(EntityKind::Playlist, "p", "Para volar bajo", "Fly Labs", 0)],
+            total_public_playlists: 1, followers_list: vec![person("ana"), person("beto")],
+            ..Default::default()
+        })));
+        let month = |n: usize| Arc::new(Page::Month(flywave_core::month::Month {
+            artists: (0..n).map(|i| card(EntityKind::Artist, "artista", SONGS[i].1, "Artist", i)).collect(),
+            songs: (0..n).map(song).collect(),
+        }));
+        host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+        let mut shot = |app: &mut Show, name: &str| {
+            for _ in 0..40 {
+                host.step(app, 0.05, &[]);
+            }
+            image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                .save(dir.join(format!("{size}-{name}.png"))).unwrap();
+        };
+        app.0.v.me_open = true;
+        shot(&mut app, "menu-espera");
+        app.0.pages.insert(Route::Month, month(12));
+        shot(&mut app, "menu");
+        app.0.go(me);
+        assert!(!app.0.v.me_open, "the menu stays over another page");
+        shot(&mut app, "perfil");
+        let Some(Page::User(p)) = app.0.pages.get(&app.0.route).map(|p| p.as_ref().clone()) else { panic!() };
+        app.0.edit_me(&mut Context::default(), &p);
+        shot(&mut app, "perfil-editar");
+        app.0.v.menu = None;
+        app.0.pages.remove(&Route::Month);
+        shot(&mut app, "perfil-espera");
+        app.0.errors.insert(Route::Month, "Sin conexión.");
+        shot(&mut app, "perfil-fallo");
+        app.0.errors.clear();
+        app.0.pages.insert(Route::Month, month(2));
+        shot(&mut app, "perfil-poco");
+    }
+}
+
+/// The window of a playlist's details and the menu that adds it to another.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn list_window_pictures() {
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (w, h) = (1180, 760);
+    let (mut host, mut app, route) = stage(w, h, 1., &covers).await;
+    let Some(Page::List(l)) = app.0.pages.get(&route).map(|p| p.as_ref().clone()) else { panic!() };
+    let list = PlaylistPage { owner: "You".into(), ..l };
+    app.0.pages.insert(route.clone(), Arc::new(Page::List(list.clone())));
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+    app.0.go(route.clone());
+    let mut shot = |app: &mut Show, name: &str, events: &[E], change: &mut dyn FnMut(&mut Desk, &mut Context)| {
+        change(&mut app.0, &mut host.ctx);
+        for e in events {
+            host.step(app, 0.05, std::slice::from_ref(e));
+        }
+        for _ in 0..40 {
+            host.step(app, 0.05, &[]);
+        }
+        image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(dir.join(format!("lista-{name}.png"))).unwrap();
+    };
+    // To keep a playlist of somebody else: three faces of one button.
+    let theirs = Arc::new(Page::List(PlaylistPage { owner: "Ana".into(), ..list.clone() }));
+    let mine = app.0.pages.insert(route.clone(), theirs).unwrap();
+    let known = |d: &mut Desk, on| { d.v.membership.insert(list.uri.clone(), on); };
+    let save = vec2(430., 379.);
+    shot(&mut app, "guardar", &[], &mut |d, _| known(d, false));
+    shot(&mut app, "recien", &[E::PointerMoved(save), E::PointerDown, E::PointerUp], &mut |_, _| ());
+    assert!(app.0.pending.is_some() && app.0.v.just_kept.is_some(), "it is not pressed");
+    app.0.pending = None;
+    shot(&mut app, "guardado", &[E::PointerMoved(vec2(2., 700.))], &mut |d, _| known(d, true));
+    assert!(app.0.v.just_kept.is_none());
+    shot(&mut app, "quitar", &[E::PointerMoved(save)], &mut |_, _| ());
+    app.0.pages.insert(route.clone(), mine);
+    shot(&mut app, "portada", &[E::PointerMoved(vec2(400., 230.))], &mut |_, _| ());
+    shot(&mut app, "editar-sin-saber", &[], &mut |d, ctx| d.edit_list(ctx, &list));
+    let uri = list.uri.clone();
+    shot(&mut app, "editar", &[], &mut |d, _| d.v.public_lists = Some(HashSet::from([uri.clone()])));
+    // A photo of its own, saved with nothing else changed.
+    let photo = covers.join("4.png");
+    let click = |x: f32, y: f32| [E::PointerMoved(vec2(x, y)), E::PointerDown, E::PointerUp, E::PointerMoved(vec2(2., 700.))];
+    shot(&mut app, "editar-foto", &[], &mut |d, ctx| d.photo_came(ctx, &uri, details::read(&photo).map(Some).ok_or(())));
+    shot(&mut app, "guardada", &click(590. + 295. - 22. - 40., 380. + 183. - 22. - 20.), &mut |_, _| ());
+    assert!(app.0.v.menu.is_none() && app.0.pending.is_some(), "it is not sent");
+    let art = |d: &Desk| match d.pages.get(&route).map(AsRef::as_ref) {
+        Some(Page::List(l)) => l.art.sources[0].url.clone(),
+        _ => String::new(),
+    };
+    assert!(art(&app.0).starts_with("flywave:cover:"));
+    // Spotify's old answer does not take it away, and no photo does.
+    let mut late = Arc::new(Page::List(list.clone()));
+    app.0.keep_covers(&mut late);
+    assert!(matches!(late.as_ref(), Page::List(l) if l.art.sources[0].url.starts_with("flywave:cover:")));
+    let said = app.0.finish_change(Ok(changes::Done::NoPhoto(uri.clone(), 1, 429))).unwrap().1;
+    assert!(said.contains("429"), "{said}");
+    assert_eq!(art(&app.0), list.art.sources[0].url);
+    app.0.loading.clear();
+    app.0.pages.insert(route.clone(), Arc::new(Page::List(list.clone())));
+    shot(&mut app, "menu", &[], &mut |d, ctx| {
+        d.popup(ctx, menus::Menu::Details(uri.clone(), list.title.clone(), true));
+        d.v.menu_pos = vec2(420., 180.);
+    });
+}
+
+/// The page of a Blend: to invite, to join, and when there is no room.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn blend_pictures() {
+    use flywave_core::blend::{Invitation, Person, State};
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let dir = PathBuf::from(std::env::var_os("FLYWAVE_SETUP_SHOTS").expect("folder"));
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let (w, h) = (1180, 760);
+    let (mut host, mut app, _) = stage(w, h, 1., &covers).await;
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(2., 300.))]);
+    let at = std::cell::Cell::new(None);
+    let mut shot = |app: &mut Show, name: &str, change: &mut dyn FnMut(&mut Desk, &mut Context)| {
+        change(&mut app.0, &mut host.ctx);
+        if let Some(p) = at.take() {
+            host.step(app, 0.05, &[E::PointerMoved(p)]);
+        }
+        for _ in 0..40 {
+            host.step(app, 0.05, &[]);
+        }
+        image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(dir.join(format!("fusion-{name}.png"))).unwrap();
+    };
+    let person = |name: &str| Person { uri: format!("spotify:user:{name}"), name: name.into(), photo: String::new() };
+    let page = |state, n: usize| Arc::new(Page::Blend(Invitation {
+        state,
+        people: ["Ana", "Beto", "Caro", "Dani"][..n].iter().map(|n| person(n)).collect(),
+        playlist: (state == State::Joined).then(|| "spotify:playlist:b".into()),
+        ..Default::default()
+    }));
+    let of = |id: &str| Route::Blend(id.into());
+    shot(&mut app, "menu", &mut |d, ctx| {
+        d.popup(ctx, menus::Menu::Create);
+        d.v.menu_pos = vec2(226., 296.);
+        ctx.request_repaint();
+    });
+    at.set(Some(vec2(400., 400.)));
+    shot(&mut app, "menu-encima", &mut |_, _| ());
+    at.set(Some(vec2(2., 300.)));
+    shot(&mut app, "invitar", &mut |d, _| {
+        d.v.menu = None;
+        d.pages.insert(of(""), page(State::Pending, 0));
+        d.go(of(""));
+    });
+    shot(&mut app, "copiada", &mut |d, ctx| {
+        d.v.blend_busy = true;
+        d.blend_link_came(ctx, Ok("https://open.spotify.com/blend/taste-match/demo".into()));
+        assert!(d.v.blend_link.is_some() && !d.v.blend_busy);
+    });
+    // Somebody joined: the library has the playlist, and the page goes to it.
+    shot(&mut app, "lista", &mut |d, ctx| {
+        let mut now = library();
+        now.items.insert(0, LibraryItem {
+            uri: "spotify:playlist:b".into(), kind: LibraryKind::Playlist, name: "Ana + Fly Labs".into(),
+            subtitle: "Spotify".into(), ..Default::default()
+        });
+        let now = Page::Library(now);
+        d.blend_ready(ctx, &now);
+        assert_eq!(d.route, Route::item("spotify:playlist:b"));
+        // Also when Spotify said before that it was not saved.
+        d.v.membership.insert("spotify:playlist:b".into(), false);
+        assert!(!d.saved("spotify:playlist:b"));
+        d.pages.insert(Route::library(), Arc::new(now));
+        assert!(d.saved("spotify:playlist:b"));
+    });
+    for (id, state, n) in [("a", State::Ready, 1), ("b", State::Ready, 4), ("c", State::Full, 1), ("d", State::Joined, 2)] {
+        shot(&mut app, id, &mut |d, _| {
+            d.pages.insert(of(id), page(state, n));
+            d.go(Route::link(&format!("Ana: https://open.spotify.com/blend/taste-match/{id}?si=x")).unwrap());
+        });
+    }
+}
+
 /// Draws each page for some seconds of a playing song, only when it asks to
 /// be drawn, and says how often that was and what it took of the processor.
 #[tokio::test(flavor = "multi_thread")]
@@ -1593,7 +1793,25 @@ async fn the_bell_shows_what_is_new() {
         assert!(then(&mut app, &click(bell), "artistas"));
         assert!(!then(&mut app, &click(vec2(300., 300.)), "fuera"), "a click elsewhere closes it");
         app.0.go(Route::home());
-        app.0.v.news_tab = 1;
+        app.0.v.news_tab = 0;
+        // Somebody joined: a dot, and the bell opens where it is told.
+        use flywave_core::notices::{Notice, Notices};
+        let told = |id: &str, title: &str, new, both: bool| Notice {
+            id: id.into(), title: title.into(), new, at_ms: Some(session::now_ms() - 240_000),
+            uri: Some("spotify:playlist:demo".into()), cover: both.then(|| "demo:3".into()), face: Some("demo:4".into()),
+        };
+        let first = told("1", "Beto empezó a seguirte", false, false);
+        let list = |all| Arc::new(Page::Notices(Notices { all, cursor: None }));
+        app.0.pages.insert(Route::Notices, list(vec![first.clone()]));
+        then(&mut app, &[], "avisos-nada");
+        assert!(!app.0.v.notices_dot);
+        app.0.pages.insert(Route::Notices, list(vec![told("2", "Ana aceptó tu invitación a la fusión", true, true), first]));
+        then(&mut app, &[], "avisos-punto");
+        assert!(app.0.v.notices_dot);
+        assert!(then(&mut app, &click(bell), "avisos"));
+        assert!(app.0.v.news_tab == notices::NOTICES && !app.0.v.notices_dot, "it is not seen");
+        assert!(!then(&mut app, &click(bell), "cerrada"));
+        app.0.v.news_tab = 2;
         assert!(then(&mut app, &click(bell), "fly-wave"));
         let inside = bell + vec2(-60., 200.);
         assert!(then(&mut app, &[E::PointerMoved(inside), E::Scroll(vec2(0., -900.))], "fly-wave-final"));

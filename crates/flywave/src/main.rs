@@ -21,11 +21,15 @@ mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
+mod blend;
 mod changes;
+mod details;
 mod library;
 mod liked_by;
+mod me;
 mod menus;
 mod native;
+mod notices;
 mod pages;
 mod friends;
 mod glide;
@@ -454,6 +458,11 @@ impl FlyWave {
 pub const CALM: Duration = Duration::from_micros(16_666);
 
 impl App for FlyWave {
+    fn file_dropped(&mut self, _ctx: &mut Context, path: &std::path::Path) {
+        if let Some(desk) = self.desk.as_mut() {
+            desk.photo_dropped(path)
+        }
+    }
     fn decorations(&self) -> bool {
         // Windows uses the custom title strip; other desktops
         // get their native window decorations for moving/closing the window.

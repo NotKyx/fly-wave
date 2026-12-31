@@ -51,7 +51,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 /// Milliseconds since 1970 for `2026-12-30T03:20:15.123Z`.
-fn unix_ms(s: &str) -> Option<u64> {
+pub(crate) fn unix_ms(s: &str) -> Option<u64> {
     let num = |from: usize, to: usize| s.get(from..to)?.parse::<i64>().ok();
     let (y, m, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);

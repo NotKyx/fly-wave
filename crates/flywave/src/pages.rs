@@ -17,6 +17,12 @@ const SEARCH_FILTERS: &[&str] = &[
 fn counted(key: &str, n: u64) -> String {
     tf(key, &[("count", &format_count(n))])
 }
+fn follower_count(n: u64) -> String {
+    counted(if n == 1 { "{count} follower" } else { "{count} followers" }, n)
+}
+fn public_count(n: u64) -> String {
+    counted(if n == 1 { "{count} public playlist" } else { "{count} public playlists" }, n)
+}
 pub fn song_count(n: u64) -> String {
     let key = if n == 1 {
         "{count} song"
@@ -382,6 +388,9 @@ impl Desk {
                     false,
                     liked,
                 );
+                if !liked && l.owner == "You" {
+                    self.cover_button(ui, l);
+                }
                 let mut sort = self.playlist_sort_for(&l.uri, liked || part);
                 let mut order = self.v.sorted.order(&l.tracks, sort);
                 self.controls(
@@ -470,7 +479,7 @@ impl Desk {
                     &format!(
                         "{}   ·   {}",
                         counted("{count} monthly listeners", a.monthly_listeners),
-                        counted("{count} followers", a.followers)
+                        follower_count(a.followers)
                     ),
                     &a.art,
                     true,
@@ -744,14 +753,21 @@ impl Desk {
                 }
                 self.paging(ui, s.next_offset, 50)
             }
+            Page::Blend(i) => {
+                if let Route::Blend(id) = route {
+                    self.blend_page(ui, id, i)
+                }
+            }
             Page::User(p) => self.user_page(ui, p),
             _ => (),
         }
     }
     fn user_page(&mut self, ui: &mut Ui, p: &UserProfileView) {
+        let own = p.is_current_user || self.my_uri().is_some_and(|u| u == p.uri);
         let w = ui.available_width();
         let z = (w * 0.17).clamp(118., 178.);
-        let hero = row(ui, z + 16.);
+        // In a small window the button reaches further down than the photo.
+        let hero = row(ui, (z + 16.).max(190.));
         if hero.intersects(&ui.clip) {
             let pic = rect(hero.left() + 3., hero.top() + 4., z, z);
             if !self.v.rendering_old {
@@ -794,12 +810,8 @@ impl Desk {
                 rect(x, pic.top() + 80., iw, 24.),
                 &format!(
                     "{}   ·   {}   ·   {}",
-                    counted(
-                        "{count} public playlists",
-                        p.total_public_playlists
-                            .max(p.public_playlists.len() as u64)
-                    ),
-                    counted("{count} followers", p.followers),
+                    public_count(p.total_public_playlists.max(p.public_playlists.len() as u64)),
+                    follower_count(p.followers),
                     counted("{count} following", p.following)
                 ),
                 14.5,
@@ -826,19 +838,20 @@ impl Desk {
                     MUTED,
                 );
             }
-            if !p.is_current_user {
+            if own {
+                let taken = self.month_button(ui, &p.uri, x, pic.top() + 136.);
+                let label = tr("Edit profile");
+                let b = rect(x + taken, pic.top() + 136., pill_width(ui.ctx, label), 38.);
+                let over = !self.v.rendering_old
+                    && !self.morph_hides_hero(ui.ctx.time)
+                    && details::edit_over(ui, pic, Corner::Capsule, label);
+                if pill(ui, "edit-me", b, label, Some(Icon::Pencil), false) || over {
+                    self.edit_me(ui.ctx, p);
+                }
+            } else {
                 let on = p.is_following;
-                let follow_label = if on { tr("Following") } else { tr("Follow") };
-                let follow_w =
-                    (ui.ctx.measure(follow_label, 14., Weight::Semibold).x + 34.).max(126.);
-                if pill(
-                    ui,
-                    ("user-follow", &p.uri),
-                    rect(x, pic.top() + 136., follow_w, 38.),
-                    follow_label,
-                    None,
-                    on,
-                ) {
+                let b = rect(x, pic.top() + 136., keep_width(ui.ctx, true), 38.);
+                if self.keep_button(ui, ("user-follow", &p.uri), b, true, on) {
                     let uri = if !p.uri.is_empty() {
                         p.uri.clone()
                     } else if let Route::User(u) = &self.route {
@@ -856,6 +869,9 @@ impl Desk {
         if !bio.is_empty() {
             ui.styled_text(&bio, TextStyle::new(14.).wrap(w.min(860.)), MUTED);
             ui.space(4.);
+        }
+        if own {
+            self.month(ui, &p.uri);
         }
         if p.public_playlists.is_empty() {
             heading(ui, tr("Public playlists"));
@@ -1168,22 +1184,9 @@ impl Desk {
             if !own {
                 let saved = self.saved(u);
                 let follow = matches!(k, LibraryKind::Artist | LibraryKind::Show);
-                let label = match (follow, saved) {
-                    (true, true) => tr("Following"),
-                    (true, false) => tr("Follow"),
-                    (false, true) => tr("Saved"),
-                    (false, false) => tr("Save"),
-                };
-                let pill_w = (ui.ctx.measure(label, 14., Weight::Semibold).x + 34.).max(112.);
+                let pill_w = keep_width(ui.ctx, follow);
                 free += pill_w + 10.;
-                if pill(
-                    ui,
-                    "save",
-                    sub(a, 118., 10., pill_w, 38.),
-                    label,
-                    None,
-                    saved,
-                ) {
+                if self.keep_button(ui, ("save", u), sub(a, 118., 10., pill_w, 38.), follow, saved) {
                     self.change(
                         ui.ctx,
                         Change::Save(
@@ -1355,7 +1358,7 @@ impl Desk {
         self.v.entered = entered;
         dui.used().height()
     }
-    fn morph_hides_hero(&self, now: f64) -> bool {
+    pub fn morph_hides_hero(&self, now: f64) -> bool {
         self.v.cover_morph.as_ref().is_some_and(|m| {
             if m.reverse {
                 self.v.rendering_old
@@ -1737,11 +1740,7 @@ impl Desk {
         let b = a.translate(vec2(0., d - 2. * h + 8. * (1. - reveal)));
         surface(ui, b, 17., h);
         let z = b.height() - 10.;
-        let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
-            Icon::Heart
-        } else {
-            Icon::Music
-        };
+        let fallback = stand_in(&c.uri);
         self.cover(ui, sub(b, 5., 5., z, z), &c.art, c.round, fallback);
         let width = b.width() - z - 34. - 45.;
         text(
@@ -1958,7 +1957,7 @@ impl Desk {
     }
     /// `w` is how wide it ends up: while it glides its words are not laid out
     /// again for every size on the way.
-    fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
+    pub fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
         let z = b.width();
         let menu = self.card_target(c);
         self.v.right_targets.push((b, menu));
@@ -1968,11 +1967,7 @@ impl Desk {
         let opacity = ui.opacity;
         let reveal = self.reveal(ui, b);
         let cover = sub(b, 0., -4. * h, z, z).shrink(d * 2. + (1. - reveal) * z * 0.044);
-        let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
-            Icon::Heart
-        } else {
-            Icon::Music
-        };
+        let fallback = stand_in(&c.uri);
         self.cover(ui, cover, &c.art, c.round, fallback);
         text(
             ui,
@@ -2007,6 +2002,17 @@ impl Desk {
         }
     }
 }
+/// What is drawn for something without a picture.
+fn stand_in(uri: &str) -> Icon {
+    let person = ["spotify:user:", "spotify:artist:", "spotify:author:"];
+    if uri == COLLECTION_TRACKS_URI || uri == LIKED_SONGS_URI {
+        Icon::Heart
+    } else if person.iter().any(|p| uri.strip_prefix(p).is_some_and(|id| !id.contains(':'))) {
+        Icon::User
+    } else {
+        Icon::Music
+    }
+}
 /// Facts in one line with dots between them, each in its color.
 fn facts(ui: &mut Ui, a: Rect, facts: &[(&str, Color)]) {
     let mut x = 0.;
@@ -2027,6 +2033,16 @@ fn card_hover(ui: &mut Ui, r: &Response) -> f32 {
             Tuning::new(0.28, 0.83),
         )
         .clamp(0., 1.)
+}
+#[test]
+fn people_without_a_photo_are_not_songs() {
+    for uri in ["spotify:user:ana", "spotify:artist:a"] {
+        assert!(stand_in(uri) == Icon::User, "{uri}");
+    }
+    for uri in ["spotify:playlist:a", "spotify:user:ana:folder:b", "spotify:collection:artist:a"] {
+        assert!(stand_in(uri) == Icon::Music, "{uri}");
+    }
+    assert!(stand_in(LIKED_SONGS_URI) == Icon::Heart);
 }
 #[test]
 fn play_target_survives_hover_and_press() {
