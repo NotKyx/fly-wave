@@ -95,13 +95,14 @@ En tu PC las cifras pueden cambiar.
 - **Hacer una Fusión:** invita a un amigo con un enlace y Spotify les arma una lista con los gustos de los dos.
 - **Ver tu perfil,** con tus artistas y canciones del mes, y cambiar tu nombre o tu foto.
 - **Estar al día:** una campana reúne tus avisos de Spotify y la música nueva de los artistas que sigues, y la página de cada uno te dice qué canciones suyas te gustan.
-- **Ver qué escuchan tus amigos** y poner esa misma canción.
+- **Ver qué escuchan tus amigos** y escuchar a la vez que uno de ellos: entras por donde va su canción y lo sigues cuando cambia o pausa.
 - **Abrir los enlaces de Spotify** que te manden, directo en Fly Wave.
 - **Descubrir canciones con Smart Shuffle**, que suma recomendaciones de Spotify a tus listas y a Canciones que te gustan.
 - **Controlar otros dispositivos** con Spotify Connect.
 - **Ajustar el sonido** con el ecualizador y el Crossfade.
 - **Elegir su aspecto:** tema Fly o Minimalista, con esquinas rectas, y colores originales u oscuros.
 - **Olvidarte de abrirlo:** puede iniciar con Windows y quedarse en la bandeja.
+- **Ahorrarte lo que Spotify deja de fondo:** mientras Fly Wave está abierto, cierra las partes de la app oficial que quedan sin ventana. No la toca si tiene una ventana abierta o está sonando, y se apaga en Ajustes.
 
 ## Así se ve
 
@@ -186,6 +187,12 @@ No. Fly Wave solo reproduce, con tu propia cuenta Premium.
 </details>
 
 <details>
+<summary><b>¿Por qué se cerró Spotify?</b></summary>
+
+Mientras Fly Wave está abierto, cierra lo que la app oficial deja funcionando sin ventana, para que no gaste memoria. No la desinstala ni cambia sus ajustes, y puedes abrirla cuando quieras. Si cierras su ventana mientras descarga canciones, la descarga se corta. Para evitarlo, apaga **Ajustes → Cerrar Spotify en segundo plano**.
+</details>
+
+<details>
 <summary><b>¿Dónde se guardan mis datos?</b></summary>
 
 En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly Labs. Se conecta a Spotify para la música y a GitHub para buscar versiones nuevas.
@@ -200,11 +207,12 @@ En tu PC, en `%LOCALAPPDATA%\flywave`. No hay telemetría ni servidores de Fly L
 - **Your Spotify:** playlists, synced lyrics, the DJ and Spotify Connect, without the official app installed.
 - **Your queue:** drag songs to reorder them, remove them or clear it all. Smart Shuffle adds Spotify's recommendations to your playlists and Liked Songs.
 - **What's playing:** click the cover to open a panel beside the page with the lyrics, the artist, the credits and what comes next.
-- **Your friends:** see what the people you follow are listening to, and play the same song. Start a Blend with a link, and Spotify makes a playlist from both of your tastes.
+- **Your friends:** see what the people you follow are listening to, and listen along: you join at their place in the song and follow when they skip or pause. Start a Blend with a link, and Spotify makes a playlist from both of your tastes.
 - **Your profile:** your top artists and songs of the month, and your name and photo to change.
 - **Your playlists and artists:** choose several songs and drag them to a playlist, or to another place in it. Edit a playlist in one window, with a photo of your own. A bell gathers your Spotify notifications and new music by the artists you follow, and each artist's page shows which of their songs you like.
 - **Your look:** the Fly theme or a minimalist one with straight corners, in the original or dark colors.
 - **Your sound:** equalizer, Crossfade and a sleep timer that lowers the volume before stopping.
+- **Less in the background:** while Fly Wave is open, it closes what the official Spotify app leaves running without a window. It stays if you use it, and you can turn this off in Settings.
 - **In your language:** English, Spanish, German, Polish and Russian.
 
 It needs **Spotify Premium** and 64-bit **Windows 10 or 11**. On first run, a guide helps you set up Soloist, Spotify's official player, which makes the sound. It is still in testing, so you may find bugs.
