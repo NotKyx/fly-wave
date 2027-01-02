@@ -1,5 +1,6 @@
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
+use crate::renew;
 use serde_json::{json, Value};
 use flywave_proto::endpoints::*;
 use flywave_proto::graphql;
@@ -14,19 +15,37 @@ impl Pathfinder {
         Self { api }
     }
 
-    /// POST /pathfinder/v2/query with a persisted query definition.
+    /// POST /pathfinder/v2/query with a persisted query definition. If Spotify
+    /// no longer knows its code, asks once more with the current one. A refused
+    /// query did nothing, so this is safe for changes too.
     pub async fn query(
         &self,
         operation_name: &str,
         sha256_hash: &str,
         variables: Value,
     ) -> Result<Value, SpotifyError> {
+        let code = renew::current(sha256_hash);
+        let answer = self.send(operation_name, &code, &variables).await;
+        if !renew::is_refused(&answer) {
+            return answer;
+        }
+        let Some(new) = renew::find(&self.api, operation_name, &code).await else {
+            return answer;
+        };
+        let answer = self.send(operation_name, &new, &variables).await;
+        if answer.is_ok() && !renew::is_refused(&answer) {
+            renew::keep(sha256_hash, new).await;
+        }
+        answer
+    }
+
+    async fn send(&self, operation_name: &str, code: &str, variables: &Value) -> Result<Value, SpotifyError> {
         let url = format!("{API_PARTNER_BASE}{PATH_PATHFINDER_V2_QUERY}");
         let body = json!({
             "variables": variables,
             "operationName": operation_name,
             "extensions": {
-                "persistedQuery": { "version": 1, "sha256Hash": sha256_hash }
+                "persistedQuery": { "version": 1, "sha256Hash": code }
             }
         });
         self.api.post_json(&url, &body).await
@@ -49,7 +68,12 @@ impl Pathfinder {
             status: 0,
             body: format!("unknown GraphQL query: {name}"),
         })?;
-        self.query(def.name, def.hash, variables).await
+        let v = self.query(def.name, def.hash, variables).await?;
+        // An error for one field can come next to good data.
+        if !v["data"].as_object().is_some_and(|d| d.values().any(|part| !part.is_null())) {
+            ensure_no_errors(&v)?;
+        }
+        Ok(v)
     }
 
     /// `[verified]` getTrack query: variables `{ "uri": "spotify:track:<id>" }`.

@@ -33,6 +33,7 @@ mod native;
 mod notices;
 mod pages;
 mod friends;
+mod together;
 mod glide;
 mod picking;
 mod playback;
@@ -57,7 +58,7 @@ mod worker;
 
 use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
 use model::*;
-use rust_glass::{input::Key, prelude::*};
+use rust_glass::{input::Key, prelude::*, GraphicsLog};
 use flywave_core::{
     actions, canvas, crossfade,
     catalog::*,
@@ -492,6 +493,7 @@ impl App for FlyWave {
             d.v.guide.away();
             d.hosted_tick(None);
             d.audio = d.current_audio();
+            d.together_tick();
             d.dj_tick(None);
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&d.audio).is_err();
@@ -639,6 +641,11 @@ impl App for FlyWave {
         true
     }
 }
+fn graphics_log() -> Option<GraphicsLog> {
+    let dir = flywave_core::user_data::data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(GraphicsLog { path: dir.join("graphics.txt"), version: env!("CARGO_PKG_VERSION").into() })
+}
 fn run_app() -> Result<(), String> {
     #[cfg(windows)]
     if let Some(result) = setup::startup() {
@@ -692,6 +699,7 @@ fn run_app() -> Result<(), String> {
             size: (1340., 844.),
             min_size: (760., 540.),
             visible: !quiet,
+            graphics_log: graphics_log(),
             ..Default::default()
         },
         app,

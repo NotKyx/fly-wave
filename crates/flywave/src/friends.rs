@@ -5,16 +5,25 @@ use flywave_core::friends::Friend;
 use menus::Menu;
 
 const ROW: f32 = 78.;
+/// With the button to listen along.
+const TALL: f32 = ROW + 40.;
 const HEAD: f32 = 26.;
 const GAP: f32 = 6.;
 const WIDTH: f32 = 400.;
 const PAD: f32 = 14.;
 
+/// Who plays can be listened along with, and the one it is done with (`along`)
+/// keeps the button to stop.
+fn has_button(f: &Friend, along: &str) -> bool {
+    f.playing || f.uri == along
+}
+
 /// How high the menu has to be to show all of them.
-fn height(all: &[Friend]) -> f32 {
+fn height(all: &[Friend], along: &str) -> f32 {
     let playing = all.iter().filter(|f| f.playing).count();
     let parts = usize::from(playing > 0) + usize::from(playing < all.len());
-    2. * PAD + 40. + all.len() as f32 * (ROW + GAP) + parts as f32 * (HEAD + 2. * GAP + 8.)
+    let more = all.iter().filter(|f| has_button(f, along)).count() as f32 * (TALL - ROW);
+    2. * PAD + 40. + more + all.len() as f32 * (ROW + GAP) + parts as f32 * (HEAD + 2. * GAP + 8.)
 }
 
 /// `2 hours ago · Costa`, or only the list while it still plays.
@@ -42,7 +51,7 @@ impl Desk {
     pub fn friends_button(&mut self, ui: &mut Ui, b: Rect) {
         self.v.friends = b;
         let on = self.v.friends_open;
-        if icon(ui, "friends", b, Icon::Friends, tr("Friend activity"), on) {
+        if icon(ui, "friends", b, Icon::Friends, tr("Friend activity"), on || self.v.together.is_some()) {
             self.v.friends_open = !on;
             if !on {
                 (self.v.news_open, self.v.search_history_open, self.v.menu) = (false, false, None);
@@ -67,7 +76,7 @@ impl Desk {
         let right = (button.right() + 50.).min(ctx.screen.width() - 16.);
         let top = button.bottom() + 10.;
         let wanted = match self.pages.get(&Route::Friends).map(AsRef::as_ref) {
-            Some(Page::Friends(all)) if !all.is_empty() => height(all),
+            Some(Page::Friends(all)) if !all.is_empty() => height(all, self.along()),
             _ => 250.,
         };
         let most = (bottom - 12. - top).clamp(180., 560.);
@@ -103,6 +112,9 @@ impl Desk {
                 ui.add_enabled(open, |ui| self.friends_list(ui));
             });
     }
+    fn along(&self) -> &str {
+        self.v.together.as_ref().map_or("", |t| &t.uri)
+    }
     fn friends_list(&mut self, ui: &mut Ui) {
         let Some(page) = self.pages.get(&Route::Friends).cloned() else {
             if let Some(why) = self.errors.get(&Route::Friends).copied() {
@@ -137,7 +149,7 @@ impl Desk {
                 let a = row(ui, HEAD);
                 text(ui, a, title, 13.5, Weight::Semibold, if playing { accent_color() } else { muted_color() });
                 for f in part {
-                    let b = row(ui, ROW);
+                    let b = row(ui, if has_button(f, self.along()) { TALL } else { ROW });
                     if b.intersects(&ui.clip) {
                         self.friend(ui, b, f, now);
                     }
@@ -209,6 +221,19 @@ impl Desk {
         } else if clicked {
             self.single(&f.song);
         }
+        if has_button(f, self.along()) {
+            let along = self.v.together.as_ref().filter(|t| t.uri == f.uri);
+            let on = along.is_some();
+            let (words, sign) = match along {
+                Some(t) if t.waits() => (tr("Paused with your friend"), Icon::Pause),
+                Some(_) => (tr("Stop listening along"), Icon::Close),
+                None => (tr("Listen along"), Icon::Friends),
+            };
+            let w = pill_width(ui.ctx, words).min(b.width() - 22.);
+            if pill(ui, id.with("along"), sub(b, 11., ROW - 4., w, 32.), words, Some(sign), on) {
+                self.listen_along(f);
+            }
+        }
         if let Some(uri) = open {
             self.open(ui.ctx, &uri);
         }
@@ -231,10 +256,11 @@ fn ana() -> Friend {
 #[test]
 fn the_menu_is_as_high_as_its_friends() {
     let now = Friend { playing: true, ..ana() };
-    let one = height(&[ana()]);
-    assert_eq!(height(&[ana(), ana()]) - one, ROW + GAP);
-    assert!(height(&[now.clone(), ana()]) > height(&[ana(), ana()]), "both have a title");
-    assert_eq!(height(&[now]), one);
+    let one = height(&[ana()], "");
+    assert_eq!(height(&[ana(), ana()], "") - one, ROW + GAP);
+    assert!(height(&[now.clone(), ana()], "") > height(&[ana(), ana()], ""), "both have a title");
+    assert_eq!(height(&[now], "") - one, TALL - ROW, "room for its button");
+    assert_eq!(height(&[ana()], "spotify:user:ana") - one, TALL - ROW, "also while that friend pauses");
 }
 
 #[test]

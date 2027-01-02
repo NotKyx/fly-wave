@@ -506,5 +506,10 @@
   "No notifications": "Нет уведомлений",
   "Remove": "Убрать",
   "Sent, but Spotify doesn’t show it yet. Look again in a while.": "Отправлено, но Spotify пока это не показывает. Проверьте позже.",
-  "Saved. Spotify’s own app can take a while to show it.": "Сохранено. Приложение Spotify может показать это не сразу."
+  "Saved. Spotify’s own app can take a while to show it.": "Сохранено. Приложение Spotify может показать это не сразу.",
+  "Listen along": "Слушать вместе",
+  "Stop listening along": "Не слушать вместе",
+  "Paused with your friend": "Пауза вместе с другом",
+  "Listening along with {name}": "Слушаете вместе: {name}",
+  "You’re no longer listening along.": "Вы больше не слушаете вместе."
 }

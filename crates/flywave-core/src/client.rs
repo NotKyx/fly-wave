@@ -224,6 +224,8 @@ impl ApiClient {
         let has_ua = headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
+        #[cfg(test)]
+        let url = &self.local(url);
         let mut req = self.http.request(Method::GET, url);
         for (k, v) in headers {
             req = req.header(*k, *v);

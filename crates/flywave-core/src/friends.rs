@@ -38,12 +38,13 @@ pub struct Known {
 
 /// One entry of the feed, before anything in it has a name.
 #[derive(Clone, Debug, PartialEq)]
-struct Heard {
+pub struct Heard {
     user: String,
-    song: String,
+    pub song: String,
     from: String,
-    at_ms: u64,
-    playing: bool,
+    /// When the song began, paused or went on, whichever was last.
+    pub at_ms: u64,
+    pub playing: bool,
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -62,7 +63,10 @@ pub(crate) fn unix_ms(s: &str) -> Option<u64> {
     let y = y - i64::from(m <= 2);
     let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * ((m + 9) % 12) + 2) / 5 + d - 1 - 719_468;
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    u64::try_from(seconds * 1000).ok()
+    let digits = s.get(19..).and_then(|rest| rest.strip_prefix('.')).unwrap_or_default();
+    let digits = digits.bytes().take_while(u8::is_ascii_digit).take(3);
+    let part = digits.zip([100, 10, 1]).map(|(b, of)| i64::from(b - b'0') * of).sum::<i64>();
+    u64::try_from(seconds * 1000 + part).ok()
 }
 
 /// The last song of each person, those of now first. `None` when the answer is
@@ -175,10 +179,61 @@ fn missing<'a, T>(uris: impl Iterator<Item = &'a String>, known: &HashMap<String
     new
 }
 
+fn feed() -> (String, Value) {
+    (format!("{SPCLIENT_BASE}/listening-activity/v1/feed"), json!({ "unused": true, "resultLimit": 100 }))
+}
+
+/// What one of them plays. `None` if that person is not in the feed.
+pub async fn heard_of(api: &ApiClient, user: &str) -> Result<Option<Heard>, SpotifyError> {
+    let (url, ask) = feed();
+    let all = parse_feed(&api.post_json(&url, &ask).await?).ok_or_else(unreadable)?;
+    Ok(all.into_iter().find(|h| h.user == user))
+}
+
+/// What a message, or the answer to `follow`, says of one person. It leaves out
+/// that something does not play.
+fn parse_live(v: &Value) -> Option<Heard> {
+    let (user, heard) = (text(v, "username"), &v["activity"]);
+    let song = ["uri", "entityUri"].map(|key| text(heard, key)).into_iter().find(|s| !s.is_empty())?;
+    if user.is_empty() || !song.starts_with("spotify:track:") {
+        return None;
+    }
+    Some(Heard {
+        user: format!("spotify:user:{user}"),
+        song: song.into(),
+        from: text(heard, "contextUri").into(),
+        // A message has it as a number, and an answer as text.
+        at_ms: heard["timestamp"].as_u64().or_else(|| unix_ms(text(heard, "timestamp")))?,
+        playing: heard["isPlaying"].as_bool().unwrap_or(false),
+    })
+}
+
+/// The same from the bytes of a message.
+pub fn told(message: &[u8]) -> Option<Heard> {
+    parse_live(&serde_json::from_slice(message).ok()?)
+}
+
+/// Asks Spotify to say at once, over this connection, when that person plays
+/// something else, or to stop that. Gives what plays now and when it ends.
+pub async fn follow(api: &ApiClient, user: &str, connection: &str, on: bool) -> Result<(Option<Heard>, Option<u64>), SpotifyError> {
+    let what = if on { "subscribe" } else { "unsubscribe" };
+    let name = user.strip_prefix("spotify:user:").unwrap_or(user);
+    let ask = json!({ "subscriptions": [{ "username": name, "pusher": { "connectionId": connection } }] });
+    let v = api.post_json(&format!("{SPCLIENT_BASE}/listening-activity/v1/{what}"), &ask).await?;
+    let now = v["activities"].as_array().into_iter().flatten().find_map(parse_live).filter(|h| h.is_by(user));
+    Ok((now, unix_ms(text(&v, "subscriptionExpirationTimestamp"))))
+}
+
+impl Heard {
+    pub fn is_by(&self, user: &str) -> bool {
+        self.user == user
+    }
+}
+
 /// What the followed people play, those of now first.
 pub async fn load_friends(api: &ApiClient, known: &Mutex<Known>) -> Result<Vec<Friend>, SpotifyError> {
-    let feed = format!("{SPCLIENT_BASE}/listening-activity/v1/feed");
-    let live = api.post_json(&feed, &json!({ "unused": true, "resultLimit": 100 })).await;
+    let (url, ask) = feed();
+    let live = api.post_json(&url, &ask).await;
     let heard = match live.and_then(|v| parse_feed(&v).ok_or_else(unreadable)) {
         Ok(heard) => heard,
         // Without a network the other one does not answer either.
@@ -241,9 +296,9 @@ mod tests {
     use crate::catalog::{AlbumRef, ArtistRef};
 
     #[test]
-    fn a_moment_is_read_to_the_second() {
+    fn a_moment_is_read_to_the_millisecond() {
         assert_eq!(unix_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(unix_ms("2024-02-29T12:30:05.250Z"), Some(1_709_209_805_000));
+        assert_eq!(unix_ms("2024-02-29T12:30:05.250Z"), Some(1_709_209_805_250));
         assert_eq!(unix_ms("2026-12-30T03:20:15Z"), Some(1_798_600_815_000));
         for wrong in ["", "2026-12-30", "2026-13-01T00:00:00Z", "yesterday at noon…"] {
             assert_eq!(unix_ms(wrong), None, "{wrong}");
@@ -273,6 +328,52 @@ mod tests {
         assert_eq!(short, [(ana, "spotify:track:a", true), (leo, "spotify:track:new", false)]);
         assert_eq!(parse_feed(&json!({ "entities": [] })), Some(Vec::new()));
         assert_eq!(parse_feed(&json!({ "error": 1 })), None, "not the same as nobody");
+    }
+
+    /// Whether the time of an entry stays the same while a song just plays. Reads the feed twice, without names.
+    #[tokio::test]
+    #[ignore = "reads the friends of the current Spotify session"]
+    async fn live_what_the_time_means() {
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let stored = crate::load_stored_session().expect("session");
+        // Without the session, so that the app that is open keeps its token.
+        assert!(stored.expires_at_ms > now() + 300_000, "the token is about to end: try again later");
+        let api = ApiClient::new(&stored.access_token);
+        let feed = format!("{SPCLIENT_BASE}/listening-activity/v1/feed");
+        for turn in 1..=2 {
+            let v = api.post_json(&feed, &json!({ "unused": true, "resultLimit": 100 })).await.unwrap();
+            let heard = parse_feed(&v).unwrap();
+            let playing: Vec<_> = heard.iter().filter(|h| h.playing).collect();
+            println!("turn {turn}: {} people, {} playing", heard.len(), playing.len());
+            if let Some(entry) = v["entities"].as_array().and_then(|all| all.first()).and_then(Value::as_object) {
+                let activity = entry.values().find_map(|p| p["activity"].as_object());
+                println!("  fields: {:?}", activity.map(|a| a.keys().collect::<Vec<_>>()));
+            }
+            let songs: Vec<String> = playing.iter().map(|h| h.song.clone()).collect();
+            let tracks = load_tracks(&api, &songs).await;
+            for (h, track) in playing.iter().zip(&tracks) {
+                let id = |s: &str| s.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into())) % 10_000;
+                println!("  person {:04} song {:04} at {} age {} s of {} s", id(&h.user), id(&h.song), h.at_ms,
+                    now().saturating_sub(h.at_ms) / 1000, track.duration_ms / 1000);
+            }
+            if turn == 1 {
+                tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_says_what_plays_now() {
+        let say = |activity: Value| told(json!({ "username": "ana", "activity": activity }).to_string().as_bytes());
+        let on = say(json!({ "uri": "spotify:track:a", "isPlaying": true, "timestamp": "1970-01-01T00:00:05Z" })).unwrap();
+        assert!(on.is_by("spotify:user:ana") && on.playing && on.song == "spotify:track:a" && on.at_ms == 5_000);
+        // As it comes over the connection.
+        let live = say(json!({ "uri": "spotify:track:a", "isPlaying": true, "timestamp": 1_795_719_468_690_u64 }));
+        assert_eq!(live.unwrap().at_ms, 1_795_719_468_690);
+        let off = say(json!({ "entityUri": "spotify:track:a", "timestamp": "1970-01-01T00:00:05Z" })).unwrap();
+        assert!(!off.playing);
+        assert!(say(json!({ "uri": "spotify:local:a", "timestamp": "1970-01-01T00:00:05Z" })).is_none());
+        assert!(told(b"{}").is_none() && told(b"\x08\x2a").is_none());
     }
 
     #[test]

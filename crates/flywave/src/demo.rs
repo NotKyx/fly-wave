@@ -1951,3 +1951,41 @@ async fn the_bell_shows_what_is_new() {
         }
     }
 }
+
+/// Friends who play now have a button to listen along.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a GPU, FLYWAVE_DEMO_ART and an empty LOCALAPPDATA; writes pictures to FLYWAVE_SETUP_SHOTS"]
+async fn listening_along() {
+    use flywave_core::friends::Friend;
+    assert!(!user_data::data_dir().join("session.json").exists(), "use an empty LOCALAPPDATA");
+    assert_eq!(std::env::var("SPOTIFY_ACCESS_TOKEN").as_deref(), Ok("demo"));
+    assert!(std::env::var("HTTPS_PROXY").is_ok_and(|p| p.contains("127.0.0.1")), "keep it offline");
+    let covers = PathBuf::from(std::env::var_os("FLYWAVE_DEMO_ART").expect("covers"));
+    let friend = |name: &str, n: usize, playing| Friend {
+        uri: format!("spotify:user:{name}"), name: name.into(), photo: art(n + 3), song: song(n),
+        from: Some(("spotify:playlist:demo".into(), "Para correr".into())),
+        at_ms: session::now_ms() - 3_600_000, playing,
+    };
+    let all = vec![friend("Ana", 0, true), friend("Beto", 1, true), friend("Carla", 2, false)];
+    for (w, h, sharp) in [(1440, 860, false), (760, 540, true)] {
+        let (mut host, mut app, _) = stage(w, h, 1., &covers).await;
+        app.0.extra.sharp = sharp;
+        app.0.pages.insert(Route::Friends, Arc::new(Page::Friends(all.clone())));
+        app.0.v.asked_at.insert(Route::Friends, Instant::now());
+        app.0.v.friends_open = true;
+        for (name, held) in [("nadie", None), ("juntos", Some(false)), ("pausa", Some(true))] {
+            let mut all = all.clone();
+            all[0].playing = held != Some(true);
+            app.0.pages.insert(Route::Friends, Arc::new(Page::Friends(all.clone())));
+            app.0.v.together = held.map(|held| together::Together::shown(&all[0], held));
+            for _ in 0..30 {
+                host.step(&mut app, 0.05, &[]);
+            }
+            assert!(app.0.v.friends_open && app.0.v.together.is_some() == held.is_some());
+            if let Some(dir) = std::env::var_os("FLYWAVE_SETUP_SHOTS") {
+                image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                    .save(PathBuf::from(dir).join(format!("amigos-{w}-{name}.png"))).unwrap();
+            }
+        }
+    }
+}

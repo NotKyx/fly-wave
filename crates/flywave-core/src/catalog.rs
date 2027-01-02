@@ -1957,7 +1957,21 @@ pub async fn load_home(
     time_zone: &str,
 ) -> Result<HomeData, SpotifyError> {
     let v = pf.home(facet, time_zone).await?;
-    Ok(parse_home(&v))
+    let home = parse_home(&v);
+    has_content(&v, "/data/home", home.sections.is_empty())?;
+    Ok(home)
+}
+
+/// A reply without what was asked for is an error, and not an empty page. One
+/// that is `empty` without an error can be right, such as a search.
+fn has_content(v: &Value, part: &str, empty: bool) -> Result<(), SpotifyError> {
+    if empty {
+        crate::pathfinder::ensure_no_errors(v)?;
+    }
+    if v.pointer(part).is_none_or(Value::is_null) {
+        return Err(SpotifyError::Status { status: 200, body: "nothing in the reply".into() });
+    }
+    Ok(())
 }
 
 pub async fn load_releases(pf: &Pathfinder) -> Result<Vec<Release>, SpotifyError> {
@@ -1969,7 +1983,9 @@ pub async fn load_releases(pf: &Pathfinder) -> Result<Vec<Release>, SpotifyError
 
 pub async fn load_browse(pf: &Pathfinder) -> Result<Vec<BrowseCard>, SpotifyError> {
     let v = pf.browse_all().await?;
-    Ok(parse_browse(&v))
+    let cards = parse_browse(&v);
+    has_content(&v, "/data/browseStart", cards.is_empty())?;
+    Ok(cards)
 }
 
 /// Loads one page of a result group. `next` of the returned data has the offset
@@ -1998,6 +2014,11 @@ pub async fn load_search_with_shows(pf: &Pathfinder, query: &str) -> Result<(Sea
     let mut spoken = data.podcasts.clone();
     spoken.extend(data.audiobooks.clone());
     spoken.extend(data.episodes.clone());
+    let empty = spoken.is_empty()
+        && data.top.is_none()
+        && data.tracks.is_empty()
+        && [&data.albums, &data.artists, &data.playlists, &data.profiles, &data.authors].iter().all(|c| c.is_empty());
+    has_content(&v, "/data/searchV2", empty)?;
     Ok((data, spoken))
 }
 
@@ -2055,6 +2076,8 @@ where
 
 pub async fn load_artist(pf: &Pathfinder, uri: &str) -> Result<ArtistPage, SpotifyError> {
     let v = pf.artist_overview(uri).await?;
+    // Also when Spotify answers that there is no such artist.
+    has_content(&v, "/data/artistUnion/profile/name", false)?;
     Ok(parse_artist(&v, uri))
 }
 
@@ -3352,6 +3375,55 @@ mod tests {
         let (api, asked) = cut_list(usize::MAX);
         assert!(load(api).await.is_err_and(|e| e.is_temporary()));
         assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Some(0), Some(500), Some(500)]);
+    }
+
+    /// Spotify with the same answer for everything.
+    fn says(answer: Value) -> Pathfinder {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let answer = answer.to_string();
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut asked = Vec::new();
+                let mut buf = [0; 4096];
+                // The query is the last thing in the request.
+                while !asked.ends_with(b"}") {
+                    let n = stream.read(&mut buf).unwrap();
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len());
+                let _ = stream.write_all((head + &answer).as_bytes());
+            }
+        });
+        Pathfinder::new(ApiClient::for_host(host))
+    }
+
+    #[tokio::test]
+    async fn an_error_inside_a_reply_is_not_an_empty_page() {
+        let errors = json!([{ "message": "slow" }]);
+        for data in [
+            Value::Null,
+            json!({ "home": null, "browseStart": null, "searchV2": null, "artistUnion": null }),
+            json!({ "home": {}, "browseStart": {}, "searchV2": {}, "artistUnion": { "__typename": "GenericError" } }),
+        ] {
+            let pf = says(json!({ "data": data, "errors": errors }));
+            assert!(load_home(&pf, "", "UTC").await.is_err());
+            assert!(load_browse(&pf).await.is_err());
+            assert!(load_search_with_shows(&pf, "a").await.is_err());
+            assert!(load_artist(&pf, "spotify:artist:a").await.is_err());
+        }
+        // Good data with an error next to it stays.
+        let pf = says(json!({ "errors": errors, "data": {
+            "searchV2": { "albumsV2": { "items": [{ "data": { "__typename": "Album", "uri": "spotify:album:a", "name": "A" } }] } },
+            "artistUnion": { "profile": { "name": "Ana" } },
+        }}));
+        assert_eq!(load_search_with_shows(&pf, "a").await.unwrap().0.albums.len(), 1);
+        assert_eq!(load_artist(&pf, "spotify:artist:a").await.unwrap().name, "Ana");
+        // And a search may find nothing.
+        let pf = says(json!({ "data": { "searchV2": {} } }));
+        assert!(load_search_with_shows(&pf, "zzzz").await.is_ok());
     }
 
     #[tokio::test]

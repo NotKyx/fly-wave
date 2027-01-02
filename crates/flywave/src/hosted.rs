@@ -933,7 +933,31 @@ impl Desk {
         self.v.modes = Some(Modes::new(false, self.audio.repeat));
         Some((track.clone(), command))
     }
+    /// One song and nothing after it, from this place on.
+    pub fn alone_command(&mut self, track: &Track, label: &str, position_ms: u64) -> Option<(Track, Value)> {
+        if !self.hosted() || !ours(&track.uri) {
+            return None;
+        }
+        self.v.mixed_here = None;
+        self.keep_names(std::iter::once(track));
+        self.v.sent_serial += 1;
+        let context = format!("{LIST}{}", self.v.sent_serial);
+        let command = list_command(&context, std::slice::from_ref(track), 0, false, options(position_ms));
+        self.v.sent = Sent {
+            context,
+            uri: track.uri.clone(),
+            label: label.to_owned(),
+            songs: vec!["fw0".into()],
+            mixed: false,
+        };
+        self.v.modes = Some(Modes::new(self.audio.shuffle, self.audio.repeat));
+        Some((track.clone(), command))
+    }
     pub fn send_hosted(&mut self, track: Track, command: Value) {
+        // Another song is the listener's own choice.
+        if self.v.together.as_ref().is_some_and(|t| !t.is_theirs(&track.uri)) {
+            self.v.together = None;
+        }
         // The DJ's last words end by themselves while Soloist gets ready.
         let l = &self.local;
         let words = l.context_uri == VOICE && l.position_ms + 600 >= l.duration_ms;

@@ -159,6 +159,103 @@ pub struct Options {
     /// Title bar background for the light and the dark theme. Windows 11
     /// only; elsewhere the system draws the title bar.
     pub title_bar_colors: Option<[Color; 2]>,
+    /// Lets a start learn from one that the graphics driver ended. Windows
+    /// only.
+    pub graphics_log: Option<GraphicsLog>,
+}
+
+/// Where a start of the graphics is noted until it is over. A driver that
+/// crashes ends the whole app, so there is no error to react to: the next
+/// start sees a note that was left open, and begins with another way to draw.
+#[derive(Clone, Debug)]
+pub struct GraphicsLog {
+    /// The file of the note.
+    pub path: std::path::PathBuf,
+    /// The app's version. A new one forgets the note and tries all again.
+    pub version: String,
+}
+
+impl GraphicsLog {
+    /// How many of the ways to draw to leave out: DX12, then also Vulkan.
+    const MOST: u8 = 2;
+
+    /// Notes that the graphics start. The note is closed on drop, which a
+    /// crash does not reach.
+    fn begin(&self) -> GraphicsStart<'_> {
+        let note = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let skip = match note.trim().rsplit_once(' ').and_then(|(rest, state)| {
+            let (version, skip) = rest.rsplit_once(' ')?;
+            (version == self.version).then_some((skip.parse::<u8>().ok()?, state))
+        }) {
+            Some((skip, "open")) => skip.saturating_add(1),
+            Some((skip, _)) => skip,
+            None => 0,
+        }
+        .min(Self::MOST);
+        self.write(skip, "open");
+        GraphicsStart { log: self, skip, made: false }
+    }
+
+    /// On the disk before the driver gets its turn, as some take Windows down.
+    fn write(&self, skip: u8, state: &str) {
+        use std::io::Write;
+        let written = std::fs::File::create(&self.path).and_then(|mut file| {
+            file.write_all(format!("{} {skip} {state}", self.version).as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(e) = written {
+            log::warn!("cannot note the start of the graphics: {e}");
+        }
+    }
+}
+
+struct GraphicsStart<'a> {
+    log: &'a GraphicsLog,
+    skip: u8,
+    /// There are graphics. An error is no crash, and leaves no note.
+    made: bool,
+}
+
+impl Drop for GraphicsStart<'_> {
+    fn drop(&mut self) {
+        if self.made && self.skip > 0 {
+            self.log.write(self.skip, "fine");
+        } else {
+            let _ = std::fs::remove_file(&self.log.path);
+        }
+    }
+}
+
+#[test]
+fn a_start_that_did_not_end_leaves_out_what_it_used() {
+    let path = std::env::temp_dir().join(format!("rust-glass-start-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let log = |version: &str| GraphicsLog { path: path.clone(), version: version.into() };
+    let (now, next) = (log("1.0"), log("1.1"));
+    let crash = |log: &GraphicsLog| {
+        let start = log.begin();
+        let skip = start.skip;
+        std::mem::forget(start);
+        skip
+    };
+    let fine = |log: &GraphicsLog| {
+        let mut start = log.begin();
+        start.made = true;
+        start.skip
+    };
+    assert_eq!((fine(&now), fine(&now)), (0, 0));
+    assert!(!path.exists(), "nothing to remember");
+    assert_eq!((crash(&now), fine(&now), fine(&now)), (0, 1, 1), "stays with what works");
+    assert_eq!((crash(&now), crash(&now), crash(&now)), (1, 2, 2), "nothing after the last");
+    assert_eq!(now.begin().skip, 2);
+    assert!(!path.exists(), "an error is no crash");
+    crash(&now);
+    assert_eq!(fine(&next), 0, "a new version tries again");
+    for odd in ["", "1.0", "1.0 x open", "1.0 300 open", "\0\0\0"] {
+        std::fs::write(&path, odd).unwrap();
+        assert_eq!(fine(&now), 0, "{odd:?}");
+    }
+    let _ = std::fs::remove_file(&path);
 }
 
 impl Default for Options {
@@ -173,6 +270,7 @@ impl Default for Options {
             icon: None,
             title_bar_follows_theme: true,
             title_bar_colors: None,
+            graphics_log: None,
         }
     }
 }
@@ -399,11 +497,25 @@ impl<A: App> Host<A> {
             };
             Ok::<_, String>((gpu, surface))
         };
+        // Who chooses the backend by hand gets that one.
+        let choose = cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none();
+        let mut start = o.graphics_log.as_ref().filter(|_| choose).map(GraphicsLog::begin);
+        let skip = start.as_ref().map_or(0, |s| s.skip);
+        if skip > 0 {
+            log::warn!("the graphics ended an earlier start, leaving out {skip}");
+        }
         // Prefer the native DX12 stack on Windows, then Vulkan, then WARP.
         // Some third-party Vulkan drivers crash while creating the device even
         // though DX12 works, so DX12 is the safer default.
-        let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
+        let (gpu, surface) = if skip >= GraphicsLog::MOST {
+            // Without the drivers.
+            open(Gpu::instance_for(wgpu::Backends::DX12), true)?
+        } else if choose {
+            let dx = if skip == 0 {
+                open(Gpu::instance_for(wgpu::Backends::DX12), false)
+            } else {
+                Err("DX12 was left out".into())
+            };
             match dx {
                 Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
                     (gpu, surface)
@@ -460,6 +572,10 @@ impl<A: App> Host<A> {
         }
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
+        if let Some(start) = &mut start {
+            start.made = true;
+        }
+        drop(start);
         Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
     }
 

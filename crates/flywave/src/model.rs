@@ -758,6 +758,8 @@ pub struct View {
     /// The same of what friends play.
     pub friends: Rect,
     pub friends_open: bool,
+    /// The friend that the listener listens along with.
+    pub together: Option<together::Together>,
     /// The listener's photo and its menu.
     pub me: Rect,
     pub me_open: bool,

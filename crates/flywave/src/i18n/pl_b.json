@@ -506,5 +506,10 @@
   "No notifications": "Brak powiadomień",
   "Remove": "Usuń",
   "Sent, but Spotify doesn’t show it yet. Look again in a while.": "Wysłano, ale Spotify jeszcze tego nie pokazuje. Sprawdź za chwilę.",
-  "Saved. Spotify’s own app can take a while to show it.": "Zapisano. Aplikacja Spotify może pokazać to z opóźnieniem."
+  "Saved. Spotify’s own app can take a while to show it.": "Zapisano. Aplikacja Spotify może pokazać to z opóźnieniem.",
+  "Listen along": "Słuchaj razem",
+  "Stop listening along": "Przestań słuchać razem",
+  "Paused with your friend": "Pauza razem ze znajomym",
+  "Listening along with {name}": "Słuchasz razem: {name}",
+  "You’re no longer listening along.": "Nie słuchasz już razem."
 }

@@ -63,6 +63,7 @@ pub struct Jobs {
     pub limit: Arc<tokio::sync::Semaphore>,
     /// Names of friends and of what they play, for the next time.
     pub friends: Arc<tokio::sync::Mutex<flywave_core::friends::Known>>,
+    pub line: Arc<together::Line>,
 }
 /// The artists the listener likes most: those with more liked songs, and with
 /// more of the last ones played. `profile` adds who is not among the likes yet.
@@ -127,13 +128,17 @@ pub fn on_answer(show: impl Fn() + Send + Sync + 'static) {
     let _ = SCREEN.set(Box::new(show));
 }
 
+pub fn show() {
+    if let Some(show) = SCREEN.get() {
+        show()
+    }
+}
+
 impl Jobs {
     /// The window wakes up for it, so that it does not have to look.
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
-        if let Some(show) = SCREEN.get() {
-            show()
-        }
+        show()
     }
     /// Answers once Spotify can be reached.
     pub fn await_online(&self) {

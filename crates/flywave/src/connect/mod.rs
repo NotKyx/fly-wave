@@ -296,6 +296,33 @@ impl ClusterView {
     }
 }
 
+/// Spotify's clock. The one of this computer can be wrong, and the place in a
+/// song on another device is counted from a moment by Spotify's.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ServerClock(Option<(std::time::Instant, i64)>);
+
+impl ServerClock {
+    /// What a message on its way may add, which is not a wrong clock.
+    const SLACK_MS: i64 = 2_000;
+
+    /// Notes the time in a message. Each is a little old when it gets here, so
+    /// the one that says the latest time is the nearest.
+    fn heard(&mut self, server_ms: i64, at: std::time::Instant) {
+        if server_ms > 0 && self.at(at).is_none_or(|known| server_ms > known) {
+            self.0 = Some((at, server_ms));
+        }
+    }
+    pub(crate) fn at(&self, at: std::time::Instant) -> Option<i64> {
+        let (then, server_ms) = self.0?;
+        Some(server_ms.saturating_add(at.saturating_duration_since(then).as_millis() as i64))
+    }
+    /// How far this computer's clock is ahead, or behind if it is negative.
+    fn ahead(&self, at: std::time::Instant, here_ms: i64) -> i64 {
+        let ahead = self.at(at).map_or(0, |server_ms| here_ms.saturating_sub(server_ms));
+        if ahead.saturating_abs() < Self::SLACK_MS { 0 } else { ahead }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ConnectState {
     pub local_id: String,
@@ -303,6 +330,7 @@ pub struct ConnectState {
     pub connected: bool,
     pub status: String,
     pub cluster: Option<ClusterView>,
+    pub(crate) clock: ServerClock,
     pub revision: u64,
     pub error_seq: u64,
     pub error: Option<String>,
@@ -922,7 +950,15 @@ fn publish_cluster(
     local_id: &str,
     status: Option<&str>,
 ) -> bool {
-    let view = cluster_view(cluster, local_id);
+    let mut view = cluster_view(cluster, local_id);
+    let mut clock = tx.borrow().clock;
+    let at = std::time::Instant::now();
+    clock.heard(cluster.server_timestamp_ms, at);
+    let stamp = &mut view.player.timestamp_ms;
+    if *stamp > 0 {
+        // From here on by the clock of this computer, as all else in the app.
+        *stamp = stamp.saturating_add(clock.ahead(at, timestamp() as i64));
+    }
     let remote = view.active_is_remote(local_id);
     // Spotify's servers sometimes answer a request with a state older than one
     // already pushed here, though the answer itself is new. It must not bring
@@ -944,6 +980,7 @@ fn publish_cluster(
             s.status = status.into();
         }
         s.cluster = Some(view);
+        s.clock = clock;
         s.revision = s.revision.wrapping_add(1);
     });
     remote
@@ -1304,6 +1341,7 @@ impl Link {
             return Err("Device registration failed");
         }
         diagnostic("Registered", 0);
+        jobs.line.connection.send_replace(self.client.connection.clone());
         let mut remote_active = publish_cluster(view, &cluster, &id, Some("Connected"));
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
@@ -1363,6 +1401,14 @@ impl Link {
                     let uri = v["uri"].as_str().unwrap_or_default();
                     if uri.starts_with("hm://playback-settings/user-settings") {
                         jobs.send(Event::CrossfadeMoved);
+                        continue;
+                    }
+                    if uri.starts_with("hm://listening-activity/") {
+                        let heard = payload(&v["payloads"][0]).or_else(|| serde_json::to_vec(&v["payloads"][0]).ok());
+                        if let Some(heard) = heard.and_then(|bytes| flywave_core::friends::told(&bytes)) {
+                            // Nobody may be listening along.
+                            let _ = jobs.line.heard.send(heard);
+                        }
                         continue;
                     }
                     if let Some(route) = changed_page(uri) {
@@ -1490,6 +1536,45 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_clock_here_does_not_move_the_song() {
+        // How far into the song it looks, with this clock `off` by so much.
+        let place = |off: i64| {
+            let (tx, rx) = watch::channel(ConnectState::default());
+            let server = timestamp() as i64 - off;
+            let mut cluster = Cluster { server_timestamp_ms: server, ..Default::default() };
+            let p = cluster.player_state.mut_or_insert_default();
+            (p.timestamp, p.position_as_of_timestamp, p.duration) = (server - 20_000, 10_000, 200_000);
+            (p.is_playing, p.playback_speed) = (true, 1.);
+            publish_cluster(&tx, &cluster, "me", None);
+            let place = rx.borrow().cluster.as_ref().unwrap().player.position_at(timestamp());
+            place as i64
+        };
+        for off in [0, 60_000, -60_000] {
+            assert!((place(off) - 30_000).abs() < 1_000, "{off}: {}", place(off));
+        }
+        // A second is the way here, and not the clock.
+        assert!((place(1_000) - 31_000).abs() < 900);
+    }
+
+    #[test]
+    fn the_latest_time_is_the_nearest() {
+        let start = std::time::Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut clock = ServerClock::default();
+        assert_eq!(clock.ahead(start, 5_000_000), 0, "not known yet");
+        clock.heard(1_000_000, start);
+        // Nine seconds under way, or kept by the servers: says nothing new.
+        clock.heard(1_001_000, after(10_000));
+        assert_eq!(clock.at(after(10_000)), Some(1_010_000));
+        // Faster than the first: nearer.
+        clock.heard(1_020_300, after(20_000));
+        assert_eq!(clock.at(after(20_000)), Some(1_020_300));
+        clock.heard(0, after(21_000));
+        assert_eq!(clock.ahead(after(20_000), 1_025_300), 5_000);
+        assert_eq!(clock.ahead(after(20_000), 1_000_300), -20_000);
+    }
 
     #[test]
     fn a_late_answer_does_not_undo_newer_state() {
@@ -1683,6 +1768,60 @@ mod tests {
                 Err(_) => println!("Soloist, active {active}: no answer"),
             }
         }
+    }
+
+    /// Whether Spotify says at once what a friend plays. Needs one who plays,
+    /// and who changes or pauses a song in the next minutes. Prints no names.
+    #[tokio::test]
+    #[ignore = "listens to what a friend of the signed-in account plays"]
+    async fn live_a_friend_is_heard_at_once() {
+        use flywave_core::friends;
+        let stored = flywave_core::load_stored_session().expect("session");
+        assert!(stored.expires_at_ms > timestamp() + 600_000, "the token is about to end: try again later");
+        let s = AuthSession::from_default().await.ok().expect("signed-in session");
+        let api = ApiClient::from_session(&s);
+        let all = friends::load_friends(&api, &Default::default()).await.ok().expect("friends");
+        let friend = all.iter().find(|f| f.playing).expect("nobody plays");
+        let mut link = Link::open(&s, &Uuid::new_v4().simple().to_string()).await.unwrap();
+        let id = link.client.connection.clone();
+        let (now, until) = friends::follow(&api, &friend.uri, &id, true).await.ok().expect("subscribed");
+        println!("subscribed: now {} until {}", now.is_some(), until.is_some());
+        println!("READY: change, pause or move in the song now");
+        let begin = Instant::now();
+        let (mut heard, mut beat, mut asked) = (0, begin, begin);
+        let mut last = (friend.song.uri.clone(), friend.at_ms, true);
+        // `moved`: how much later the song is said to have begun than before.
+        let mut note = |how: &str, h: friends::Heard| {
+            let now = (h.song.clone(), h.at_ms, h.playing);
+            if how == "told" || now != last {
+                println!("{:>3} s {how}: same song {} playing {} moved {} ms place {} ms", begin.elapsed().as_secs(),
+                    now.0 == last.0, h.playing, now.1 as i64 - last.1 as i64, timestamp() as i64 - h.at_ms as i64);
+                last = now;
+            }
+        };
+        while begin.elapsed() < Duration::from_secs(120) {
+            if beat.elapsed() > Duration::from_secs(15) {
+                link.send(json!({"type":"ping"})).await.unwrap();
+                beat = Instant::now();
+            }
+            if asked.elapsed() > Duration::from_secs(4) {
+                asked = Instant::now();
+                if let Ok(Some(h)) = friends::heard_of(&api, &friend.uri).await {
+                    note("asked", h);
+                }
+            }
+            let Ok(v) = timeout(Duration::from_secs(1), receive(&mut link.socket)).await else { continue };
+            let v = v.unwrap();
+            if v["uri"].as_str().is_some_and(|uri| uri.starts_with("hm://listening-activity/")) {
+                heard += 1;
+                match serde_json::to_vec(&v["payloads"][0]).ok().and_then(|b| friends::told(&b)) {
+                    Some(h) => note("told", h),
+                    None => println!("told: not read"),
+                }
+            }
+        }
+        println!("DONE: {heard} told");
+        let _ = friends::follow(&api, &friend.uri, &id, false).await;
     }
 
     #[tokio::test]

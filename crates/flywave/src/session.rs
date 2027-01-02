@@ -398,6 +398,7 @@ impl Desk {
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
             friends: Default::default(),
+            line: Default::default(),
         };
         let player = Player::spawn();
         let audio = player.snapshot();
@@ -1162,6 +1163,7 @@ impl Desk {
         }
     }
     pub fn seek_active(&mut self, ms: u64) {
+        self.together_moved(ms);
         if self.seek_parked(ms) {
             return;
         }
@@ -2011,6 +2013,7 @@ impl Desk {
         self.news_tick();
         self.notices_tick(ctx);
         self.friends_tick();
+        self.together_tick();
         self.me_tick();
         self.pour_tick(ctx);
         self.dj_tick(Some(ctx));
