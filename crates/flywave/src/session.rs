@@ -422,6 +422,7 @@ impl Desk {
             extra.adopt_soloist();
         }
         if live {
+            spotify_app::keep_closed(!extra.keep_spotify);
             jobs.drop_old_audio();
         }
         let mut soloist_config = Self::soloist_config(&extra, &prefs, prefs.volume);
@@ -678,6 +679,7 @@ impl Desk {
         crate::tray::refresh_language();
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
+        spotify_app::keep_closed(false);
         self.save();
         self.connect.close();
         self.player.stop();

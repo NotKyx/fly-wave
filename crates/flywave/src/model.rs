@@ -480,6 +480,8 @@ pub struct Extras {
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
+    /// Spotify's own app may stay in the background.
+    pub keep_spotify: bool,
     pub skip_dj_speech: bool,
     /// New versions wait to be asked for instead of installing at startup.
     pub manual_updates: bool,

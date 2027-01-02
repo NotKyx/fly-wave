@@ -166,6 +166,17 @@ fn work(shared: &Shared, eq: Arc<EqShared>) {
     }
 }
 
+/// Whether one of these processes plays something.
+pub fn sounding(pids: &[u32]) -> bool {
+    #[cfg(windows)]
+    return windows_route::sounding(pids);
+    #[cfg(not(windows))]
+    {
+        let _ = pids;
+        false
+    }
+}
+
 #[cfg(windows)]
 mod windows_route {
     use super::*;
@@ -302,6 +313,12 @@ mod windows_route {
             }
         }
         Ok(found)
+    }
+
+    pub fn sounding(pids: &[u32]) -> bool {
+        let _com = Com::new();
+        // What cannot be told may be in use.
+        sessions(pids).map_or(true, |all| all.iter().any(|s| s.active))
     }
 
     /// Looks for the player's sessions on a thread of its own. Windows takes

@@ -44,6 +44,7 @@ mod session;
 mod setup;
 mod shell;
 mod soloist;
+mod spotify_app;
 #[cfg(test)]
 mod demo;
 #[cfg(test)]

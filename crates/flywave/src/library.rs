@@ -764,6 +764,15 @@ impl Desk {
                 self.save();
             }
         }
+        if cfg!(windows) {
+            let on = !self.extra.keep_spotify;
+            let note = tr("Closes what Spotify’s app leaves running without a window, while Fly Wave is open. It stays if you use it.");
+            if self.switch_note(ui, tr("Close Spotify in the background"), note, on) {
+                self.extra.keep_spotify = on;
+                spotify_app::keep_closed(!on);
+                self.save();
+            }
+        }
         let keys = !self.extra.no_keys;
         let note = match keys {
             false => "",

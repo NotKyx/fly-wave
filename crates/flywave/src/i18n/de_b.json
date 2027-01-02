@@ -511,5 +511,7 @@
   "Stop listening along": "Mithören beenden",
   "Paused with your friend": "Pausiert wie dein Freund",
   "Listening along with {name}": "Du hörst mit: {name}",
-  "You’re no longer listening along.": "Du hörst nicht mehr mit."
+  "You’re no longer listening along.": "Du hörst nicht mehr mit.",
+  "Close Spotify in the background": "Spotify im Hintergrund schließen",
+  "Closes what Spotify’s app leaves running without a window, while Fly Wave is open. It stays if you use it.": "Schließt, was die Spotify-App ohne Fenster weiterlaufen lässt, solange Fly Wave offen ist. Wenn du sie benutzt, bleibt sie."
 }

@@ -4,7 +4,7 @@
 
 use flywave_audio::Player as AudioOutput;
 pub use flywave_audio::{EQ_BANDS, EQ_MAX_DB};
-pub use flywave_audio::{route::{Route as SoundRoute, RouteState}, eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
+pub use flywave_audio::{route::{sounding, Route as SoundRoute, RouteState}, eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use flywave_core::catalog::Track;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
